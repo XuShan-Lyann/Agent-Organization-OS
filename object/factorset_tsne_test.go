@@ -14,13 +14,25 @@
 
 package object
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
-func TestUpdateVectorsetVectors(t *testing.T) {
+func TestDoFactorsetTsne(t *testing.T) {
 	InitConfig()
 
-	//vectorset := getVectorset("admin", "wikipedia")
-	vectorset, _ := getVectorset("admin", "wordVector_utf-8")
-	vectorset.LoadVectors("../../tmpFiles/")
-	UpdateVectorset(vectorset.GetId(), vectorset)
+	dimension := 50
+
+	//factorset := getFactorset("admin", "wikipedia")
+	factorset, _ := getFactorset("admin", "wordFactor_utf-8")
+	factorset.LoadFactors("../../tmpFiles/")
+	factorset.DoTsne(dimension)
+
+	factorset.Name = fmt.Sprintf("%s_Dim_%d", factorset.Name, dimension)
+	factorset.FileName = fmt.Sprintf("%s_Dim_%d.csv", factorset.FileName, dimension)
+	factorset.FileSize = ""
+	factorset.Dimension = dimension
+	factorset.WriteFactors("../../tmpFiles/")
+	AddFactorset(factorset)
 }

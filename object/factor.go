@@ -19,16 +19,16 @@ import (
 	"strings"
 )
 
-type Vector struct {
+type Factor struct {
 	Name     string    `xorm:"varchar(100)" json:"name"`
 	Category string    `xorm:"varchar(100)" json:"category"`
 	Color    string    `xorm:"varchar(100)" json:"color"`
 	Data     []float64 `xorm:"varchar(1000)" json:"data"`
 }
 
-func (vector *Vector) GetDataKey() string {
+func (factor *Factor) GetDataKey() string {
 	sData := []string{}
-	for _, f := range vector.Data {
+	for _, f := range factor.Data {
 		sData = append(sData, fmt.Sprintf("%f", f))
 	}
 	return strings.Join(sData, "|")
