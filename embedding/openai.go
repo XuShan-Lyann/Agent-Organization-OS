@@ -12,12 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package model
+package embedding
 
 import (
+	"context"
+	"time"
+
 	"github.com/casbin/casibase/proxy"
+	"github.com/casbin/casibase/util"
 	"github.com/sashabaranov/go-openai"
 )
+
+type OpenAiEmbeddingProvider struct {
+	subType   string
+	secretKey string
+}
+
+func NewOpenAiEmbeddingProvider(subType string, secretKey string) (*OpenAiEmbeddingProvider, error) {
+	return &OpenAiEmbeddingProvider{subType: subType, secretKey: secretKey}, nil
+}
 
 func getProxyClientFromToken(authToken string) *openai.Client {
 	config := openai.DefaultConfig(authToken)
@@ -25,4 +38,21 @@ func getProxyClientFromToken(authToken string) *openai.Client {
 
 	c := openai.NewClientWithConfig(config)
 	return c
+}
+
+func (p *OpenAiEmbeddingProvider) QueryVector(text string, timeout int) ([]float32, error) {
+	client := getProxyClientFromToken(p.secretKey)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(30+timeout*2)*time.Second)
+	defer cancel()
+
+	resp, err := client.CreateEmbeddings(ctx, openai.EmbeddingRequest{
+		Input: []string{text},
+		Model: openai.EmbeddingModel(util.ParseInt(p.subType)),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return resp.Data[0].Embedding, nil
 }

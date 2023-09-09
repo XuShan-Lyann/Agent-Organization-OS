@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package model
+package embedding
 
 import (
 	"context"
@@ -21,6 +21,23 @@ import (
 
 	"github.com/sashabaranov/go-openai"
 )
+
+type EmbeddingProvider interface {
+	QueryVector(text string, timeout int) ([]float32, error)
+}
+
+func GetEmbeddingProvider(typ string, subType string, clientSecret string) (EmbeddingProvider, error) {
+	var p EmbeddingProvider
+	var err error
+	if typ == "OpenAI" {
+		p, err = NewOpenAiEmbeddingProvider(subType, clientSecret)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
 
 func getEmbedding(authToken string, text string, timeout int) ([]float32, error) {
 	client := getProxyClientFromToken(authToken)
