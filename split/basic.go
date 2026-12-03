@@ -27,6 +27,12 @@ func NewBasicSplitProvider() (*BasicSplitProvider, error) {
 }
 
 func splitLongLine(line string, maxLength int) ([]string, error) {
+	return splitLongLineWithCounter(line, maxLength, func(text string) (int, error) {
+		return model.GetTokenSize("gpt-3.5-turbo", text)
+	})
+}
+
+func splitLongLineWithCounter(line string, maxLength int, countTokens func(string) (int, error)) ([]string, error) {
 	words := strings.Fields(line)
 	var res []string
 	var temp string
@@ -36,7 +42,7 @@ func splitLongLine(line string, maxLength int) ([]string, error) {
 		if temp != "" {
 			candidate = temp + " " + word
 		}
-		tokenSize, err := model.GetTokenSize("gpt-3.5-turbo", candidate)
+		tokenSize, err := countTokens(candidate)
 		if err != nil {
 			return nil, err
 		}

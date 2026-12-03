@@ -345,6 +345,62 @@ html.compact {
   min-height: 2.5rem;
 }
 
+/* Custom footer HTML may ship an image with only a height attribute. Tailwind's
+   preflight sets img height:auto, which can stretch a wordmark across the whole
+   page and cover console content such as the Command Center workbench. */
+#footer img {
+  max-height: 24px;
+  width: auto;
+}
+
+/* Command Center is a human-facing console: keep its panels constrained to
+   the available viewport and preserve comfortable tap targets on phones. */
+[data-command-center] [hidden] {
+  display: none !important;
+}
+
+.command-center-app-shell {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  overflow-wrap: anywhere;
+}
+
+[data-command-center] input:not([type="checkbox"]):not([type="radio"]),
+[data-command-center] select,
+[data-command-center] textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 639.98px) {
+  .command-center-app-shell button,
+  .command-center-app-shell a.inline-flex {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  [data-command-center] {
+    overflow-wrap: anywhere;
+  }
+  [data-command-center] button {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-command-center] input:not([type="checkbox"]):not([type="radio"]),
+  [data-command-center] select,
+  [data-command-center] textarea {
+    font-size: 16px;
+  }
+  [data-command-center] summary {
+    min-height: 44px;
+    align-content: center;
+  }
+}
+
 @media (max-width: 639.98px) {
   /* here the panel is the viewport, so a padding meant for a wide desktop card —
      an application's or our own — comes back to a phone-sized one */

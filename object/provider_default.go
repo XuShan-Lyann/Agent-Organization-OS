@@ -24,7 +24,7 @@ import (
 // GetProviderByProviderKey retrieves a provider using the Provider key
 func GetProviderByProviderKey(providerKey string, lang string) (*Provider, error) {
 	if providerKey == "" {
-		return nil, fmt.Errorf(i18n.Translate(lang, "object:empty provider key"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "object:empty provider key"))
 	}
 
 	provider := &Provider{}
@@ -58,7 +58,7 @@ func GetModelProviderByProviderKey(providerKey string, lang string) (model.Model
 	}
 
 	if provider == nil {
-		return nil, fmt.Errorf(i18n.Translate(lang, "object:The provider is not found"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "object:The provider is not found"))
 	}
 
 	// Ensure it's a model provider

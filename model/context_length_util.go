@@ -25,7 +25,7 @@ import "strings"
 // step     https://platform.stepfun.com/docs/zh/guides/models/overview
 // gemini   https://ai.google.dev/gemini-api/docs/models
 // hunyuan  https://cloud.tencent.com/document/product/1729/104753
-// chatGLM  https://docs.bigmodel.cn/cn/guide/start/model-overview
+// chatGLM  https://docs.bigmodel.cn/cn/guide/start/model-overview日
 // claude   https://docs.anthropic.com/en/docs/about-claude/models/overview
 // openai   https://developers.openai.com/api/docs/models
 // grok     https://docs.x.ai/docs/models

@@ -24,10 +24,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/beego/beego/logs"
-	"github.com/carmel/gooxml/document"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/the-open-agent/openagent/internal/docx"
 )
 
 const (
@@ -183,19 +184,17 @@ func extractTextFromWordBase64(base64Str string) (string, error) {
 		return "", fmt.Errorf("base64 decode error: %v", err)
 	}
 
-	doc, err := document.Read(bytes.NewReader(data), int64(len(data)))
+	doc, err := docx.Read(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return "", fmt.Errorf("failed to read docx: %v", err)
 	}
 
-	var text string
-	for _, para := range doc.Paragraphs() {
-		for _, run := range para.Runs() {
-			text += run.Text()
-		}
-		text += "\n"
+	var text strings.Builder
+	for _, para := range doc {
+		text.WriteString(para.Text)
+		text.WriteByte('\n')
 	}
-	return text, nil
+	return text.String(), nil
 }
 
 func fileToBase64(filePath string) (string, error) {

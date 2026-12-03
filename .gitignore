@@ -1,3 +1,7 @@
+# Python bytecode caches (SDK tooling)
+__pycache__/
+*.py[cod]
+
 # Binaries for programs and plugins
 *.exe
 *.exe~
@@ -35,6 +39,7 @@ images/
 tmp/
 tmpFiles/
 *.tmp
+.tmp-*
 logs/
 lastupdate.tmp
 commentsRouter*.go

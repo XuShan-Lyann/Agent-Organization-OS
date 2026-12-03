@@ -41,6 +41,7 @@ type customerDbStatus struct {
 }
 
 func TestCheckCustomerDbActivity(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	driverName := conf.GetConfigString("driverName")

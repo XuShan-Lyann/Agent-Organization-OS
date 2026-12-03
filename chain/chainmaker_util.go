@@ -40,7 +40,7 @@ func SendChainmakerRequest(info *ChainChainmakerClient, method string, lang stri
 
 	serverUrl := info.ChainConfig.ChainmakerEndpoint
 	if serverUrl == "" {
-		return nil, fmt.Errorf(i18n.Translate(lang, "chain:chainmakerEndpoint is not configured"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "chain:chainmakerEndpoint is not configured"))
 	}
 
 	if !strings.HasPrefix(serverUrl, "http://") && !strings.HasPrefix(serverUrl, "https://") {

@@ -225,6 +225,11 @@ func (w gzipResponseWriter) Write(b []byte) (int, error) {
 }
 
 func makeGzipResponse(w http.ResponseWriter, r *http.Request, path string) {
+	// The installed application manifest must not depend on the host OS's
+	// extension-to-MIME registry (notably on Windows).
+	if filepath.Ext(path) == ".webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json")
+	}
 	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		http.ServeFile(w, r, path)
 		return

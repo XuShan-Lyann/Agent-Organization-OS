@@ -20,7 +20,7 @@ Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md) before contribu
 
 | Tool | Version |
 |------|---------|
-| Go | 1.23.6+ |
+| Go | 1.26.0+ (see `go.mod`) |
 | Node.js | 20+ |
 | Yarn | 1.x |
 | MySQL | 8.0+ (or MariaDB) |
@@ -100,6 +100,8 @@ docker-compose up
    # Frontend
    cd web && yarn typecheck && yarn lint
    ```
+
+   On a low-memory Windows host, append `-p 1` to the Go test command. The default parallel package count can exhaust the paging file and produce `fork/exec ...: The paging file is too small` errors that are unrelated to the change. See [`docs/testing.md`](docs/testing.md) for the test tiers and prerequisites.
 
 4. **Commit** with a semantic message:
 

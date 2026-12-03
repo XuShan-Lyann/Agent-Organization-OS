@@ -12,6 +12,8 @@
     "lint": "eslint src --ext .ts,.tsx",
     "fix": "eslint src --ext .ts,.tsx --fix",
     "typecheck": "tsc --noEmit",
+    "test:command-center": "node --experimental-strip-types --test tests/command-center.test.mjs tests/command-center-app.test.mjs tests/command-center-a11y.test.mjs tests/command-center-browser-evidence.test.mjs",
+    "test:command-center-app": "node --experimental-strip-types --test tests/command-center-app.test.mjs",
     "preinstall": "node -e \"if (process.env.npm_execpath.indexOf('yarn') === -1) throw new Error('Use yarn for installing: https://yarnpkg.com/en/docs/install')\""
   },
   "dependencies": {

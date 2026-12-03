@@ -2,13 +2,33 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Documentation status
+
+`01-PRD.md` through `07-Roadmap.md` describe intent, contracts and plans. They are
+not evidence that a capability exists. `08-Implementation-Status.md` records what
+the current code actually does (currently schema v30, plus Increment A read-only
+contract/evidence diagnostics in `internal/teamtemplate` and
+`internal/commandcenter`), keyed by requirement, with the test that proves it.
+Before claiming something is implemented, check that table; before marking a row
+"complete", add or run the corresponding test.
+
+For Command Center rules, non-negotiable invariants (§2), current dual-track
+development direction (§7), and unapproved design areas (§8), always read
+`AGENTS.md` first. See `ROADMAP.md` for open release gates and the Increment
+A → C → B (gated on §8) → D progression, `docs/testing.md` for the two-tier
+test commands (`-tags skipCi`, and `-p 1` on Windows), and
+`docs/innovation-reuse-study.md` for differentiation/reuse boundaries (only
+Increment A read-only diagnostics are shipped; write surfaces and remaining
+increments remain gated).
+
 ## Commands
 
 **Backend (Go)**
 ```bash
 go build                    # build backend binary
 go run main.go              # run backend (port 14000)
-go test ./...               # run all tests
+go test ./... -tags skipCi  # CI-equivalent unit/contract gate (add -p 1 on Windows)
+go test ./...               # default layer (skips missing MySQL/Chrome/ffmpeg/keys)
 go test ./object/... -run TestFoo  # run a single test
 ```
 

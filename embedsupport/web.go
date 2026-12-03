@@ -60,7 +60,9 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, embedPath string)
 		return
 	}
 
-	if ct := mime.TypeByExtension(filepath.Ext(embedPath)); ct != "" {
+	if filepath.Ext(embedPath) == ".webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json")
+	} else if ct := mime.TypeByExtension(filepath.Ext(embedPath)); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
 

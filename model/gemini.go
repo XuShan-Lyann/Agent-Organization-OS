@@ -204,7 +204,7 @@ func (p *GeminiModelProvider) calculatePrice(modelResult *ModelResult, lang stri
 
 	// Veo video generation and Lyria music models are billed per second of output
 	case strings.Contains(p.subType, "veo-3"), strings.Contains(p.subType, "lyria"):
-		return fmt.Errorf(i18n.Translate(lang, "model:calculatePrice() error: video generation pricing requires duration information"))
+		return fmt.Errorf("%s", i18n.Translate(lang, "model:calculatePrice() error: video generation pricing requires duration information"))
 
 	// Experimental models (using default Flash pricing)
 	case strings.Contains(p.subType, "gemini-exp"):
@@ -247,7 +247,7 @@ func isGeminiImagePreviewModel(subType string) bool {
 func (p *GeminiModelProvider) queryImagen(ctx context.Context, client *genai.Client, question string, writer io.Writer, lang string) (*ModelResult, error) {
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
-		return nil, fmt.Errorf(i18n.Translate(lang, "model:writer does not implement http.Flusher"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:writer does not implement http.Flusher"))
 	}
 
 	cfg := &genai.GenerateImagesConfig{
@@ -314,12 +314,12 @@ func (p *GeminiModelProvider) QueryText(question string, writer io.Writer, histo
 	if strings.HasPrefix(question, "$OpenAgentDryRun$") {
 		modelResult, err := getDefaultModelResult(p.subType, question, "")
 		if err != nil {
-			return nil, fmt.Errorf(i18n.Translate(lang, "model:cannot calculate tokens"))
+			return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:cannot calculate tokens"))
 		}
 		if getContextLength(p.subType) > modelResult.TotalTokenCount {
 			return modelResult, nil
 		} else {
-			return nil, fmt.Errorf(i18n.Translate(lang, "model:exceed max tokens"))
+			return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:exceed max tokens"))
 		}
 	}
 
@@ -355,7 +355,7 @@ func (p *GeminiModelProvider) QueryText(question string, writer io.Writer, histo
 
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
-		return nil, fmt.Errorf(i18n.Translate(lang, "model:writer does not implement http.Flusher"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:writer does not implement http.Flusher"))
 	}
 
 	flushData := func(data []*genai.Part) error {

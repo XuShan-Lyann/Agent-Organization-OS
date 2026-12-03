@@ -18,24 +18,52 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
-type MarkdownSplitProvider struct{}
+type MarkdownSplitProvider struct {
+	tokenSize func(string) (int, error)
+}
 
 func NewMarkdownSplitProvider() (*MarkdownSplitProvider, error) {
 	return &MarkdownSplitProvider{}, nil
 }
 
-func ExtractMarkdownTree(markdownText string) map[string]string {
+type markdownSection struct {
+	key     string
+	content string
+}
+
+// extractMarkdownSections walks the document once and returns sections in
+// document order. ExtractMarkdownTree historically returned a map, which made
+// SplitText emit sections in random order because Go map iteration is
+// randomized. Keeping an ordered slice as the source of truth fixes that
+// without changing the public tree API.
+func extractMarkdownSections(markdownText string) []markdownSection {
 	numberedHeadingPattern := regexp.MustCompile(`^(\d+(\.\d+)*\.)\s+(.+)$`)
 	hashHeadingPattern := regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
 
 	lines := strings.Split(markdownText, "\n")
-	result := make(map[string]string)
+	sections := []markdownSection{}
 
 	var currentKey string
 	var currentContent []string
 	var path []string
+
+	flush := func() {
+		content := strings.TrimSpace(strings.Join(currentContent, "\n"))
+		if currentKey == "" {
+			// Text before the first heading belongs to a virtual root only when
+			// it actually contains something. An empty root entry used to make
+			// every document look like it had one extra section.
+			if content != "" {
+				sections = append(sections, markdownSection{key: "root", content: content})
+			}
+		} else {
+			sections = append(sections, markdownSection{key: currentKey, content: content})
+		}
+		currentContent = nil
+	}
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -58,11 +86,7 @@ func ExtractMarkdownTree(markdownText string) map[string]string {
 		}
 
 		if isHeading {
-			if currentKey != "" {
-				result[currentKey] = strings.TrimSpace(strings.Join(currentContent, "\n"))
-			} else {
-				result["root"] = strings.TrimSpace(strings.Join(currentContent, "\n"))
-			}
+			flush()
 
 			// update path by level
 			if level == len(path)+1 {
@@ -86,41 +110,90 @@ func ExtractMarkdownTree(markdownText string) map[string]string {
 		}
 	}
 
-	if currentKey != "" {
-		result[currentKey] = strings.TrimSpace(strings.Join(currentContent, "\n"))
-	} else {
-		result["root"] = strings.TrimSpace(strings.Join(currentContent, "\n"))
-	}
+	flush()
+	return sections
+}
 
+func ExtractMarkdownTree(markdownText string) map[string]string {
+	result := make(map[string]string)
+	for _, section := range extractMarkdownSections(markdownText) {
+		result[section.key] = section.content
+	}
 	return result
 }
 
+func isMarkdownTableSeparator(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.Contains(trimmed, "|") {
+		return false
+	}
+	trimmed = strings.TrimPrefix(trimmed, "|")
+	trimmed = strings.TrimSuffix(trimmed, "|")
+	for _, cell := range strings.Split(trimmed, "|") {
+		cell = strings.TrimSpace(cell)
+		if cell == "" || !strings.Contains(cell, "-") {
+			return false
+		}
+		if strings.Trim(cell, "-: ") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func isMarkdownTableRow(line string) bool {
+	return strings.Contains(line, "|")
+}
+
+func isHTMLTableStart(line string) bool {
+	return strings.Contains(strings.ToLower(line), "<table")
+}
+
+func isHTMLTableEnd(line string) bool {
+	return strings.Contains(strings.ToLower(line), "</table>")
+}
+
 func ExtractTablesAndRemainder(markdownText string) (string, []string, error) {
+	lines := strings.Split(strings.ReplaceAll(markdownText, "\r\n", "\n"), "\n")
 	tables := []string{}
-	remainder := markdownText
+	remainder := make([]string, 0, len(lines))
 
-	if strings.Contains(markdownText, "|") {
-		// Standard Markdown table matching pattern
-		borderTablePattern := regexp.MustCompile(`(?m)(?:\n|^)(?:\|.*?\|.*?\|.*?\n)(?:\|(?:\s*[:-]+[-| :]*\s*)\|.*?\n)(?:\|.*?\|.*?\|.*?\n)+`)
-		borderTables := borderTablePattern.FindAllString(markdownText, -1)
-		tables = append(tables, borderTables...)
-		remainder = borderTablePattern.ReplaceAllString(remainder, "\n")
+	for i := 0; i < len(lines); {
+		// HTML tables must be captured before any line trimming so their
+		// indentation survives.
+		if isHTMLTableStart(lines[i]) {
+			end := -1
+			for j := i; j < len(lines); j++ {
+				if isHTMLTableEnd(lines[j]) {
+					end = j
+					break
+				}
+			}
+			if end >= 0 {
+				tables = append(tables, strings.Join(lines[i:end+1], "\n"))
+				i = end + 1
+				continue
+			}
+		}
 
-		// Borderless Markdown Table Matching Mode
-		noBorderTablePattern := regexp.MustCompile(`(?m)(?:\n|^)(?:\S.*?\|.*?\n)(?:(?:\s*[:-]+[-| :]*\s*).*?\n)(?:\S.*?\|.*?\n)+`)
-		noBorderTables := noBorderTablePattern.FindAllString(remainder, -1)
-		tables = append(tables, noBorderTables...)
-		remainder = noBorderTablePattern.ReplaceAllString(remainder, "\n")
+		// Standard and borderless Markdown tables both have a header row
+		// followed by a delimiter row such as |---|:---:|. Consume every
+		// following piped row so a table is never cut after its first data row.
+		if i+1 < len(lines) && isMarkdownTableRow(lines[i]) && !isMarkdownTableSeparator(lines[i]) && isMarkdownTableSeparator(lines[i+1]) {
+			end := i + 2
+			for end < len(lines) && isMarkdownTableRow(lines[end]) && !isMarkdownTableSeparator(lines[end]) {
+				end++
+			}
+			tables = append(tables, strings.Join(lines[i:end], "\n"))
+			i = end
+			continue
+		}
+
+		remainder = append(remainder, lines[i])
+		i++
 	}
 
-	// If the remaining text contains'<table>'(case ignored), try extracting the HTML table
-	if strings.Contains(strings.ToLower(remainder), "<table>") {
-		htmlTablePattern := regexp.MustCompile(`(?i)(?:\n|^)\s*(?:(?:<html[^>]*>\s*<body[^>]*>\s*<table[^>]*>[\s\S]*?</table>\s*</body>\s*</html>)|(?:<body[^>]*>\s*<table[^>]*>[\s\S]*?</table>\s*</body>)|(?:<table[^>]*>[\s\S]*?</table>))\s*(?:\n|$)`)
-		htmlTables := htmlTablePattern.FindAllString(remainder, -1)
-		tables = append(tables, htmlTables...)
-		remainder = htmlTablePattern.ReplaceAllString(remainder, "\n")
-	}
-	return remainder, tables, nil
+	return strings.Join(remainder, "\n"), tables, nil
 }
 
 func ExtractTablesWithContext(markdownText string, contextKey string) (string, []string, error) {
@@ -138,40 +211,89 @@ func ExtractTablesWithContext(markdownText string, contextKey string) (string, [
 }
 
 func (p *MarkdownSplitProvider) SplitText(text string) ([]string, error) {
-	headingsMap := ExtractMarkdownTree(text)
+	// Extract tables once from the whole document before walking headings.
+	// Extracting inside each section used to leak heading context into table
+	// chunks and split a single table across adjacent sections.
+	remainder, tables, err := ExtractTablesAndRemainder(text)
+	if err != nil {
+		return nil, err
+	}
 
-	var sections []string
-
-	for key, content := range headingsMap {
-		remainder, tables, err := ExtractTablesWithContext(content, key)
-		if err != nil {
-			return nil, err
+	sections := []string{}
+	tokenizerUnavailable := false
+	for _, heading := range extractMarkdownSections(remainder) {
+		if strings.TrimSpace(heading.content) == "" {
+			continue
 		}
 
-		// add tables to sections
-		for _, table := range tables {
-			sections = append(sections, strings.TrimSpace(table))
-		}
-
-		// add text to sections
-		if strings.TrimSpace(remainder) != "" {
+		var textSections []string
+		if !tokenizerUnavailable {
 			textSplitter, err := NewDefaultSplitProvider("markdown")
 			if err != nil {
 				return nil, err
 			}
+			textSplitter.tokenSize = p.tokenSize
+			textSections, err = textSplitter.SplitText(heading.content)
+			tokenizerUnavailable = err != nil
+		}
+		if tokenizerUnavailable {
+			// Do not retry an unavailable tokenizer for every heading. Use a
+			// conservative byte bound for prose chunks, preserving valid UTF-8.
+			textSections = splitMarkdownByApproximateTokens(heading.content, 210)
+		}
 
-			textSections, err := textSplitter.SplitText(remainder)
-			if err != nil {
-				return nil, err
-			}
-
-			for _, section := range textSections {
-				if strings.TrimSpace(section) != "" {
-					sections = append(sections, key+"\n\n"+strings.TrimSpace(section))
-				}
+		for _, section := range textSections {
+			if strings.TrimSpace(section) != "" {
+				sections = append(sections, heading.key+"\n\n"+strings.TrimSpace(section))
 			}
 		}
 	}
 
+	for _, table := range tables {
+		sections = append(sections, strings.TrimSpace(table))
+	}
+
 	return sections, nil
+}
+
+func splitMarkdownByApproximateTokens(text string, maxTokens int) []string {
+	if maxTokens < utf8.UTFMax {
+		return nil
+	}
+	// Byte-level BPE tokens cover at least one byte each. A UTF-8 byte limit
+	// avoids assuming four characters per token for CJK and other scripts.
+	maxBytes := maxTokens
+	var sections []string
+	var current strings.Builder
+	flush := func() {
+		if value := strings.TrimSpace(current.String()); value != "" {
+			sections = append(sections, value)
+		}
+		current.Reset()
+	}
+	for _, line := range strings.Split(strings.ToValidUTF8(text, "\uFFFD"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if current.Len() > 0 && current.Len()+1+len(line) > maxBytes {
+			flush()
+		}
+		for len(line) > maxBytes {
+			cut := maxBytes
+			for !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			sections = append(sections, line[:cut])
+			line = line[cut:]
+		}
+		if line != "" {
+			if current.Len() > 0 {
+				current.WriteByte('\n')
+			}
+			current.WriteString(line)
+		}
+	}
+	flush()
+	return sections
 }

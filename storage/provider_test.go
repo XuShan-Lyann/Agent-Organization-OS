@@ -22,11 +22,13 @@ import (
 	"testing"
 
 	"github.com/the-open-agent/openagent/controllers"
+	"github.com/the-open-agent/openagent/internal/testenv"
 	"github.com/the-open-agent/openagent/object"
 	"github.com/the-open-agent/openagent/storage"
 )
 
 func TestStorage(t *testing.T) {
+	testenv.RequireMySQL(t)
 	object.InitConfig()
 	controllers.InitAuthConfig()
 

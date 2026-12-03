@@ -34,6 +34,12 @@
 
 ---
 
+## 本 Fork 的研究方向：Agent Organization OS
+
+项目目标不仅是多 Agent 工作台，而是让协作责任、可恢复交付和组织改进建立在可验证证据及人工授权之上。要证明的是故障场景下是否减少错误验收、重复返工与人工协调，而非终端或连接器数量更多。
+
+目前已有任务 DAG/条件门（v27–v28）、协作轮数硬上限（v29）、动态角色模型（v30）、租约、人工审批、成果版本、独立验收、三层事实、运行时绑定/切换（v26），以及**增量 A 只读契约与证据诊断、增量 C Git 文件范围与版本诊断、增量 D 第一只读能力统计**（零写面变更，见 `08-Implementation-Status.md` §3.30–3.34）。C 对照已提供的快照与任务/审查事实，不采集真实仓库或判定合并安全；D 输出持久化证据覆盖、来源及样本不足提示，不生成模型排名。当前仍以近端发布门禁收口优先，增量 B 待确认 §8 交接/断点规则，D 的合成对照 Benchmark 待做；新契约/交接/组织学习**写面**仍属拟定方向。详见 [创新与模块复用调研](docs/innovation-reuse-study.md)、[实现状态](08-Implementation-Status.md) 和 [路线图](ROADMAP.md)。上方品牌、发布徽章与在线演示属于上游 OpenAgent，并非本 Fork 的生产发布证明。
+
 ## 什么是 OpenAgent？
 
 OpenAgent 是一个开源个人 AI 助手，将强大的大语言模型、私有知识库和自主 Agent 循环融为一体，形成可自托管的一站式平台。你可以接入任意模型提供商、从文档构建 RAG 知识库，并让 Agent 代替你浏览网页、执行代码、调用任何兼容 MCP 的工具。
@@ -79,6 +85,8 @@ irm https://raw.githubusercontent.com/the-open-agent/openagent/master/scripts/in
 > 可选环境变量：`OPENAGENT_VERSION`、`INSTALL_DIR`、`BIN_DIR`
 
 **从源码构建**
+
+要求 Go 1.26.0+（见 `go.mod`）、Node.js 和 Yarn 1.x。
 ```bash
 # 后端
 go build
@@ -93,6 +101,34 @@ docker-compose up
 ```
 
 容器启动后访问 [http://localhost:14000](http://localhost:14000)。
+
+### Command Center Fork
+
+本仓库还包含一个受功能开关控制的 GitHub Agent Harness Command Center：
+它是面向任务治理的 Web/API 控制平面，覆盖任务租约、DAG 依赖、成果复审、
+回放、Adapter 与审计；它不替代上游聊天产品。当前状态是源码/测试级 Fork，
+不是已发布的生产部署。按仓库配置启动宿主后，使用宿主挂载的 Web 路由；当前
+证据与未关闭的发布门禁见 [`internal/commandcenter/README.md`](internal/commandcenter/README.md)、
+[`08-Implementation-Status.md`](08-Implementation-Status.md) 和
+[`ROADMAP.md`](ROADMAP.md)。
+
+Windows 独立人工记录工作台见 [`cmd/cc-local-workbench/README.md`](cmd/cc-local-workbench/README.md)。
+它仅监听本机地址、不注册 Agent 执行环境，不是生产 Command Center 或原生桌面执行器。
+schema v24 的 CLI 契约测试使用合成进程与夹具；真实 CLI 登录态须先具备独立 OS 权限隔离，
+不能将本地测试通过视为可安全启用真实账号。
+
+本机复核命令：
+
+```powershell
+go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1
+cd web
+npm run test:command-center
+npm run typecheck
+```
+
+先用 Yarn 安装前端依赖，测试需支持 `--experimental-strip-types` 的 Node（本轮 Node 24）。
+这些检查不能证明真实 CLI/SSH、浏览器/真机渲染、生产 OTLP、外部 connector 部署
+或 SDK 发包已经完成。
 
 ---
 

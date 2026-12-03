@@ -121,13 +121,20 @@ func (p *AmazonBedrockModelProvider) calculatePrice(modelResult *ModelResult, la
 }
 
 func (p *AmazonBedrockModelProvider) QueryText(question string, writer io.Writer, history []*RawMessage, prompt string, knowledgeMessages []*RawMessage, toolSession *ToolSession, lang string) (*ModelResult, error) {
+	maxTokens := getContextLength(p.subType)
+	if strings.HasPrefix(question, DryRunPrefix) {
+		modelResult := dryRunModelResult(prompt + strings.TrimPrefix(question, DryRunPrefix))
+		if maxTokens > modelResult.TotalTokenCount {
+			return modelResult, nil
+		}
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:exceed max tokens"))
+	}
+
 	cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithRegion("us-west-2"))
 	if err != nil {
 		return nil, err
 	}
 	client := bedrockruntime.NewFromConfig(cfg)
-
-	maxTokens := getContextLength(p.subType)
 
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"prompt":      prompt + question,
@@ -136,18 +143,6 @@ func (p *AmazonBedrockModelProvider) QueryText(question string, writer io.Writer
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	if strings.HasPrefix(question, "$OpenAgentDryRun$") {
-		modelResult, err := getDefaultModelResult(p.subType, question, "")
-		if err != nil {
-			return nil, fmt.Errorf(i18n.Translate(lang, "model:cannot calculate tokens"))
-		}
-		if maxTokens > modelResult.TotalTokenCount {
-			return modelResult, nil
-		} else {
-			return nil, fmt.Errorf(i18n.Translate(lang, "model:exceed max tokens"))
-		}
 	}
 
 	resp, err := client.InvokeModel(context.TODO(), &bedrockruntime.InvokeModelInput{
@@ -181,6 +176,22 @@ func (p *AmazonBedrockModelProvider) QueryText(question string, writer io.Writer
 	}
 
 	return modelResult, nil
+}
+
+// dryRunModelResult must not require credentials, a network call, or a
+// downloadable tokenizer. It is a capacity probe, not billing-grade usage
+// accounting, so a bounded character estimate is sufficient and deterministic.
+func dryRunModelResult(text string) *ModelResult {
+	const charsPerToken = 4
+	count := (len([]rune(text)) + charsPerToken - 1) / charsPerToken
+	if count < 1 {
+		count = 1
+	}
+	return &ModelResult{
+		PromptTokenCount: count,
+		TotalTokenCount:  count,
+		Currency:         "USD",
+	}
 }
 
 func (a AmazonBedrockModelProvider) ListModels() ([]string, error) {

@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/carmel/gooxml/document"
 	"github.com/the-open-agent/openagent/i18n"
+	"github.com/the-open-agent/openagent/internal/docx"
 )
 
 func GetTextFromDocx(path string, lang string) (string, error) {
@@ -27,30 +27,24 @@ func GetTextFromDocx(path string, lang string) (string, error) {
 		return GetTextFromMarkitdown(path, lang)
 	}
 
-	docx, err := document.Open(path)
+	paragraphs, err := docx.Open(path)
 	if err != nil {
 		return "", err
 	}
 
-	paragraphs := []string{}
-	for _, para := range docx.Paragraphs() {
-		var paraText string
-
-		for _, run := range para.Runs() {
-			paraText += run.Text()
-		}
-
-		if len(para.Runs()) > 1 {
-			paragraphs = append(paragraphs, paraText+"\n\n")
+	var text strings.Builder
+	for _, para := range paragraphs {
+		text.WriteString(para.Text)
+		if para.Runs > 1 {
+			text.WriteString("\n\n")
 		} else {
-			paragraphs = append(paragraphs, paraText+"\n")
+			text.WriteString("\n")
 		}
 	}
 
-	if len(paragraphs) == 0 {
-		return "", fmt.Errorf(i18n.Translate(lang, "txt:.docx file is empty"))
+	if text.Len() == 0 {
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "txt:.docx file is empty"))
 	}
 
-	text := strings.Join(paragraphs, "")
-	return text, nil
+	return text.String(), nil
 }

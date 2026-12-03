@@ -390,7 +390,7 @@ func GetServerMcpToolSet(owner, serverName, lang string) (*mcp.ToolSet, error) {
 // TestContent (JSON: {"tool": "toolName", "arguments": {...}}).
 func TestMcpServer(s *Server, lang string) (string, error) {
 	if !s.IsConfigured() {
-		return "", fmt.Errorf(i18n.Translate(lang, "object:Server URL is empty"))
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "object:Server URL is empty"))
 	}
 	if s.Token == "***" {
 		if s.Owner != "" && s.Name != "" {
@@ -409,7 +409,7 @@ func TestMcpServer(s *Server, lang string) (string, error) {
 		return "", fmt.Errorf(i18n.Translate(lang, "object:invalid MCP test JSON: %v"), err)
 	}
 	if strings.TrimSpace(payload.Tool) == "" {
-		return "", fmt.Errorf(i18n.Translate(lang, "object:MCP test JSON must include non-empty \"tool\""))
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "object:MCP test JSON must include non-empty \"tool\""))
 	}
 	if payload.Arguments == nil {
 		payload.Arguments = map[string]interface{}{}

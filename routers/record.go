@@ -17,11 +17,17 @@ package routers
 import (
 	"github.com/beego/beego/context"
 	"github.com/beego/beego/logs"
+	"github.com/the-open-agent/openagent/internal/commandcenter"
 	"github.com/the-open-agent/openagent/object"
 	"github.com/the-open-agent/openagent/util"
 )
 
 func RecordMessage(ctx *context.Context) {
+	// The domain has its own scoped audit metadata. Do not copy private
+	// Command Center request/response contents into generic host records.
+	if commandcenter.IsHostPath(ctx.Request.URL.Path) {
+		return
+	}
 	if ctx.Request.URL.Path == "/api/login" || ctx.Request.URL.Path == "/api/signup" || ctx.Request.URL.Path == "/api/get-assets" {
 		return
 	}
@@ -31,6 +37,9 @@ func RecordMessage(ctx *context.Context) {
 }
 
 func AfterRecordMessage(ctx *context.Context) {
+	if commandcenter.IsHostPath(ctx.Request.URL.Path) {
+		return
+	}
 	record, err := object.NewRecord(ctx)
 	if err != nil {
 		logs.Error("AfterRecordMessage() error: %s", err.Error())

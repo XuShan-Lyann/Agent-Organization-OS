@@ -1,6 +1,10 @@
 node_modules
 build
 build-temp
+build-old
+build-smoke
+build-verify
+build-final
 .DS_Store
 *.local
 .env

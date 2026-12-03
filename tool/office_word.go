@@ -22,7 +22,7 @@ import (
 	"strings"
 
 	"github.com/ThinkInAIXYZ/go-mcp/protocol"
-	"github.com/carmel/gooxml/document"
+	"github.com/the-open-agent/openagent/internal/docx"
 )
 
 // ── Word read ─────────────────────────────────────────────────────────────────
@@ -111,21 +111,17 @@ func (t *wordWriteBuiltin) Execute(_ context.Context, arguments map[string]inter
 	return officeToolText(fmt.Sprintf("Successfully wrote Word file: %s", resolvedPath)), nil
 }
 
-// ── gooxml helpers ────────────────────────────────────────────────────────────
+// ── Word helpers ──────────────────────────────────────────────────────────────
 
 func readWordFile(path string) (string, error) {
-	doc, err := document.Open(path)
+	paragraphs, err := docx.Open(path)
 	if err != nil {
 		return "", err
 	}
 
 	var parts []string
-	for _, para := range doc.Paragraphs() {
-		var paraText string
-		for _, run := range para.Runs() {
-			paraText += run.Text()
-		}
-		parts = append(parts, paraText)
+	for _, para := range paragraphs {
+		parts = append(parts, para.Text)
 	}
 	return strings.Join(parts, "\n"), nil
 }
@@ -136,12 +132,5 @@ func writeWordFile(path string, content string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create directory %q: %w", dir, err)
 	}
-
-	doc := document.New()
-	for _, line := range strings.Split(content, "\n") {
-		para := doc.AddParagraph()
-		run := para.AddRun()
-		run.AddText(line)
-	}
-	return doc.SaveToFile(path)
+	return docx.Write(path, content)
 }

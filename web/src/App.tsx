@@ -18,6 +18,7 @@ import {Loading} from "@/components/common/Loading";
 import {AppLayout} from "@/components/layout/AppLayout";
 import {useAccount} from "@/hooks/use-account";
 import * as Setting from "@/lib/setting";
+import {commandCenterAppPath, commandCenterAppPresentation, commandCenterInstallPrompt, syncCommandCenterAppMetadata} from "@/lib/command-center-app";
 
 // Every page is its own chunk, so the chat page does not download the BPMN editor,
 // the file previews or the charts of the admin pages.
@@ -80,11 +81,23 @@ function HomeRedirect() {
 }
 
 export default function App() {
+  const location = useLocation();
+  const wasDedicated = React.useRef(false);
+  React.useEffect(() => {
+    let from: string | null = null;
+    try {from = sessionStorage.getItem("from");} catch { /* presentation fallback */ }
+    const dedicated = commandCenterAppPresentation(location.pathname, from);
+    if (dedicated || wasDedicated.current) {syncCommandCenterAppMetadata(dedicated);}
+    if (!dedicated) {commandCenterInstallPrompt.reset();}
+    wasDedicated.current = dedicated;
+  }, [location.pathname]);
   return (
     <React.Suspense fallback={<Loading className="min-h-screen" />}>
       <Routes>
         <Route path="/callback" element={<AuthCallback />} />
         <Route path="/signin" element={<RedirectIfSignedIn><SigninPage /></RedirectIfSignedIn>} />
+        {/* Installed/Web App entry. The existing session gate still applies. */}
+        <Route path={commandCenterAppPath} element={<RequireAuth>{page("CommandCenterAppPage")}</RequireAuth>} />
 
         {/* the chat takes the whole pane, without the console padding and footer */}
         <Route element={<RequireAuth><AppLayout fullBleed /></RequireAuth>}>
@@ -101,6 +114,7 @@ export default function App() {
           <Route path="/account" element={page("AccountPage")} />
           <Route path="/quick-setup" element={page("QuickSetupPage")} />
           <Route path="/hub" element={page("StoreHubPage")} />
+          <Route path="/command-center" element={page("CommandCenterPage")} />
 
           <Route path="/stores" element={page("StoreListPage")} />
           <Route path="/stores/:owner/:storeName" element={page("StoreEditPage")} />

@@ -15,10 +15,12 @@
 package routers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/beego/beego/context"
 	"github.com/the-open-agent/openagent/conf"
+	"github.com/the-open-agent/openagent/internal/commandcenter"
 )
 
 const defaultMaxRequestBodySizeMb = 100
@@ -38,9 +40,27 @@ func BodyLimitFilter(ctx *context.Context) {
 	}
 
 	maxSize := getMaxRequestBodySize()
+	if commandcenter.IsHostPath(r.URL.Path) && maxSize > commandcenter.MaxHostBodyBytes {
+		maxSize = commandcenter.MaxHostBodyBytes
+	}
 	if r.ContentLength > maxSize {
 		ctx.ResponseWriter.Header().Set("Connection", "close")
 		http.Error(ctx.ResponseWriter, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+		return
+	}
+	if commandcenter.IsHostPath(r.URL.Path) {
+		// Validate the entire bounded body before Beego copies request bodies.
+		// A truncated JSON prefix must never be accepted as a complete command.
+		err := commandcenter.PrepareHostBody(r, maxSize)
+		if errors.Is(err, commandcenter.ErrHostBodyTooLarge) {
+			ctx.ResponseWriter.Header().Set("Connection", "close")
+			http.Error(ctx.ResponseWriter, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if err != nil {
+			http.Error(ctx.ResponseWriter, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+			return
+		}
 		return
 	}
 

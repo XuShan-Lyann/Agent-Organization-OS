@@ -17,6 +17,7 @@ import {
   Cable,
   Clapperboard,
   Database,
+  GitBranch,
   Lock,
   MessageSquare,
   Rocket,
@@ -74,7 +75,16 @@ export function getNavGroups(account: Account | null | undefined, site?: any, fo
     items: [{key: "/chat", label: i18next.t("general:Chat")}],
   });
 
-  // plain users only get the chat
+  groups.push({
+    key: "/command-center-group",
+    label: i18next.t("general:Command Center"),
+    icon: GitBranch,
+    to: "/command-center",
+    items: [{key: "/command-center", label: i18next.t("general:Command Center")}],
+  });
+
+  // Workspace access is determined by Command Center membership, not the
+  // host's management role. Plain users get chat and the read-only workbench.
   if (!Setting.isAdminUser(account) && !Setting.isChatAdminUser(account)) {
     return groups;
   }

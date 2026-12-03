@@ -323,10 +323,8 @@ func readOpenClawSqliteTranscripts(dir string, agentName string) ([]*BundleChat,
 }
 
 func readOpenClawSqliteFile(path string, agentName string) ([]*BundleChat, string) {
-	// Read-only and immutable: the user's live OpenClaw database must never be
-	// modified or locked by a migration preview.
-	dsn := fmt.Sprintf("file:%s?mode=ro&immutable=1", filepath.ToSlash(path))
-	db, err := sql.Open(sqliteDriverName, dsn)
+	// Migration preview must never modify or lock the source database.
+	db, err := openOpenClawSQLiteReadOnly(path)
 	if err != nil {
 		return nil, fmt.Sprintf("%s: %s", filepath.Base(path), err.Error())
 	}
@@ -345,6 +343,25 @@ func readOpenClawSqliteFile(path string, agentName string) ([]*BundleChat, strin
 		return nil, fmt.Sprintf("%s: %s", filepath.Base(path), err.Error())
 	}
 	return chats, ""
+}
+
+// openOpenClawSQLiteReadOnly follows the driver's native-path URI convention.
+// Keep the native Windows separators and escape URI delimiters in filenames.
+func openOpenClawSQLiteReadOnly(path string) (*sql.DB, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uriPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(absolute)
+	db, err := sql.Open(sqliteDriverName, "file:"+uriPath+"?mode=ro&immutable=1&_pragma=query_only(ON)")
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // transcriptColumns names the columns the reader managed to identify.

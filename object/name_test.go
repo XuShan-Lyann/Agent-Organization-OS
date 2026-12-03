@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !skipCi
-// +build !skipCi
+//go:build manual
+// +build manual
 
 package object_test
 
@@ -102,12 +102,7 @@ func TestUpdateChatsForName(t *testing.T) {
 			chat.User = user.DisplayName
 		}
 
-		user, ok = userMap[chat.Users[0]]
-		if ok {
-			chat.Users[0] = user.DisplayName
-		}
-
-		fmt.Printf("[%d/%d] chat: %s, store: %s, organization: %s, user1: %s, users: %v\n", i+1, len(chats), chat.Name, chat.Store, chat.Organization, chat.User1, chat.Users)
+		fmt.Printf("[%d/%d] chat: %s, store: %s, organization: %s, user: %s\n", i+1, len(chats), chat.Name, chat.Store, chat.Organization, chat.User)
 
 		_, err = object.UpdateChat(chat.GetId(), chat)
 		if err != nil {

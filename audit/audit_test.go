@@ -17,8 +17,10 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -83,6 +85,12 @@ func TestAuditDirForResolvesSymlinks(t *testing.T) {
 	linkDir := t.TempDir()
 	symlinkBinary := filepath.Join(linkDir, "openagent")
 	if err := os.Symlink(realBinary, symlinkBinary); err != nil {
+		// Windows returns ERROR_PRIVILEGE_NOT_HELD (1314) unless Developer
+		// Mode or SeCreateSymbolicLinkPrivilege is available. That is an
+		// environment limitation, not a regression in auditDirFor.
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink creation is not permitted in this environment: %v", err)
+		}
 		t.Fatal(err)
 	}
 

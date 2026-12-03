@@ -27,6 +27,7 @@ import (
 )
 
 func TestUpdateMessagePrices(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	store, err := GetDefaultStore("admin")
@@ -127,6 +128,7 @@ func TestUpdateMessagePrices(t *testing.T) {
 }
 
 func TestUpdateMessagePricesFromTokens(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	allMessages, err := GetGlobalMessages()

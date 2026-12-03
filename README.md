@@ -34,6 +34,32 @@ English | [中文](./README_zh.md)
 
 ---
 
+## This fork: toward an Agent Organization OS
+
+Beyond a multi-agent workbench, this fork aims to make collaboration obligations,
+recoverable delivery, and organization improvement grounded in verified evidence
+and human authorization. The differentiating research question is whether those
+mechanisms reduce incorrect acceptance, rework, and human coordination under failure.
+
+The existing governance foundation (schema v30) includes versioned task graphs
+with conditional dependencies, collaboration round caps, dynamic agent roles,
+leases, human approval, artifact verification, three-tier facts, cross-runtime
+binding/switching, **Increment A read-only contract-boundary and evidence
+mapping diagnostics**, **Increment C Git/file-scope diagnostics**, and the
+first **Increment D read-only capability statistics** (zero write-surface
+changes; see `08-Implementation-Status.md` §3.30–3.34). C compares supplied
+snapshots and task/review facts rather than live repositories or merge safety;
+D reports persisted evidence coverage and provenance, not model rankings.
+Development now tracks two lines: closing Phase 5–6 release gates while
+progressing through clean-room read-only increments (**Increment B**
+recovery evidence once `AGENTS.md` §8 handoff/checkpoint rules are confirmed,
+and **Increment D**'s remaining synthetic comparative benchmark). New
+contract, handoff, and organizational-learning **write surfaces** remain
+proposed and unshipped. See the [innovation and module reuse study](docs/innovation-reuse-study.md),
+[implementation evidence](08-Implementation-Status.md), and [roadmap](ROADMAP.md).
+The upstream branding, releases and online demos above refer to OpenAgent itself,
+not a production release of this fork.
+
 ## What is OpenAgent?
 
 OpenAgent is an open-source personal AI assistant that brings together powerful LLMs, your own knowledge base, and autonomous agent loops — all in one self-hostable platform. Connect any model provider, build a RAG knowledge base from your documents, and let agents browse the web, run code, and call any MCP-compatible tool on your behalf.
@@ -81,7 +107,7 @@ Open [http://localhost:14000](http://localhost:14000) and you're in.
 **Build from source**
 
 Prerequisites:
-- **Backend**: [Go](https://golang.org/dl/) 1.25.0+
+- **Backend**: [Go](https://golang.org/dl/) 1.26.0+ (see `go.mod`)
 - **Frontend**: [Node.js](https://nodejs.org/) 20+ and [Yarn](https://classic.yarnpkg.com/) 1.x
 
 ```bash
@@ -98,6 +124,39 @@ docker-compose up
 ```
 
 Open [http://localhost:14000](http://localhost:14000) once the containers are running.
+
+### Command Center fork
+
+This checkout also contains a feature-gated GitHub Agent Harness Command Center.
+It is a Web/API control plane for governed tasks, leases, DAG dependencies,
+artifact reviews, replay, adapters and audit; it does not replace the upstream
+chat product. The implementation is currently a source/test-level fork, not a
+published production deployment. Start the host as usual, enable the Command
+Center integration using the repository configuration, and use the Web route
+mounted by the host. See [`internal/commandcenter/README.md`](internal/commandcenter/README.md),
+[`08-Implementation-Status.md`](08-Implementation-Status.md) and
+[`ROADMAP.md`](ROADMAP.md) for the current evidence and open release gates.
+
+The separate Windows-only human-records workbench is documented at
+[`cmd/cc-local-workbench/README.md`](cmd/cc-local-workbench/README.md).
+It runs on loopback and does not register agent runtimes. It is not a production
+Command Center or a native desktop execution environment. Real CLI credentials
+must not be used without independent OS-level isolation; schema v24's synthetic
+CLI contract tests do not establish that deployment boundary.
+
+For a local verification run:
+
+```powershell
+go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1
+cd web
+npm run test:command-center
+npm run typecheck
+```
+
+These checks require the installed frontend dependencies (use Yarn for installation)
+and a Node version supporting `--experimental-strip-types` (tested here with Node 24).
+They do not prove real CLI/SSH, browser/device rendering, production OTLP,
+external connector deployment or package publication.
 
 ---
 

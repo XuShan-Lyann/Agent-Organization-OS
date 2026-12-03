@@ -27,15 +27,14 @@ import (
 )
 
 func TestProcessFiles(t *testing.T) {
-	inputDir := "inputdir"   // Specify input file directory
-	outputDir := "outputdir" // Specify output directory
-
-	if _, err := os.Stat(outputDir); os.IsNotExist(err) {
-		err := os.Mkdir(outputDir, 0o755)
-		if err != nil {
-			t.Fatalf("Failed to create output directory: %v\n", err)
-		}
+	inputDir := "inputdir" // Specify input file directory
+	if _, err := os.Stat(inputDir); err != nil {
+		t.Skipf("document conversion corpus %q is not available: %v", inputDir, err)
 	}
+
+	// Write converted Markdown to a temporary directory so a test run does not
+	// leave an outputdir/ tree inside the repository.
+	outputDir := t.TempDir()
 
 	supportedExts := []string{".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx"}
 

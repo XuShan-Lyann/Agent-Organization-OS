@@ -22,7 +22,8 @@ import (
 )
 
 type DefaultSplitProvider struct {
-	TextType string
+	TextType  string
+	tokenSize func(string) (int, error)
 }
 
 func NewDefaultSplitProvider(textType string) (*DefaultSplitProvider, error) {
@@ -33,6 +34,13 @@ func NewDefaultSplitProvider(textType string) (*DefaultSplitProvider, error) {
 	return &DefaultSplitProvider{
 		TextType: typ,
 	}, nil
+}
+
+func (p *DefaultSplitProvider) countTokens(text string) (int, error) {
+	if p.tokenSize != nil {
+		return p.tokenSize(text)
+	}
+	return model.GetTokenSize("gpt-3.5-turbo", text)
 }
 
 func (p *DefaultSplitProvider) SplitText(text string) ([]string, error) {
@@ -104,7 +112,7 @@ func (p *DefaultSplitProvider) SplitText(text string) ([]string, error) {
 			continue
 		}
 
-		tokenSize, err := model.GetTokenSize("gpt-3.5-turbo", currentSection.String()+line)
+		tokenSize, err := p.countTokens(currentSection.String() + line)
 		if err != nil {
 			return nil, err
 		}
@@ -120,14 +128,14 @@ func (p *DefaultSplitProvider) SplitText(text string) ([]string, error) {
 				currentSection.Reset()
 			}
 			// The line itself may exceed maxLength; split it by words
-			lineTokenSize, err := model.GetTokenSize("gpt-3.5-turbo", line)
+			lineTokenSize, err := p.countTokens(line)
 			if err != nil {
 				return nil, err
 			}
 			if lineTokenSize <= maxLength {
 				currentSection.WriteString(line)
 			} else {
-				parts, err := splitLongLine(line, maxLength)
+				parts, err := splitLongLineWithCounter(line, maxLength, p.countTokens)
 				if err != nil {
 					return nil, err
 				}

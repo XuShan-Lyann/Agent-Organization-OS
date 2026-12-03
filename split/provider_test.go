@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/the-open-agent/openagent/internal/testenv"
 	"github.com/the-open-agent/openagent/object"
 	"github.com/the-open-agent/openagent/split"
 	"github.com/the-open-agent/openagent/txt"
@@ -29,6 +30,7 @@ import (
 )
 
 func TestSplit(t *testing.T) {
+	testenv.RequireMySQL(t)
 	object.InitConfig()
 
 	p, err := split.GetSplitProvider("Default")
@@ -54,6 +56,7 @@ func TestSplit(t *testing.T) {
 }
 
 func TestSplit2(t *testing.T) {
+	testenv.RequireMySQL(t)
 	object.InitConfig()
 
 	p, err := split.GetSplitProvider("QA")
@@ -84,6 +87,7 @@ func TestSplit2(t *testing.T) {
 }
 
 func TestSplit3(t *testing.T) {
+	testenv.RequireMySQL(t)
 	object.InitConfig()
 
 	p, err := split.GetSplitProvider("Default")

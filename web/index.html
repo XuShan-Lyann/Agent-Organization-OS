@@ -2,13 +2,33 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="https://cdn.casibase.com/static/favicon.png" />
-    <link rel="apple-touch-icon" href="/img/openagent.png" />
-    <link rel="manifest" href="/manifest.json" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#000000" />
+    <link id="openagent-favicon" rel="icon" />
+    <link id="openagent-touch-icon" rel="apple-touch-icon" />
+    <link id="openagent-manifest" rel="manifest" />
+    <meta id="openagent-viewport" name="viewport" content="width=device-width, initial-scale=1" />
+    <meta id="openagent-theme-color" name="theme-color" content="#000000" />
     <meta name="description" content="OpenAgent - An open-source AI agent platform" />
     <title>OpenAgent</title>
+    <script>
+      // Select the presentation before account requests load. The dedicated
+      // entry has a fixed URL containing no account, token or project data.
+      (function () {
+        var path = window.location.pathname;
+        var from = "";
+        try { from = sessionStorage.getItem("from") || ""; } catch (_) {}
+        var dedicated = path === "/command-center/app" || path === "/command-center/app/" ||
+          ((path === "/signin" || path === "/callback") && /^\/command-center\/app\/?(?:\?[^#]*)?$/.test(from));
+        var icon = dedicated ? "/command-center-icon-192.png" : "https://cdn.casibase.com/static/favicon.png";
+        document.getElementById("openagent-favicon").setAttribute("href", icon);
+        document.getElementById("openagent-touch-icon").setAttribute("href", dedicated ? icon : "/img/openagent.png");
+        document.getElementById("openagent-manifest").setAttribute("href", dedicated ? "/command-center.webmanifest" : "/manifest.json");
+        if (dedicated) {
+          document.getElementById("openagent-viewport").setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover");
+          document.getElementById("openagent-theme-color").setAttribute("content", "#0f172a");
+          document.title = "Command Center · OpenAgent";
+        }
+      })();
+    </script>
     <style>
       body {
         margin: 0;

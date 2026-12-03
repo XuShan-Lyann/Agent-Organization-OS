@@ -68,6 +68,7 @@ func main() {
 	controllers.InitWeixinClawPipeMonitors()
 
 	beego.SetStaticPath("/swagger", conf.GetSharedPath("swagger"))
+	beego.InsertFilter("*", beego.BeforeStatic, routers.PathGuardFilter)
 	beego.InsertFilter("*", beego.BeforeStatic, routers.BodyLimitFilter)
 	beego.InsertFilter("*", beego.BeforeRouter, routers.CorsFilter)
 	beego.InsertFilter("*", beego.BeforeRouter, routers.EndpointFilter)
@@ -119,6 +120,14 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	if err := controllers.InitCommandCenter(); err != nil {
+		logs.Error("Command Center initialization failed: %v", err)
+	}
+	defer func() {
+		if err := controllers.CloseCommandCenter(); err != nil {
+			logs.Warning("Command Center close failed: %v", err)
+		}
+	}()
 
 	port := beego.AppConfig.DefaultInt("httpport", 14000)
 	err = util.StopOldInstance(port)

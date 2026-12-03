@@ -369,7 +369,7 @@ func (p *OpenAiModelProvider) QueryText(question string, writer io.Writer, histo
 	ctx := context.Background()
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
-		return nil, fmt.Errorf(i18n.Translate(lang, "model:writer does not implement http.Flusher"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:writer does not implement http.Flusher"))
 	}
 
 	model := p.subType
@@ -419,7 +419,7 @@ func (p *OpenAiModelProvider) QueryText(question string, writer io.Writer, histo
 			if getContextLength(model) > modelResult.TotalTokenCount {
 				return modelResult, nil
 			} else {
-				return nil, fmt.Errorf(i18n.Translate(lang, "model:exceed max tokens"))
+				return nil, fmt.Errorf("%s", i18n.Translate(lang, "model:exceed max tokens"))
 			}
 		}
 

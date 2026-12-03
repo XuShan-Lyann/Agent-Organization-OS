@@ -21,10 +21,12 @@ import (
 	"testing"
 
 	"github.com/the-open-agent/openagent/controllers"
+	"github.com/the-open-agent/openagent/internal/testenv"
 	"github.com/the-open-agent/openagent/object"
 )
 
 func TestSendErrorEmail(t *testing.T) {
+	testenv.RequireMySQL(t)
 	object.InitConfig()
 	controllers.InitAuthConfig()
 

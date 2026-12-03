@@ -27,6 +27,7 @@ import {GuardrailProvider} from "./components/layout/Guardrail";
 import {useLanguageVersion} from "./hooks/use-language";
 import {TooltipProvider} from "./components/ui/tooltip";
 import {Toaster} from "./components/ui/sonner";
+import {registerCommandCenterInstallEvents} from "./lib/command-center-app";
 
 // re-rendered from the root on a language change, so every screen picks up the new
 // bundle right away instead of waiting for a reload
@@ -54,6 +55,8 @@ function Root() {
 }
 
 const container = document.getElementById("root")!;
+const stopInstallCapture = registerCommandCenterInstallEvents();
+if (import.meta.hot) {import.meta.hot.dispose(stopInstallCapture);}
 createRoot(container).render(
   <React.StrictMode>
     <Root />

@@ -148,6 +148,8 @@ p, user, *, /api/get-favored-stores, allow
 p, user, *, /api/get-hub-stores, allow
 p, user, *, /api/fork-store, allow
 p, user, *, /api/get-user-info, allow
+p, user, GET, /api/command-center/v1/*, allow
+p, user, POST, /api/command-center/v1/*, allow
 
 p, anonymous, *, /api/signin, allow
 p, anonymous, *, /api/signout, allow
@@ -158,6 +160,10 @@ p, anonymous, *, /api/get-signin-options, allow
 p, anonymous, *, /api/get-built-in-site, allow
 p, anonymous, *, /api/is-session-duplicated, allow
 p, anonymous, *, /api/chat-webhook/*, allow
+p, anonymous, POST, /api/command-center/mcp, allow
+p, anonymous, POST, /api/command-center/webhooks/*, allow
+p, anonymous, GET, /api/command-center/a2a/*, allow
+p, anonymous, POST, /api/command-center/a2a/*, allow
 
 g, admin, user
 g, store-admin, user

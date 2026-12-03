@@ -12,8 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !skipCi
-// +build !skipCi
+// This test uploads audio to the iFlytek (Xfyun) transcription service. The
+// credentials are compile-time constants that are empty in the repository and
+// the sample file ../data/example.mp3 is not checked in, so the test can only
+// run in a manually prepared environment. Keep it out of both the default and
+// the CI build; enable it with -tags manual after filling in the credentials.
+//
+//go:build manual
+// +build manual
 
 package audio
 

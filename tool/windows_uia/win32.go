@@ -296,11 +296,12 @@ func sendTextInput(text string) error {
 }
 
 var (
-	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	procGlobalAlloc  = kernel32.NewProc("GlobalAlloc")
-	procGlobalLock   = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock = kernel32.NewProc("GlobalUnlock")
-	procGlobalFree   = kernel32.NewProc("GlobalFree")
+	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
+	procGlobalAlloc   = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock    = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock  = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree    = kernel32.NewProc("GlobalFree")
+	procRtlMoveMemory = kernel32.NewProc("RtlMoveMemory")
 )
 
 func setClipboardUnicodeText(text string) error {
@@ -337,11 +338,10 @@ func setClipboardUnicodeText(text string) error {
 		}
 		return fmt.Errorf("GlobalLock failed")
 	}
-	// Copy bytes. Use unsafe.SliceData to avoid the vet unsafeptr warning when
-	// taking a pointer to a slice element.
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), sizeBytes)
-	src := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(utf16))), sizeBytes)
-	copy(dst, src)
+	// Copy bytes with RtlMoveMemory. Converting the uintptr returned by
+	// GlobalLock back into an unsafe.Pointer trips vet's unsafeptr check, so
+	// pass both addresses as uintptr to the syscall instead.
+	_, _, _ = procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(unsafe.SliceData(utf16))), sizeBytes)
 	_, _, _ = procGlobalUnlock.Call(hMem)
 
 	// After SetClipboardData succeeds, system owns the memory handle.

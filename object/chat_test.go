@@ -27,6 +27,7 @@ import (
 )
 
 func TestUpdateChatCounts(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	chats, err := GetGlobalChats()
@@ -61,6 +62,7 @@ func TestUpdateChatCounts(t *testing.T) {
 }
 
 func TestUpdateChatPrices(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	chats, err := GetGlobalChats()
@@ -98,6 +100,7 @@ func TestUpdateChatPrices(t *testing.T) {
 }
 
 func TestDeleteEmptyChats(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	chats, err := GetGlobalChats()
@@ -118,6 +121,7 @@ func TestDeleteEmptyChats(t *testing.T) {
 }
 
 func TestUpdateChatDescs(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 	util.InitIpDb()
 	util.InitParser()
@@ -147,6 +151,7 @@ func TestUpdateChatDescs(t *testing.T) {
 }
 
 func TestPrintChatUsers(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	chats, err := GetGlobalChats()

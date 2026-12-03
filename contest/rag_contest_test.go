@@ -23,6 +23,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/the-open-agent/openagent/internal/testenv"
 	"github.com/the-open-agent/openagent/object"
 	"github.com/the-open-agent/openagent/proxy"
 	"github.com/the-open-agent/openagent/util"
@@ -38,6 +39,10 @@ const (
 )
 
 func TestProcessPapers(t *testing.T) {
+	testenv.RequireMySQL(t)
+	testenv.RequirePath(t, readQuestionsFile)
+	testenv.RequirePath(t, paperDirs)
+
 	object.InitConfig()
 	proxy.InitHttpClient()
 	filesProcessed := 0

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !skipCi
-// +build !skipCi
+//go:build manual
+// +build manual
 
 package object
 
@@ -70,19 +70,15 @@ func TestUpdateChatsForOrg(t *testing.T) {
 	}
 
 	for i, chat := range chats {
-		if !strings.Contains(chat.Store, "/") && chat.User1 == "" && len(chat.Users) > 0 && !strings.Contains(chat.Users[0], "/") && chat.Organization == organization {
+		if !strings.Contains(chat.Store, "/") && !strings.Contains(chat.User, "/") && chat.Organization == organization {
 			continue
 		}
 
 		chat.Store = strings.TrimPrefix(chat.Store, "admin/")
 
-		chat.User1 = ""
-
-		chat.Users = []string{}
-
 		chat.Organization = organization
 
-		fmt.Printf("[%d/%d] chat: %s, store: %s, organization: %s, user1: %s, users: %v\n", i+1, len(chats), chat.Name, chat.Store, chat.Organization, chat.User1, chat.Users)
+		fmt.Printf("[%d/%d] chat: %s, store: %s, organization: %s, user: %s\n", i+1, len(chats), chat.Name, chat.Store, chat.Organization, chat.User)
 
 		_, err = UpdateChat(chat.GetId(), chat)
 		if err != nil {

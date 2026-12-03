@@ -292,7 +292,7 @@ func testToolWithLoader(t *Tool, user string, lang string, loadTool func(owner s
 		return "", fmt.Errorf(i18n.Translate(lang, "object:invalid tool test JSON in testContent: %v"), err)
 	}
 	if strings.TrimSpace(payload.Tool) == "" {
-		return "", fmt.Errorf(i18n.Translate(lang, "object:tool test JSON must include non-empty \"tool\""))
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "object:tool test JSON must include non-empty \"tool\""))
 	}
 	if payload.Arguments == nil {
 		payload.Arguments = map[string]interface{}{}

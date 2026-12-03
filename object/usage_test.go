@@ -23,6 +23,7 @@ import (
 )
 
 func TestGetUsage(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	usage, err := GetUsage("")
@@ -34,6 +35,7 @@ func TestGetUsage(t *testing.T) {
 }
 
 func TestGetUsages(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	usages, err := GetUsages(30, "admin", "")
@@ -48,6 +50,7 @@ func TestGetUsages(t *testing.T) {
 }
 
 func TestGetRangeUsages(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	// usages, err := GetRangeUsages("Month", 6)

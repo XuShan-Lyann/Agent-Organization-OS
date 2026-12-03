@@ -49,7 +49,7 @@ func gbkToUtf8(gbkData []byte) (string, error) {
 
 func GetTextFromMarkitdown(path string, lang string) (string, error) {
 	if !markitdownExists {
-		return "", fmt.Errorf(i18n.Translate(lang, "txt:GetTextFromMarkitdown() error, markitdown does not exist"))
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "txt:GetTextFromMarkitdown() error, markitdown does not exist"))
 	}
 
 	// Open the input file

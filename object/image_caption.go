@@ -107,7 +107,7 @@ func readImageData(fileUrl string) ([]byte, error) {
 
 func generateImageCaption(modelProviderObj model.ModelProvider, fileUrl string, fileExt string, lang string) (string, error) {
 	if modelProviderObj == nil {
-		return "", fmt.Errorf(i18n.Translate(lang, "object:image caption requires a model provider; configure a vision-capable ModelProvider on the store"))
+		return "", fmt.Errorf("%s", i18n.Translate(lang, "object:image caption requires a model provider; configure a vision-capable ModelProvider on the store"))
 	}
 
 	data, err := readImageData(fileUrl)

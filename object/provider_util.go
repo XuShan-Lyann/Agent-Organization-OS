@@ -41,7 +41,7 @@ func GetProviderFromName(owner string, providerName string, lang string) (*Provi
 		}
 	}
 	if provider == nil {
-		return nil, fmt.Errorf(i18n.Translate(lang, "object:Please add a model provider first"))
+		return nil, fmt.Errorf("%s", i18n.Translate(lang, "object:Please add a model provider first"))
 	}
 	return provider, nil
 }
@@ -96,7 +96,7 @@ func getEmbeddingProviderFromName(owner string, providerName string, lang string
 		if providerName != "" {
 			return nil, nil, fmt.Errorf(i18n.Translate(lang, "object:The embedding provider: %s is not found"), providerName)
 		} else {
-			return nil, nil, fmt.Errorf(i18n.Translate(lang, "object:Please add an embedding provider first"))
+			return nil, nil, fmt.Errorf("%s", i18n.Translate(lang, "object:Please add an embedding provider first"))
 		}
 	}
 

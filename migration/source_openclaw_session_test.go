@@ -58,6 +58,43 @@ func sqliteAgentDir(t *testing.T) string {
 	return dir
 }
 
+func TestOpenClawSQLiteReadOnlyGuard(t *testing.T) {
+	dir := sqliteAgentDir(t)
+	path := filepath.Join(dir, "transcript with spaces #1.db")
+	writeTranscriptDb(t, path, []string{`CREATE TABLE messages (role TEXT, content TEXT)`},
+		[][]interface{}{{"user", "synthetic transcript"}}, `INSERT INTO messages VALUES (?, ?)`)
+
+	db, err := openOpenClawSQLiteReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var content string
+	if err := db.QueryRow(`SELECT content FROM messages`).Scan(&content); err != nil || content != "synthetic transcript" {
+		t.Fatalf("read transcript: %q, %v", content, err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages VALUES ('user', 'unexpected write')`); err == nil {
+		t.Fatal("transcript connection allowed a write")
+	}
+	// Verify the underlying SQLite open mode is read-only independently of
+	// the connection's query_only pragma.
+	if _, err := db.Exec(`PRAGMA query_only = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages VALUES ('user', 'unexpected write')`); err == nil {
+		t.Fatal("SQLite file open mode allowed a write")
+	}
+
+	missing := filepath.Join(dir, "missing.db")
+	if db, err := openOpenClawSQLiteReadOnly(missing); err == nil {
+		db.Close()
+		t.Fatal("opened a nonexistent transcript")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("readonly open created a file: %v", err)
+	}
+}
+
 func TestOpenClawSqliteTranscripts(t *testing.T) {
 	dir := sqliteAgentDir(t)
 

@@ -18,10 +18,16 @@ import (
 	"strings"
 
 	"github.com/beego/beego/context"
+	"github.com/the-open-agent/openagent/internal/commandcenter"
 )
 
 func AutoSigninFilter(ctx *context.Context) {
 	urlPath := ctx.Request.URL.Path
+	// Command Center is a browser-session-only surface. Do not establish a
+	// session here from legacy token or client-secret query/header credentials.
+	if commandcenter.IsHostPath(urlPath) {
+		return
+	}
 
 	// Only run for API requests and /storage paths
 	// Skip for /chat/completions, static files, and other non-API paths

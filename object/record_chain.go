@@ -68,7 +68,7 @@ func (record *Record) getRecordChainClient(chainProvider string, lang string) (c
 		return nil, nil, err
 	}
 	if provider == nil {
-		return nil, nil, fmt.Errorf(i18n.Translate(lang, "object:there is no active blockchain provider"))
+		return nil, nil, fmt.Errorf("%s", i18n.Translate(lang, "object:there is no active blockchain provider"))
 	}
 
 	client, err := chain.NewChainClient(provider.Type, provider.ClientId, provider.ClientSecret, provider.Region, provider.Network, provider.Chain, provider.ProviderUrl, provider.Text, provider.UserKey, provider.UserCert, provider.SignKey, provider.SignCert, provider.ContractName, provider.ContractMethod, lang)

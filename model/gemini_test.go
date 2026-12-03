@@ -20,6 +20,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/beego/beego"
@@ -35,7 +36,15 @@ func TestListGeminiModels(t *testing.T) {
 
 	proxy.InitHttpClient()
 
-	apiKey := ""
+	// This test talks to the live Gemini API. Without a key it is not
+	// applicable, so skip with a named reason instead of panicking in the SDK.
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		apiKey = os.Getenv("GOOGLE_API_KEY")
+	}
+	if apiKey == "" {
+		t.Skip("GEMINI_API_KEY/GOOGLE_API_KEY is not set; live Gemini API test skipped")
+	}
 
 	ctx := context.Background()
 

@@ -26,6 +26,7 @@ import (
 )
 
 func TestMigrateStoreOwners(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	// Step 1: collect all "update-store" records ordered earliest first

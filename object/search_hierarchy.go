@@ -65,7 +65,7 @@ func (p *HierarchySearchProvider) Search(relatedStores []string, embeddingProvid
 		return nil, nil, err
 	}
 	if qVector == nil || len(qVector) == 0 {
-		return nil, embeddingResult, fmt.Errorf(i18n.Translate(lang, "object:no qVector found"))
+		return nil, embeddingResult, fmt.Errorf("%s", i18n.Translate(lang, "object:no qVector found"))
 	}
 	if embeddingResult != nil {
 		embeddingResult.Data = qVector

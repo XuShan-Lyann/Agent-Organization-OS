@@ -23,13 +23,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/the-open-agent/openagent/internal/testenv"
 )
 
 func TestParsePdfIntoTxt(t *testing.T) {
+	testenv.RequirePath(t, pdfDirPath)
+
 	err := filepath.Walk(pdfDirPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			panic(err)
-			return nil
+			return err
 		}
 
 		if !info.IsDir() && strings.HasSuffix(strings.ToLower(info.Name()), ".pdf") {

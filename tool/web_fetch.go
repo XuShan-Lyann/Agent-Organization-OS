@@ -244,7 +244,7 @@ func fetchWebPageContent(ctx context.Context, rawURL string, client *http.Client
 
 // skipWebFetchNode returns true for nodes whose subtree should be skipped entirely.
 func skipWebFetchNode(n *html.Node) bool {
-	if n.Type != html.ElementNode {
+	if n == nil || n.Type != html.ElementNode {
 		return false
 	}
 	switch n.Data {
@@ -270,6 +270,9 @@ func extractHTMLTitle(root *html.Node) string {
 }
 
 func extractHTMLText(root *html.Node) string {
+	if root == nil {
+		return ""
+	}
 	var sb strings.Builder
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {

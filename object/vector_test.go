@@ -24,6 +24,7 @@ import (
 )
 
 func TestUpdateVectors(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	vectors, err := GetGlobalVectors()

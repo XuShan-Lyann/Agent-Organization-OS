@@ -335,10 +335,10 @@ func (c *ApiController) resolveExperienceMessage(experience *object.Experience) 
 		return nil, err
 	}
 	if message == nil {
-		return nil, fmt.Errorf(c.T("experience:The message is not found"))
+		return nil, fmt.Errorf("%s", c.T("experience:The message is not found"))
 	}
 	if message.Author != "AI" {
-		return nil, fmt.Errorf(c.T("experience:Only an AI answer can be corrected"))
+		return nil, fmt.Errorf("%s", c.T("experience:Only an AI answer can be corrected"))
 	}
 
 	experience.Chat = message.Chat

@@ -39,6 +39,7 @@ func initAPI() {
 		),
 	)
 	beego.AddNamespace(ns)
+	initCommandCenterRoutes()
 
 	beego.Router("/api/signin", &controllers.ApiController{}, "POST:Signin")
 	beego.Router("/api/signout", &controllers.ApiController{}, "POST:Signout")

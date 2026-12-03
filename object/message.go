@@ -345,7 +345,7 @@ func RefineMessageFiles(message *Message, origin string, lang string) error {
 			}
 		}
 		if store == nil {
-			return fmt.Errorf(i18n.Translate(lang, "account:The default store is not found"))
+			return fmt.Errorf("%s", i18n.Translate(lang, "account:The default store is not found"))
 		}
 
 		obj, err := store.GetImageProviderObj(lang)

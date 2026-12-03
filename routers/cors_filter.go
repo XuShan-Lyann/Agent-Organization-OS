@@ -23,6 +23,7 @@ import (
 	"github.com/beego/beego/context"
 	"github.com/the-open-agent/openagent/auth"
 	"github.com/the-open-agent/openagent/conf"
+	"github.com/the-open-agent/openagent/internal/commandcenter"
 	"github.com/the-open-agent/openagent/object"
 )
 
@@ -52,6 +53,11 @@ func setCorsHeaders(ctx *context.Context, origin string, allowCredentials bool) 
 }
 
 func CorsFilter(ctx *context.Context) {
+	// Command Center is same-origin only; its own handler validates Origin
+	// and deliberately does not opt into cross-origin credentialed requests.
+	if commandcenter.IsHostPath(ctx.Request.URL.Path) {
+		return
+	}
 	// The Chrome extension bridge is exempt from Casdoor-based CORS validation.
 	// WebSocket upgrade requests from Chrome extensions carry a chrome-extension://
 	// Origin that is not registered in Casdoor's redirect URIs and would be rejected

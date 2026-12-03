@@ -59,7 +59,7 @@ func (p *JinaEmbeddingProvider) calculatePrice(res *EmbeddingResult) error {
 
 func (p *JinaEmbeddingProvider) QueryVector(text string, ctx context.Context, lang string) ([]float32, *EmbeddingResult, error) {
 	if text == "" {
-		return nil, nil, fmt.Errorf(i18n.Translate(lang, "embedding:text cannot be empty"))
+		return nil, nil, fmt.Errorf("%s", i18n.Translate(lang, "embedding:text cannot be empty"))
 	}
 
 	url := "https://api.jina.ai/v1/embeddings"
@@ -67,7 +67,7 @@ func (p *JinaEmbeddingProvider) QueryVector(text string, ctx context.Context, la
 	model := p.subType
 
 	if text == "" {
-		return nil, nil, fmt.Errorf(i18n.Translate(lang, "embedding:text can not be empty."))
+		return nil, nil, fmt.Errorf("%s", i18n.Translate(lang, "embedding:text can not be empty."))
 	}
 
 	payload := map[string]interface{}{
@@ -122,7 +122,7 @@ func (p *JinaEmbeddingProvider) QueryVector(text string, ctx context.Context, la
 	}
 
 	if len(apiResponse.Data) == 0 {
-		return nil, nil, fmt.Errorf(i18n.Translate(lang, "embedding:no embeddings found in the response"))
+		return nil, nil, fmt.Errorf("%s", i18n.Translate(lang, "embedding:no embeddings found in the response"))
 	}
 	embedding := apiResponse.Data[0].Embedding
 

@@ -111,6 +111,7 @@ func cleanupMigrationRun(t *testing.T, id string) {
 }
 
 func TestMigrationApplyAndRollback(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	// Entity names are normalized to lower case on the way in, so the fixture
@@ -271,6 +272,7 @@ func TestMigrationApplyAndRollback(t *testing.T) {
 // really keeps them out of the run, since that is the whole promise of the
 // preview step.
 func TestMigrationSelectionIsHonoured(t *testing.T) {
+	requireMySQL(t)
 	InitConfig()
 
 	suffix := strings.ToLower(util.GetRandomString(8))
