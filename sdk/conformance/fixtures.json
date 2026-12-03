@@ -1,0 +1,26 @@
+{
+  "protocol": "a2a-draft/1.0",
+  "task": {
+    "id_prefix": "sdk-live-",
+    "title": "SDK conformance task",
+    "objective": "Verify the client against a real Beego host",
+    "acceptance": "The record is readable through the composite team API",
+    "budget": 5
+  },
+  "message": {
+    "message_type": "message.send",
+    "text": "SDK conformance message"
+  },
+  "required_tools": [
+    "workspace.get",
+    "project.list",
+    "project.graph",
+    "task.get",
+    "task.deliverables",
+    "events.list",
+    "messages.list",
+    "task.create",
+    "message.send",
+    "replay.get"
+  ]
+}

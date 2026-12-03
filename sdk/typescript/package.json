@@ -1,0 +1,32 @@
+{
+  "name": "@openagent/command-center-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency TypeScript client for the OpenAgent Command Center A2A and MCP surfaces",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/LICENSE",
+    "dist/NOTICE"
+  ],
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/client.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-package-notices.mjs",
+    "prepack": "npm run build",
+    "test:package": "node --test tests/package.test.mjs"
+  }
+}

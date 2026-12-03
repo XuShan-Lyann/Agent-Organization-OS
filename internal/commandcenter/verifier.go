@@ -1,0 +1,705 @@
+// Copyright 2025 The OpenAgent Authors. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package commandcenter
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const maxVerifierTerms = 16
+
+func normalizeVerifierSpec(in VerifierSpec) (VerifierSpec, string, error) {
+	out := VerifierSpec{
+		RequireArtifactContent: in.RequireArtifactContent,
+		MinArtifactBytes:       in.MinArtifactBytes,
+	}
+	if out.MinArtifactBytes < 0 || out.MinArtifactBytes > MaxArtifactContentBytes {
+		return VerifierSpec{}, "", ErrInvalid
+	}
+	if out.MinArtifactBytes > 0 {
+		out.RequireArtifactContent = true
+	}
+	if len(in.RequiredEvidenceTerms) > maxVerifierTerms {
+		return VerifierSpec{}, "", ErrInvalid
+	}
+	for _, term := range in.RequiredEvidenceTerms {
+		if !validText(term, 200) {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		out.RequiredEvidenceTerms = append(out.RequiredEvidenceTerms, term)
+	}
+	if in.AdapterCheck != nil {
+		check := *in.AdapterCheck
+		check.AdapterID = strings.TrimSpace(check.AdapterID)
+		if !validID(check.AdapterID) {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		if len(check.Argv) == 0 || len(check.Argv) > maxArgvElements {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		totalArgvBytes := 0
+		argv := make([]string, len(check.Argv))
+		for i, arg := range check.Argv {
+			if arg == "" || len(arg) > maxArgvElementBytes || strings.ContainsRune(arg, 0) {
+				return VerifierSpec{}, "", ErrInvalid
+			}
+			totalArgvBytes += len(arg)
+			argv[i] = arg
+		}
+		if totalArgvBytes > maxArgvTotalBytes {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		check.Argv = argv
+		if check.TimeoutSeconds != 0 && (check.TimeoutSeconds < 1 || check.TimeoutSeconds > int64(maxExecutionTimeout/time.Second)) {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		if check.MaxOutputBytes != 0 && (check.MaxOutputBytes < minExecutionOutput || check.MaxOutputBytes > maxExecutionOutput) {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		if check.ExpectedExitCode < 0 || check.ExpectedExitCode > 255 {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		if len(check.RequiredOutputTerms) > maxVerifierTerms {
+			return VerifierSpec{}, "", ErrInvalid
+		}
+		var outTerms []string
+		for _, term := range check.RequiredOutputTerms {
+			if !validText(term, 200) {
+				return VerifierSpec{}, "", ErrInvalid
+			}
+			outTerms = append(outTerms, term)
+		}
+		check.RequiredOutputTerms = outTerms
+		out.AdapterCheck = &check
+	}
+	if !out.RequireArtifactContent && out.MinArtifactBytes == 0 && len(out.RequiredEvidenceTerms) == 0 && out.AdapterCheck == nil {
+		return VerifierSpec{}, "", ErrInvalid
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return VerifierSpec{}, "", err
+	}
+	return out, string(encoded), nil
+}
+
+func verifierBounds(check *VerifierAdapterCheck) (time.Duration, int64) {
+	timeout := 30 * time.Second
+	if check.TimeoutSeconds != 0 {
+		timeout = time.Duration(check.TimeoutSeconds) * time.Second
+	}
+	maxOutput := int64(16 << 10)
+	if check.MaxOutputBytes != 0 {
+		maxOutput = check.MaxOutputBytes
+	}
+	return timeout, maxOutput
+}
+
+func requireProjectVerifier(ctx context.Context, tx *sql.Tx, p Principal, project string) (WorkspaceRole, string, error) {
+	o, err := organizationFor(ctx, tx, p)
+	if err != nil {
+		return RoleNone, "", err
+	}
+	workspace, err := projectWorkspace(ctx, tx, p, project)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) && o.OwnerID != p.ActorID {
+			return RoleNone, "", ErrDenied
+		}
+		return RoleNone, "", err
+	}
+	role, err := workspaceRole(ctx, tx, p, workspace)
+	if err != nil {
+		return RoleNone, "", err
+	}
+	if !roleAllows(role, reviewPermission) && !roleAllows(role, writePermission) {
+		return RoleNone, "", ErrDenied
+	}
+	return role, workspace, nil
+}
+
+func readTaskVerifier(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string) (*VerifierSpec, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT spec_json FROM cc_task_verifier WHERE tenant_id=? AND project_id=? AND task_id=?`, p.TenantID, project, taskID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var spec VerifierSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		return nil, err
+	}
+	return &spec, nil
+}
+
+func attachTaskVerifiers(ctx context.Context, tx *sql.Tx, p Principal, project string, tasks []Task) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT task_id,spec_json FROM cc_task_verifier WHERE tenant_id=? AND project_id=?`, p.TenantID, project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	specs := make(map[string]*VerifierSpec)
+	for rows.Next() {
+		var taskID, raw string
+		if err := rows.Scan(&taskID, &raw); err != nil {
+			return err
+		}
+		var spec VerifierSpec
+		if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+			return err
+		}
+		specs[taskID] = &spec
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range tasks {
+		if spec, ok := specs[tasks[i].ID]; ok {
+			tasks[i].Verifier = spec
+		}
+	}
+	return nil
+}
+
+func validateVerifierAdapter(ctx context.Context, tx *sql.Tx, p Principal, workspace string, check *VerifierAdapterCheck) error {
+	adapter, err := readAdapter(ctx, tx, p, workspace, check.AdapterID)
+	if err != nil {
+		return err
+	}
+	if !adapter.Enabled {
+		return ErrConflict
+	}
+	plan, err := planAdapter(adapter)
+	if err != nil {
+		return err
+	}
+	if !plan.programs[check.Argv[0]] {
+		return ErrDenied
+	}
+	return nil
+}
+
+// verifierAdapterCheckTarget resolves the adapter used by an AdapterCheck in
+// a short transaction. It lets VerifyTask acquire the queue slot before any
+// transaction holds the single SQLite connection.
+func (s *Store) verifierAdapterCheckTarget(ctx context.Context, p Principal, project, id string, in VerifyTaskInput) (string, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	_, workspace, err := requireProjectVerifier(ctx, tx, p, project)
+	if err != nil {
+		return "", "", err
+	}
+	t, err := readTask(ctx, tx, p, project, id)
+	if err != nil {
+		return "", "", err
+	}
+	if t.State != AwaitingReview || t.Version != in.Version || t.ArtifactVersion != in.ArtifactVersion || t.ArtifactHash != in.ArtifactHash {
+		return "", "", ErrConflict
+	}
+	spec, err := readTaskVerifier(ctx, tx, p, project, id)
+	if err != nil {
+		return "", "", err
+	}
+	if spec == nil || spec.AdapterCheck == nil {
+		return "", "", nil
+	}
+	return workspace, spec.AdapterCheck.AdapterID, nil
+}
+
+// VerifyTask runs the task's immutable verifier specification against the
+// submitted artifact version and hash, persisting an immutable verification
+// record and event. Any rule or adapter check runs only after authorization,
+// version matching and idempotency checks pass.
+func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id string, in VerifyTaskInput) (VerificationRecord, error) {
+	if err := authorize(p, Human); err != nil {
+		return VerificationRecord{}, err
+	}
+	if !validID(project) || !validID(id) || !validText(key, 200) || in.Version <= 0 || in.ArtifactVersion <= 0 || in.ArtifactVersion > MaxArtifactVersions || !validHash(in.ArtifactHash) {
+		return VerificationRecord{}, ErrInvalid
+	}
+	payload := struct {
+		Project string
+		Task    string
+		Input   VerifyTaskInput
+	}{project, id, in}
+	fingerprint, err := commandFingerprint("task.verify", payload)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+
+	// Phase 1: check authorization, idempotent replay, task/artifact state and
+	// deterministic rule checks inside a short transaction. If an adapter check
+	// is required and rules passed, acquire its concurrency slot and exit the
+	// transaction before running the adapter (never holding the SQLite pool).
+	type precheck struct {
+		replayed       bool
+		stored         VerificationRecord
+		workspace      string
+		spec           *VerifierSpec
+		checks         []VerificationCheckResult
+		rulesPassed    bool
+		adapter        Adapter
+		plan           adapterPlan
+		release        func()
+		runID          string
+		countTaskToday bool
+		startedAt      time.Time
+	}
+
+	// A bounded adapter queue wait must not hold the single SQLite connection.
+	// Resolve the target and acquire the slot before the precheck transaction;
+	// the transaction re-checks the adapter config and rejects stale limits.
+	_, preAdapterID, targetErr := s.verifierAdapterCheckTarget(ctx, p, project, id, in)
+	preLimit, preDepth := 0, 0
+	adapterRelease := func() {}
+	handoff := false
+	if targetErr == nil && preAdapterID != "" {
+		var err error
+		preLimit, preDepth, err = s.adapterSlotLimits(ctx, p, project, preAdapterID)
+		if err == nil {
+			adapterRelease, err = s.acquireAdapterSlot(ctx, preAdapterID, preLimit, preDepth)
+		}
+		if err != nil {
+			return VerificationRecord{}, err
+		}
+	}
+	defer func() {
+		if !handoff && adapterRelease != nil {
+			adapterRelease()
+		}
+	}()
+
+	prep, err := func() (precheck, error) {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return precheck{}, err
+		}
+		defer tx.Rollback()
+		_, workspace, err := requireProjectVerifier(ctx, tx, p, project)
+		if err != nil {
+			return precheck{}, err
+		}
+		if err := requireProjectOpen(ctx, tx, p, project); err != nil {
+			return precheck{}, err
+		}
+		var storedHash, response string
+		err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
+		if err == nil {
+			if storedHash != fingerprint {
+				return precheck{}, ErrConflict
+			}
+			var rec VerificationRecord
+			if err := json.Unmarshal([]byte(response), &rec); err != nil {
+				return precheck{}, err
+			}
+			return precheck{replayed: true, stored: rec}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return precheck{}, err
+		}
+		t, err := readTask(ctx, tx, p, project, id)
+		if err != nil {
+			return precheck{}, err
+		}
+		if t.State != AwaitingReview || t.Version != in.Version || t.ArtifactVersion != in.ArtifactVersion || t.ArtifactHash != in.ArtifactHash {
+			return precheck{}, ErrConflict
+		}
+		spec, err := readTaskVerifier(ctx, tx, p, project, id)
+		if err != nil {
+			return precheck{}, err
+		}
+		if spec == nil {
+			return precheck{}, ErrConflict
+		}
+		checks, rulesPassed, err := s.evaluateVerifierRules(ctx, tx, p, project, id, in, spec)
+		if err != nil {
+			return precheck{}, err
+		}
+		out := precheck{
+			workspace:   workspace,
+			spec:        spec,
+			checks:      checks,
+			rulesPassed: rulesPassed,
+			startedAt:   s.now(),
+		}
+		if spec.AdapterCheck != nil && rulesPassed {
+			adapter, err := readAdapter(ctx, tx, p, workspace, spec.AdapterCheck.AdapterID)
+			if err != nil {
+				return precheck{}, err
+			}
+			if preAdapterID != "" && (adapter.Capabilities.MaxConcurrency != preLimit || adapter.Capabilities.QueueDepth != preDepth) {
+				return precheck{}, ErrConflict
+			}
+			if err := checkAdapterAdmissible(adapter, s.now().Unix()); err != nil {
+				return precheck{}, err
+			}
+			plan, err := planAdapter(adapter)
+			if err != nil {
+				return precheck{}, err
+			}
+			if !plan.programs[spec.AdapterCheck.Argv[0]] {
+				return precheck{}, ErrDenied
+			}
+			if plan.kind == AdapterLocal {
+				if _, err := secureLocalProgram(plan.local.Root, spec.AdapterCheck.Argv[0]); err != nil {
+					return precheck{}, ErrDenied
+				}
+				if err := validateExecutionArgv(plan.local.Root, plan.local.RuntimeHome, s.secretsDir(), spec.AdapterCheck.Argv); err != nil {
+					return precheck{}, ErrDenied
+				}
+			}
+			verifID, err := newID()
+			if err != nil {
+				return precheck{}, err
+			}
+			subRelease := func() {}
+			subHandoff := false
+			defer func() {
+				if !subHandoff && subRelease != nil {
+					subRelease()
+				}
+			}()
+			if adapter.SubscriptionID != "" {
+				subLimit, countTaskToday, err := checkSubscriptionAdmissionInTx(ctx, tx, p.TenantID, workspace, project, id, adapter, s.now())
+				if err != nil {
+					return precheck{}, err
+				}
+				out.countTaskToday = countTaskToday
+				subRelease, err = s.acquireSubscriptionSlot(ctx, p.TenantID+":"+workspace+":"+adapter.SubscriptionID, subLimit)
+				if err != nil {
+					return precheck{}, err
+				}
+			}
+			out.adapter = adapter
+			out.plan = plan
+			out.release = func() {
+				adapterRelease()
+				subRelease()
+			}
+			subHandoff = true
+			out.runID = verifID
+		}
+		return out, nil
+	}()
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	if prep.replayed {
+		return prep.stored, nil
+	}
+	if prep.release != nil {
+		handoff = true
+		defer prep.release()
+	}
+
+	var outcome executionOutcome
+	hasOutcome := false
+	checks := append([]VerificationCheckResult(nil), prep.checks...)
+	passed := prep.rulesPassed
+	if prep.spec.AdapterCheck != nil && prep.rulesPassed {
+		timeout, maxOutput := verifierBounds(prep.spec.AdapterCheck)
+		scope := SecretScope{TenantID: p.TenantID, WorkspaceID: prep.workspace, ActorID: p.ActorID}
+		outcome = s.runVerifierPlan(ctx, scope, "verify-"+prep.runID, prep.plan, prep.spec.AdapterCheck.AdapterID, prep.spec.AdapterCheck.Argv, timeout, maxOutput)
+		hasOutcome = true
+		adapterOK := outcome.State == ExecutionSucceeded && outcome.ExitCode == prep.spec.AdapterCheck.ExpectedExitCode
+		detail := fmt.Sprintf("state=%s exit_code=%d expected=%d", outcome.State, outcome.ExitCode, prep.spec.AdapterCheck.ExpectedExitCode)
+		if outcome.Error != "" {
+			detail += " (" + outcome.Error + ")"
+		}
+		checks = append(checks, VerificationCheckResult{
+			Name:   "adapter_check",
+			Passed: adapterOK,
+			Detail: detail,
+		})
+		if !adapterOK {
+			passed = false
+		}
+		if len(prep.spec.AdapterCheck.RequiredOutputTerms) > 0 {
+			var missing []string
+			for _, term := range prep.spec.AdapterCheck.RequiredOutputTerms {
+				if !strings.Contains(outcome.Output, term) {
+					missing = append(missing, term)
+				}
+			}
+			termsOK := len(missing) == 0
+			termDetail := "all required output terms matched"
+			if !termsOK {
+				termDetail = "missing output terms: " + strings.Join(missing, ", ")
+			}
+			checks = append(checks, VerificationCheckResult{
+				Name:   "adapter_output_terms",
+				Passed: termsOK,
+				Detail: termDetail,
+			})
+			if !termsOK {
+				passed = false
+			}
+		}
+	}
+
+	// Phase 2: commit the immutable verification record, event and receipt.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	defer tx.Rollback()
+	if _, _, err := requireProjectVerifier(ctx, tx, p, project); err != nil {
+		return VerificationRecord{}, err
+	}
+	if err := requireProjectOpen(ctx, tx, p, project); err != nil {
+		return VerificationRecord{}, err
+	}
+	var storedHash, response string
+	err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
+	if err == nil {
+		if storedHash != fingerprint {
+			return VerificationRecord{}, ErrConflict
+		}
+		var rec VerificationRecord
+		if err := json.Unmarshal([]byte(response), &rec); err != nil {
+			return VerificationRecord{}, err
+		}
+		return rec, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return VerificationRecord{}, err
+	}
+	t, err := readTask(ctx, tx, p, project, id)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	if t.State != AwaitingReview || t.Version != in.Version || t.ArtifactVersion != in.ArtifactVersion || t.ArtifactHash != in.ArtifactHash {
+		return VerificationRecord{}, ErrConflict
+	}
+	if hasOutcome {
+		currentAdapter, err := readAdapter(ctx, tx, p, prep.workspace, prep.spec.AdapterCheck.AdapterID)
+		if err != nil {
+			return VerificationRecord{}, err
+		}
+		if !currentAdapter.Enabled || outcome.State == ExecutionCancelled {
+			return VerificationRecord{}, ErrConflict
+		}
+	}
+
+	verifID := prep.runID
+	if verifID == "" {
+		verifID, err = newID()
+		if err != nil {
+			return VerificationRecord{}, err
+		}
+	}
+	checksJSON, err := json.Marshal(checks)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	summary := summarizeVerification(checks, passed)
+	now := s.now().Unix()
+	record := VerificationRecord{
+		ID:              verifID,
+		TaskVersion:     t.Version,
+		ArtifactVersion: in.ArtifactVersion,
+		ArtifactHash:    in.ArtifactHash,
+		VerifierActor:   p.ActorID,
+		Passed:          passed,
+		Summary:         summary,
+		Checks:          checks,
+		CreatedAt:       now,
+	}
+	if hasOutcome {
+		record.AdapterID = prep.spec.AdapterCheck.AdapterID
+		record.ExitCode = outcome.ExitCode
+		record.Output = outcome.Output
+		record.OutputTruncated = outcome.Truncated
+		record.DurationMS = outcome.Duration.Milliseconds()
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO cc_verification_record
+		(id,tenant_id,project_id,task_id,task_version,artifact_version,artifact_hash,verifier_actor,passed,summary,checks_json,adapter_id,exit_code,output,output_truncated,duration_ms,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		record.ID, p.TenantID, project, id, record.TaskVersion, record.ArtifactVersion, record.ArtifactHash, record.VerifierActor,
+		boolInt(record.Passed), record.Summary, string(checksJSON), record.AdapterID, record.ExitCode, record.Output, boolInt(record.OutputTruncated), record.DurationMS, record.CreatedAt)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	record.Sequence = seq
+	// Adapter checks consume the same subscription as ordinary executions.
+	// Charge the call in the same transaction as the immutable record so a
+	// repeated verification cannot bypass the configured daily/per-task caps.
+	if hasOutcome && prep.adapter.SubscriptionID != "" {
+		usage := &CLIUsage{Calls: 1, DurationMS: record.DurationMS, Estimated: true}
+		if err := recordSubscriptionUsageInTx(ctx, tx, p.TenantID, prep.workspace, prep.adapter.SubscriptionID, usage, record.DurationMS, prep.countTaskToday, prep.startedAt); err != nil {
+			return VerificationRecord{}, err
+		}
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return VerificationRecord{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cc_command(tenant_id, actor_id, actor_kind, idempotency_key, fingerprint, response) VALUES(?,?,?,?,?,?)`,
+		p.TenantID, p.ActorID, p.Kind, key, fingerprint, string(encoded)); err != nil {
+		return VerificationRecord{}, err
+	}
+	eventType := "task.verification_failed"
+	if passed {
+		eventType = "task.verified"
+	}
+	if err := s.event(ctx, tx, p, project, id, eventType, t.State, t.Version); err != nil {
+		return VerificationRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return VerificationRecord{}, err
+	}
+	return record, nil
+}
+
+func (s *Store) evaluateVerifierRules(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string, in VerifyTaskInput, spec *VerifierSpec) ([]VerificationCheckResult, bool, error) {
+	var artifactHash, evidence string
+	err := tx.QueryRowContext(ctx, `SELECT hash,evidence FROM cc_artifact_version WHERE tenant_id=? AND project_id=? AND task_id=? AND version=?`,
+		p.TenantID, project, taskID, in.ArtifactVersion).Scan(&artifactHash, &evidence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, ErrConflict
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if artifactHash != in.ArtifactHash {
+		return nil, false, ErrConflict
+	}
+
+	checks := make([]VerificationCheckResult, 0)
+	allPassed := true
+	if spec.RequireArtifactContent || spec.MinArtifactBytes > 0 {
+		var (
+			storedHash  string
+			storedSize  int64
+			contentType string
+			content     []byte
+		)
+		err := tx.QueryRowContext(ctx, `SELECT hash,size,content_type,content FROM cc_artifact_content WHERE tenant_id=? AND project_id=? AND task_id=? AND version=?`,
+			p.TenantID, project, taskID, in.ArtifactVersion).Scan(&storedHash, &storedSize, &contentType, &content)
+		contentOK := false
+		detail := ""
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			detail = "artifact content has not been uploaded"
+		case err != nil:
+			return nil, false, err
+		case int64(len(content)) != storedSize || contentType != "application/octet-stream" || storedHash != in.ArtifactHash:
+			detail = "stored artifact metadata does not match declared hash"
+		default:
+			sum := sha256.Sum256(content)
+			if hex.EncodeToString(sum[:]) != in.ArtifactHash {
+				detail = "stored artifact SHA-256 digest mismatch"
+			} else if spec.MinArtifactBytes > 0 && storedSize < spec.MinArtifactBytes {
+				detail = fmt.Sprintf("artifact size %d bytes is below minimum %d bytes", storedSize, spec.MinArtifactBytes)
+			} else {
+				contentOK = true
+				detail = fmt.Sprintf("verified %d bytes matching %s", storedSize, in.ArtifactHash[:12])
+			}
+		}
+		checks = append(checks, VerificationCheckResult{
+			Name:   "artifact_content",
+			Passed: contentOK,
+			Detail: detail,
+		})
+		if !contentOK {
+			allPassed = false
+		}
+	}
+	if len(spec.RequiredEvidenceTerms) > 0 {
+		var missing []string
+		for _, term := range spec.RequiredEvidenceTerms {
+			if !strings.Contains(evidence, term) {
+				missing = append(missing, term)
+			}
+		}
+		evidenceOK := len(missing) == 0
+		detail := "all required evidence terms present"
+		if !evidenceOK {
+			detail = "missing evidence terms: " + strings.Join(missing, ", ")
+		}
+		checks = append(checks, VerificationCheckResult{
+			Name:   "evidence_terms",
+			Passed: evidenceOK,
+			Detail: detail,
+		})
+		if !evidenceOK {
+			allPassed = false
+		}
+	}
+	return checks, allPassed, nil
+}
+
+func summarizeVerification(checks []VerificationCheckResult, passed bool) string {
+	passedCount := 0
+	for _, check := range checks {
+		if check.Passed {
+			passedCount++
+		}
+	}
+	if passed {
+		return fmt.Sprintf("passed %d/%d verification checks", passedCount, len(checks))
+	}
+	return fmt.Sprintf("failed verification (%d/%d checks passed)", passedCount, len(checks))
+}
+
+func (s *Store) taskVerifications(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string) ([]VerificationRecord, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT sequence,id,task_version,artifact_version,artifact_hash,verifier_actor,passed,summary,checks_json,adapter_id,exit_code,output,output_truncated,duration_ms,created_at
+		FROM cc_verification_record WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY sequence`,
+		p.TenantID, project, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := make([]VerificationRecord, 0)
+	for rows.Next() {
+		var (
+			rec       VerificationRecord
+			passedInt int
+			truncInt  int
+			checksRaw string
+		)
+		if err := rows.Scan(&rec.Sequence, &rec.ID, &rec.TaskVersion, &rec.ArtifactVersion, &rec.ArtifactHash, &rec.VerifierActor, &passedInt, &rec.Summary, &checksRaw, &rec.AdapterID, &rec.ExitCode, &rec.Output, &truncInt, &rec.DurationMS, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		rec.Passed = passedInt == 1
+		rec.OutputTruncated = truncInt == 1
+		if err := json.Unmarshal([]byte(checksRaw), &rec.Checks); err != nil {
+			return nil, err
+		}
+		records = append(records, rec)
+	}
+	return records, rows.Err()
+}

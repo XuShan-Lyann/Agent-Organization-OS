@@ -1,0 +1,83 @@
+# Dependency governance gate: the generated license matrix must be current,
+# every reachable vulnerability must either have a fixed version applied or a
+# time-boxed entry in docs/vulnerability-allowlist.json. The weekly schedule
+# catches newly disclosed vulnerabilities even when go.mod does not change.
+name: dependency-audit
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "**/*.go"
+      - "tools/dependencyreport/**"
+      - "tools/vulnreport/**"
+      - "docs/dependency-license-matrix.md"
+      - "docs/dependency-license-matrix.json"
+      - "docs/vulnerability-allowlist.json"
+      - ".github/workflows/dependency-audit.yml"
+  pull_request:
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "**/*.go"
+      - "tools/dependencyreport/**"
+      - "tools/vulnreport/**"
+      - "docs/dependency-license-matrix.md"
+      - "docs/dependency-license-matrix.json"
+      - "docs/vulnerability-allowlist.json"
+      - ".github/workflows/dependency-audit.yml"
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: License matrix and vulnerability gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go.mod
+
+      - name: Verify Beego compensating controls
+        run: |
+          set -euo pipefail
+          # The allowlist is only valid while these sinks stay absent.
+          ! grep -RInE '\bRenderForm\b|beego/cache|\bFileCache\b' \
+            --include='*.go' . --exclude-dir=.git --exclude-dir=web
+          ! grep -RInE '\bEnableAdmin\b|\bAdminAddr\b' \
+            --include='*.go' . --exclude-dir=.git --exclude-dir=web
+          go test -vet=off ./routers -run TestPathGuard -count=1
+
+      - name: Verify generated license matrix is current
+        run: go run ./tools/dependencyreport -check
+
+      - name: Run govulncheck
+        # JSON mode exits successfully when findings exist; operational scan
+        # failures remain fatal and must not be interpreted as an empty report.
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -json ./... > govulncheck.json
+
+      - name: Enforce vulnerability allowlist
+        run: |
+          go run ./tools/vulnreport \
+            -input govulncheck.json \
+            -allowlist docs/vulnerability-allowlist.json
+
+      - name: Upload scan output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: govulncheck-${{ github.run_id }}
+          path: govulncheck.json
+          retention-days: 14
+          if-no-files-found: warn

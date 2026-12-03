@@ -1,0 +1,331 @@
+{
+  "schema": "openagent.skills/v1",
+  "generated_by": "go run ./tools/skillregistry",
+  "skills": [
+    {
+      "name": "1password",
+      "description": "Set up and use 1Password CLI (op). Use when installing the CLI, enabling desktop app integration, signing in (single or multi-account), or reading/injecting/running secrets via op.",
+      "path": "skills/1password/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "apple-notes",
+      "description": "Manage Apple Notes via the `memo` CLI on macOS (create, view, edit, delete, search, move, and export notes). Use when a user asks OpenClaw to add a note, list notes, search notes, or manage note folders.",
+      "path": "skills/apple-notes/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "apple-reminders",
+      "description": "Manage Apple Reminders via remindctl CLI (list, add, edit, complete, delete). Supports lists, date filters, and JSON/plain output.",
+      "path": "skills/apple-reminders/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "bear-notes",
+      "description": "Create, search, and manage Bear notes via grizzly CLI.",
+      "path": "skills/bear-notes/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "blogwatcher",
+      "description": "Monitor blogs and RSS/Atom feeds for updates using the blogwatcher CLI.",
+      "path": "skills/blogwatcher/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "blucli",
+      "description": "BluOS CLI (blu) for discovery, playback, grouping, and volume.",
+      "path": "skills/blucli/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "bluebubbles",
+      "description": "Use when you need to send or manage iMessages via BlueBubbles (recommended iMessage integration). Calls go through the generic message tool with channel=\"bluebubbles\".",
+      "path": "skills/bluebubbles/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "camsnap",
+      "description": "Capture frames or clips from RTSP/ONVIF cameras.",
+      "path": "skills/camsnap/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "canvas",
+      "description": "Display HTML content on connected OpenClaw nodes (Mac app, iOS, Android).",
+      "path": "skills/canvas/SKILL.md",
+      "metadata_complete": false,
+      "metadata_issue": "missing frontmatter"
+    },
+    {
+      "name": "clawhub",
+      "description": "Use the ClawHub CLI to search, install, update, and publish agent skills from clawhub.com. Use when you need to fetch new skills on the fly, sync installed skills to latest or a specific version, or publish new/updated skill folders with the npm-installed clawhub CLI.",
+      "path": "skills/clawhub/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "coding-agent",
+      "description": "Delegate coding tasks to Codex, Claude Code, or Pi agents via background process. Use when: (1) building/creating new features or apps, (2) reviewing PRs (spawn in temp dir), (3) refactoring large codebases, (4) iterative coding that needs file exploration. NOT for: simple one-liner fixes (just edit), reading code (use read tool), thread-bound ACP harness requests in chat (for example spawn/run Codex or Claude Code in a Discord thread; use sessions_spawn with runtime:\"acp\"), or any work in ~/clawd workspace (never spawn agents here). Claude Code: use --print --permission-mode bypassPermissions (no PTY). Codex/Pi/OpenCode: pty:true required.",
+      "path": "skills/coding-agent/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "discord",
+      "description": "Discord ops via the message tool (channel=discord).",
+      "path": "skills/discord/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "eightctl",
+      "description": "Control Eight Sleep pods (status, temperature, alarms, schedules).",
+      "path": "skills/eightctl/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "gemini",
+      "description": "Gemini CLI for one-shot Q\u0026A, summaries, and generation.",
+      "path": "skills/gemini/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "gh-issues",
+      "description": "Fetch GitHub issues, spawn sub-agents to implement fixes and open PRs, then monitor and address PR review comments. Usage: /gh-issues [owner/repo] [--label bug] [--limit 5] [--milestone v1.0] [--assignee @me] [--fork user/repo] [--watch] [--interval 5] [--reviews-only] [--cron] [--dry-run] [--model glm-5] [--notify-channel -1002381931352]",
+      "path": "skills/gh-issues/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "gifgrep",
+      "description": "Search GIF providers with CLI/TUI, download results, and extract stills/sheets.",
+      "path": "skills/gifgrep/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "github",
+      "description": "Use when interacting with GitHub repositories, authentication, remotes, pushes, or repository creation through the GitHub CLI and related git workflows.",
+      "path": "skills/github/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "gog",
+      "description": "Google Workspace CLI for Gmail, Calendar, Drive, Contacts, Sheets, and Docs.",
+      "path": "skills/gog/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "goplaces",
+      "description": "Query Google Places API (New) via the goplaces CLI for text search, place details, resolve, and reviews. Use for human-friendly place lookup or JSON output for scripts.",
+      "path": "skills/goplaces/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "healthcheck",
+      "description": "Host security hardening and risk-tolerance configuration for OpenClaw deployments. Use when a user asks for security audits, firewall/SSH/update hardening, risk posture, exposure review, OpenClaw cron scheduling for periodic checks, or version status checks on a machine running OpenClaw (laptop, workstation, Pi, VPS).",
+      "path": "skills/healthcheck/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "himalaya",
+      "description": "CLI to manage emails via IMAP/SMTP. Use `himalaya` to list, read, write, reply, forward, search, and organize emails from the terminal. Supports multiple accounts and message composition with MML (MIME Meta Language).",
+      "path": "skills/himalaya/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "imsg",
+      "description": "iMessage/SMS CLI for listing chats, history, and sending messages via Messages.app.",
+      "path": "skills/imsg/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "mcporter",
+      "description": "Use the mcporter CLI to list, configure, auth, and call MCP servers/tools directly (HTTP or stdio), including ad-hoc servers, config edits, and CLI/type generation.",
+      "path": "skills/mcporter/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "model-usage",
+      "description": "Use CodexBar CLI local cost usage to summarize per-model usage for Codex or Claude, including the current (most recent) model or a full model breakdown. Trigger when asked for model-level usage/cost data from codexbar, or when you need a scriptable per-model summary from codexbar cost JSON.",
+      "path": "skills/model-usage/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "nano-pdf",
+      "description": "Edit PDFs with natural-language instructions using the nano-pdf CLI.",
+      "path": "skills/nano-pdf/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "node-connect",
+      "description": "Diagnose OpenClaw node connection and pairing failures for Android, iOS, and macOS companion apps. Use when QR/setup code/manual connect fails, local Wi-Fi works but VPS/tailnet does not, or errors mention pairing required, unauthorized, bootstrap token invalid or expired, gateway.bind, gateway.remote.url, Tailscale, or plugins.entries.device-pair.config.publicUrl.",
+      "path": "skills/node-connect/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "notion",
+      "description": "Notion API for creating and managing pages, databases, and blocks.",
+      "path": "skills/notion/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "obsidian",
+      "description": "Work with Obsidian vaults (plain Markdown notes) and automate via obsidian-cli.",
+      "path": "skills/obsidian/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "openai-whisper",
+      "description": "Local speech-to-text with the Whisper CLI (no API key).",
+      "path": "skills/openai-whisper/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "openai-whisper-api",
+      "description": "Transcribe audio via OpenAI Audio Transcriptions API (Whisper).",
+      "path": "skills/openai-whisper-api/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "openhue",
+      "description": "Control Philips Hue lights and scenes via the OpenHue CLI.",
+      "path": "skills/openhue/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "oracle",
+      "description": "Best practices for using the oracle CLI (prompt + file bundling, engines, sessions, and file attachment patterns).",
+      "path": "skills/oracle/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "ordercli",
+      "description": "Foodora-only CLI for checking past orders and active order status (Deliveroo WIP).",
+      "path": "skills/ordercli/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "peekaboo",
+      "description": "Capture and automate macOS UI with the Peekaboo CLI.",
+      "path": "skills/peekaboo/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "powerpoint",
+      "description": "Create designed, editable PowerPoint .pptx presentations with PptxGenJS. Use when the user asks to create, generate, update, or inspect a deck, slide deck, presentation, or .pptx file.",
+      "path": "skills/powerpoint/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "sag",
+      "description": "ElevenLabs text-to-speech with mac-style say UX.",
+      "path": "skills/sag/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "session-logs",
+      "description": "Search and analyze your own session logs (older/parent conversations) using jq.",
+      "path": "skills/session-logs/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "sherpa-onnx-tts",
+      "description": "Local text-to-speech via sherpa-onnx (offline, no cloud)",
+      "path": "skills/sherpa-onnx-tts/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "skill-creator",
+      "description": "Create, edit, improve, or audit AgentSkills. Use when creating a new skill from scratch or when asked to improve, review, audit, tidy up, or clean up an existing skill or SKILL.md file. Also use when editing or restructuring a skill directory (moving files to references/ or scripts/, removing stale content, validating against the AgentSkills spec). Triggers on phrases like \"create a skill\", \"author a skill\", \"tidy up a skill\", \"improve this skill\", \"review the skill\", \"clean up the skill\", \"audit the skill\".",
+      "path": "skills/skill-creator/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "slack",
+      "description": "Use when you need to control Slack from OpenClaw via the slack tool, including reacting to messages or pinning/unpinning items in Slack channels or DMs.",
+      "path": "skills/slack/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "songsee",
+      "description": "Generate spectrograms and feature-panel visualizations from audio with the songsee CLI.",
+      "path": "skills/songsee/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "sonoscli",
+      "description": "Control Sonos speakers (discover/status/play/volume/group).",
+      "path": "skills/sonoscli/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "spotify-player",
+      "description": "Terminal Spotify playback/search via spogo (preferred) or spotify_player.",
+      "path": "skills/spotify-player/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "summarize",
+      "description": "Summarize or extract text/transcripts from URLs, podcasts, and local files (great fallback for “transcribe this YouTube/video”).",
+      "path": "skills/summarize/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "taskflow",
+      "description": "Use when work should span one or more detached tasks but still behave like one job with a single owner context. TaskFlow is the durable flow substrate under authoring layers like Lobster, ACPX, plugins, or plain code. Keep conditional logic in the caller; use TaskFlow for flow identity, child-task linkage, waiting state, revision-checked mutations, and user-facing emergence.",
+      "path": "skills/taskflow/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "taskflow-inbox-triage",
+      "description": "Example TaskFlow authoring pattern for inbox triage. Use when messages need different treatment based on intent, with some routes notifying immediately, some waiting on outside answers, and others rolling into a later summary.",
+      "path": "skills/taskflow-inbox-triage/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "things-mac",
+      "description": "Manage Things 3 via the `things` CLI on macOS (add/update projects+todos via URL scheme; read/search/list from the local Things database). Use when a user asks OpenClaw to add a task to Things, list inbox/today/upcoming, search tasks, or inspect projects/areas/tags.",
+      "path": "skills/things-mac/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "tmux",
+      "description": "Remote-control tmux sessions for interactive CLIs by sending keystrokes and scraping pane output.",
+      "path": "skills/tmux/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "trello",
+      "description": "Manage Trello boards, lists, and cards via the Trello REST API.",
+      "path": "skills/trello/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "video-frames",
+      "description": "Extract frames or short clips from videos using ffmpeg.",
+      "path": "skills/video-frames/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "voice-call",
+      "description": "Start voice calls via the OpenClaw voice-call plugin.",
+      "path": "skills/voice-call/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "wacli",
+      "description": "Send WhatsApp messages to other people or search/sync WhatsApp history via the wacli CLI.",
+      "path": "skills/wacli/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "weather",
+      "description": "Get current weather and forecasts via wttr.in or Open-Meteo. Use when: user asks about weather, temperature, or forecasts for any location. NOT for: historical weather data, severe weather alerts, or detailed meteorological analysis. No API key needed.",
+      "path": "skills/weather/SKILL.md",
+      "metadata_complete": true
+    },
+    {
+      "name": "xurl",
+      "description": "A CLI tool for making authenticated requests to the X (Twitter) API. Use this skill when you need to post tweets, reply, quote, search, read posts, manage followers, send DMs, upload media, or interact with any X API v2 endpoint.",
+      "path": "skills/xurl/SKILL.md",
+      "metadata_complete": true
+    }
+  ]
+}

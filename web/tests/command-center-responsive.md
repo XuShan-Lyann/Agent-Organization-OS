@@ -1,0 +1,83 @@
+# Command Center cross-screen browser checks
+
+The responsive fixture imports the production `CommandCenterPage` component. It displays synthetic data only, including a simulated read-only viewer session. Every fetch is handled locally by the fixture; mutations and runtime WebSockets are blocked. The page is development-only and is not included in `web/build`.
+
+From `web/` in PowerShell:
+
+```powershell
+$env:OPENAGENT_BACKEND = 'http://127.0.0.1:1'
+npm.cmd run dev -- --host 127.0.0.1 --port 13141 --strictPort
+```
+
+Open http://127.0.0.1:13141/tests/command-center-responsive.html in a local browser. Select **390 px**, **768 px** or **1280 px**. The iframe uses the selected CSS viewport width rather than merely scaling an image.
+
+## Automated browser check
+
+From the repository root, with Node/Yarn frontend dependencies and Chrome,
+Chromium or Edge installed (optionally set `CHROME_PATH` to its executable):
+
+```powershell
+go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v
+```
+
+The test builds just this fixture in a temporary directory, serves it on a
+loopback-only test server, and uses the existing chromedp dependency with an
+independent temporary browser profile. It checks the 390/768/1280 CSS-pixel
+viewports, task layer orientation, page overflow, mobile control sizing, and
+keyboard focus/pressed state. In connected synthetic mode it requires actual
+attention, replay, metrics/trace and device delivery records to be rendered.
+No application database, provider account or agent runtime is involved. The
+`skipCi` build tag excludes this external-browser test; a missing dependency is
+a named skip, not evidence of a successful browser run.
+
+The `responsive fixture serves populated Phase 5 records through the real client and stays read-only`
+test in `npm run test:command-center` verifies the fixture's API responses and
+denial of mutations or off-origin reads independently of browser availability.
+
+### Required rendered acceptance job
+
+`.github/workflows/command-center-browser.yml` is a separate integration job,
+not part of the dependency-free `skipCi` subset. It runs on relevant Web,
+test environment and Go dependency changes and can be started manually. It
+requires a detected Chromium-family browser, installs the locked frontend
+dependencies, and invokes the same Go browser test with `-count=1 -json`.
+The job retains the structured test log, including on failure.
+
+The command's exit status alone is not sufficient because Go can exit zero
+when a test is skipped. `web/scripts/check-command-center-browser-evidence.mjs`
+requires a package pass plus `run` and `pass` events for the exact parent test
+and all three viewport subtests. Missing, skipped, failed, duplicated, or
+malformed evidence fails the job. The five parser/CLI tests are included in
+`npm run test:command-center`. To collect and validate equivalent evidence
+locally from the repository root (PowerShell 7):
+
+```powershell
+$evidenceLog = Join-Path $env:TEMP 'command-center-browser.jsonl'
+go test -json ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v | Tee-Object -FilePath $evidenceLog
+if ($LASTEXITCODE -ne 0) { throw 'Rendered browser test failed' }
+node web/scripts/check-command-center-browser-evidence.mjs $evidenceLog
+```
+
+The workflow is configured, not yet executed on the target branch. Its Linux
+emulated viewport evidence will not substitute for real devices or assistive
+technology tests.
+
+## Checklist
+
+| Check | Expected |
+|---|---|
+| 390 px / phone | No page-wide horizontal overflow; task layers stack vertically; primary controls use comfortable tap targets. |
+| 768 px / tablet | Layer cards scroll horizontally inside their card; selectors and navigation remain reachable. |
+| 1280 px / desktop | Task graph and task details appear side by side; the graph scrolls within its own panel if needed. |
+| Search | Search `handover` and verify that the record remains in layer 3, rather than being relabeled layer 1. |
+| Status filter | Filter `Completed`, then switch sections and back. The selected task and filter should remain unchanged. |
+| Compact task detail | At phone width, selecting a task moves focus and scrolls to Task details; Back to tasks returns to the list. |
+| Project sections | Tasks, Messages, Activity and Overview show one section at a time; hidden sections preserve their local component state. With **Connect records**, Needs me, Replay and Observability contain the synthetic review, history and OTLP records. |
+| Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. Open project from the notification list returns to the project section, including the currently selected project. |
+| Devices | Settings renders `Fixture phone` and the `Editorial review` pointer. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |
+| Keyboard | Tab reaches mode and section buttons, search and status controls. Each pressed button exposes its state and controlled section. |
+| Isolation | No real account or project data is loaded; fixture mutations are rejected. |
+
+Browser visual verification is distinct from API integration tests. This fixture does not verify authentication, a real WebSocket session, operating-system-native packaging, or external notification delivery. It does not simulate real execution.
+
+Stop the dev server with Ctrl+C when finished.

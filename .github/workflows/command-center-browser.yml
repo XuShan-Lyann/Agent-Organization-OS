@@ -1,0 +1,68 @@
+name: Command Center browser acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'internal/commandcenter/browsertest/**'
+      - 'internal/testenv/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/command-center-browser.yml'
+  push:
+    paths:
+      - 'web/**'
+      - 'internal/commandcenter/browsertest/**'
+      - 'internal/testenv/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/command-center-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rendered-viewports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: web/yarn.lock
+      - name: Require an installed Chromium-family browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [[ -z "$browser" || ! -x "$browser" ]]; then
+            echo '::error::The rendered-browser acceptance job requires an installed Chromium-family browser.'
+            exit 1
+          fi
+          "$browser" --version
+          printf 'CHROME_PATH=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install locked frontend dependencies
+        working-directory: web
+        run: yarn install --frozen-lockfile
+      - name: Verify fail-closed acceptance evidence parser
+        run: node --test web/tests/command-center-browser-evidence.test.mjs
+      - name: Render all three browser viewports (integration layer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -json ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v | tee "$RUNNER_TEMP/command-center-browser.jsonl"
+          node web/scripts/check-command-center-browser-evidence.mjs "$RUNNER_TEMP/command-center-browser.jsonl"
+      - name: Retain browser test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-center-browser-evidence
+          path: ${{ runner.temp }}/command-center-browser.jsonl
+          if-no-files-found: warn

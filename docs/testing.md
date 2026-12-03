@@ -1,0 +1,583 @@
+# Go 测试执行指南
+
+> 实测时间：2026-12-02。环境：Windows / amd64、Go 1.27.4、Node v24.20.0。本文记录可复现命令与当前结果，不把“测试通过”扩大成“所有集成环境已验证”。
+
+## 1. 两层测试
+
+| 层级 | 命令 | 外部依赖 | 用途 |
+|---|---|---|---|
+| CI 单元/契约门禁 | `go test ./... -tags skipCi` | 无 MySQL、Chrome、ffmpeg、模型 API key、QA 数据集 | 每个 PR 必须通过 |
+| 集成/手工验证 | `go test ./...`（不带 `skipCi`） | MySQL `localhost:3306`、Chrome、ffmpeg、Google API key、`papar_QA_dataset/papers` 等；缺失时按能力探测 `t.Skip`（见 §4） | 发布前或本机有完整环境时执行 |
+
+`skipCi` 不是“跳过所有测试”，而是排除依赖数据库、浏览器、外部二进制或真实凭证的集成用例。纯逻辑测试不应带这个标签。
+
+默认层（不带 `skipCi`）也不再因为缺少 MySQL、Chrome、ffmpeg、模型 key 或数据集而 panic：`internal/testenv` 会先探测能力，缺失时输出带原因的 `SKIP`；能力存在时仍执行原来的真实断言。
+
+## 2. CI 等价命令
+
+CI 的 Go 测试步骤在 `.github/workflows/build.yml`：
+
+```bash
+go test -v -vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult $(go list ./...) -tags skipCi
+```
+
+Windows PowerShell 等价命令：
+
+```powershell
+$env:Path = "C:\Users\15073\sdk\go\bin;" + $env:Path
+go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -p 1
+```
+
+本机加 `-p 1` 的原因：默认并行包数会把多个测试二进制同时拉起，在这台 Windows 机器上曾出现 `fork/exec ...: The paging file is too small for this operation to complete`。这是宿主资源限制，不是测试失败；Linux CI 保持默认并行度。
+
+### 当前结果
+
+2026-12-01 按 `.github/workflows/build.yml` 同款 vet 白名单执行：
+
+```powershell
+go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -p 1
+```
+
+- 退出码 **0**，`0` 个 `FAIL`。
+- 共 **52** 个包：**26** 个 `ok`，**26** 个 `no test files`；**345** 个 `--- PASS`，**2** 个 `--- SKIP`。
+- 2 个跳过都来自 Windows 当前账号没有创建符号链接的权限（`audit`、`sdk/adapter`）；Linux CI 上这两个用例会真实执行。
+- 完整日志：`.tmp-ci-gate-vet-final.log`，61,978 bytes，SHA256 `BA052F8A6B39708B5293E50EB537D9FAEB7284D43EFEFBDEEF90D41DE1432ADA`。
+
+下表是同一份代码用 `-vet=off` 串行执行时的耗时，避免 vet 重编译放大数字（日志 `.tmp-all-tests-skipci-final4.log`，3,351 bytes，SHA256 `D48A355C3811619761513DA1BDB3E9898201CEAAACE160A19605BCA49BA1CAF5`）：
+
+| 包 | 耗时 |
+|---|---:|
+| `internal/commandcenter` | 56.432s |
+| `util` | 6.006s |
+| `routers` | 3.288s |
+| `sdk/adapter` | 1.350s |
+| `guard` | 0.949s |
+| `migration` | 0.892s |
+| `tools/skillregistry` | 0.864s |
+| `tools/dependencyreport` | 0.733s |
+| `internal/teamtemplate` | 0.715s |
+| `internal/testenv` | 0.339s |
+
+### Windows smoke job
+
+`.github/workflows/build.yml` 新增 `windows-smoke`（`windows-latest`），避免只在 Windows 编译的包逃逸 Linux 门禁：
+
+```yaml
+- run: go test ./... -count=1 -vet=off -tags skipCi -p 1
+- run: go vet -unsafeptr ./tool/windows_uia
+```
+
+这是 CI 子集的跨平台编译/运行 smoke，不替代开发者的默认层。本机同命令结果：CI 子集 26 个 `ok`、26 个 `no test files`、0 个 `FAIL`（见 §2）；`go vet -unsafeptr ./tool/windows_uia` 退出码 0。工作流 YAML 已用 `gopkg.in/yaml.v3` 解析通过（7 个 job），GitHub Actions 尚未实际触发。
+
+## 3. 本轮测试清理
+
+### 3.1 Markdown 切片
+
+`split.SplitText` 之前直接遍历 `ExtractMarkdownTree` 返回的 `map`，Go 的 map 遍历顺序随机，导致同一文档每次切片顺序不同；同时表格提取按标题逐段执行，会把一张标准表截成两段，并丢失 HTML 表格缩进。
+
+修复：
+
+- `extractMarkdownSections` 一次扫描返回有序切片，`ExtractMarkdownTree` 再基于它构造 map，公开 API 不变。
+- 表格先对整篇文档提取，再切标题；标准表、无边框表、HTML 表分别按行识别，HTML 保留原始缩进。
+- 空 root 不再生成额外 section。
+- `split/markdown_test.go` 去掉 `!skipCi` 标签，让纯逻辑测试进入 CI。
+- 2026-12-02：结构与顺序测试注入确定性的本地计数器，避免空缓存触发 tokenizer 下载；生产仍优先使用原 tokenizer。不可用时同文档只尝试一次，随后按保守 UTF-8 字节上限切分正文，表格提取语义不变。新增 `TestMarkdownTokenizerUnavailableKeepsUnicodeAndBounds` 验证长 Unicode 正文、非法 UTF-8 规范化、顺序与降级边界。
+
+验证：
+
+```powershell
+go test ./split -tags skipCi -count=1 -vet=off -v
+```
+
+结果：`TestSplit`、`TestExtractMarkdownTree`、`TestExtractTablesAndRemainderPreservesWholeTables`、`TestSplitTextIsDeterministic` 全部通过；确定性测试连续执行 50 次输出一致。
+
+### 3.1.1 离线与 Windows 回归（2026-12-02）
+
+- OpenClaw SQLite 导入使用驱动支持的原生绝对路径，转义 URI 分隔字符，保留 `mode=ro`、`immutable=1` 并增加连接级 `query_only`。`TestOpenClawSQLiteReadOnlyGuard` 检查含空格及 `#` 的文件名、底层只读模式，以及缺失文件不会被创建。
+- Bedrock dry-run 在 AWS SDK 配置加载之前返回本地 token 估算，包含系统提示词，无模型调用；不改变实际请求和计费路径。`TestBedrockDryRunDoesNotLoadAWSConfig` 使用不存在的合成配置验证此行为。
+- 无格式参数的翻译错误使用固定格式字符串，消除 Go 新版本 `printf` vet 告警；带参数翻译仍然按原格式处理。
+
+复现命令：
+
+```powershell
+go test ./migration ./model ./split -tags skipCi -count=1 -p 1
+go vet ./...
+go build ./...
+```
+
+本次本机复跑：三个受影响包整包测试通过，最终版本又按名称复跑 SQLite 3 项、Bedrock 2 项、Markdown 3 项，共 8/8 PASS；`go vet ./...` 与 `go build ./...` 均退出码 0（执行时快照）。随后全仓 `go test ./... -count=1 -tags skipCi -p 1` 中，`migration`、`model`、`split` 等通过，但工作树在运行期间并行引入 Command Center CLI 隔离及订阅配额代码，导致该包在构建时缺少当时尚未纳入的符号；因此不能把这次全仓运行记为通过。Windows `-race` 核心包再次出现 `ThreadSanitizer: failed to restore address`；路由包 `-race` 复跑在相同的并行变更中遇到缺失订阅配额符号的编译错误后停止。两项均不能记为通过。
+
+前端：`npm run test:command-center` 58/58、`npm run typecheck`、`npm run lint`、Vite 生产构建通过。SDK：TypeScript 单元测试 22/22、类型检查通过；Python 单元测试 31/31（存在 HTTP 302 的资源清理警告）。这些为本地测试，不代替真实部署验收。
+
+### 3.2 审计符号链接
+
+`TestAuditDirForResolvesSymlinks` 需要创建符号链接。Windows 未开启开发者模式且当前账号没有 `SeCreateSymbolicLinkPrivilege` 时，`os.Symlink` 返回 `ERROR_PRIVILEGE_NOT_HELD`（1314）。现在遇到权限错误会 `t.Skip`，其他错误仍然失败。
+
+验证：`go test ./audit -count=1 -vet=off -v`，3 个测试通过、1 个跳过，退出码 0。
+
+### 3.3 旧迁移测试
+
+- `object/video_import_test.go` 引用的 `importVideos`/`importVideos2` 已不存在，删除该死测试。
+- `object/org_test.go`、`object/name_test.go` 是会修改数据库的手工迁移脚本，且仍引用已删除的 `Chat.User1`/`Chat.Users`。改为 `manual` 构建标签，并改用当前 `Chat.User` 字段；默认构建和 CI 不再编译它们，需要手工迁移时用 `-tags manual`。
+
+验证：
+
+```powershell
+go test ./object -run '^$' -count=1 -vet=off
+go test -tags manual ./object -run '^$' -count=1 -vet=off
+```
+
+两者退出码均为 0（仅验证编译，不连接数据库）。
+
+### 3.4 能力探测：缺依赖时显式跳过
+
+新增 `internal/testenv`，把“机器上没有这个依赖”与“代码回归”分开：
+
+- `RequireMySQL(t)`：从当前包目录向上查找 `conf/app.conf`，用配置里的 `dataSourceName` 做 2 秒超时的 `Ping`；失败时 `t.Skipf` 并带上驱动错误。
+- `RequireBinary(t, name)`：`exec.LookPath` 失败时跳过。
+- `RequirePath(t, path)`：测试数据不存在时跳过。
+
+接入范围：`object` 的 18 个数据库用例（`mysql_guard_test.go` + 各测试首行）、`contest`、`storage`、`split/provider_test.go`、`model/gemini_test.go`（改为读 `GEMINI_API_KEY`/`GOOGLE_API_KEY`）、`txt/pdf_test.go`、`txt/txt_test.go`、`audio/audio_test.go`。
+
+另外两处不是简单加跳过，而是修掉了测试本身的问题：
+
+- `audio/audio_test.go` 原先把 `C:\Users\yangluo\...` 硬编码临时文件当作输入。现在用 ffmpeg 合成 1 秒 `testsrc` + `sine` 视频，再调用 `GetAudioFromVideo`，并校验输出是 MP3（ID3 或帧同步）；没有 ffmpeg 才跳过。
+- `util/chromedp_test.go` 原先访问 `https://www.google.com` 并打印整页 HTML，同时依赖 Chrome 和外网。现在启动本地 `httptest` 服务，用 `chromedp.Text("#app")` 断言渲染结果；Chrome 探测覆盖 `CHROME_PATH`、PATH 常见名、Windows 安装目录（含 Edge）和 macOS/Linux 常见路径。
+
+验证：`go vet ./internal/testenv ./audio` 退出码 0；本机默认层全仓结果见 §4。
+
+### 3.5 Windows UIA 的 `unsafeptr` 门禁
+
+`build.yml` 的 vet 白名单包含 `unsafeptr`。`tool/windows_uia/win32.go` 把 `GlobalLock` 返回的 `uintptr` 再转回 `unsafe.Pointer` 来复制剪贴板内存，在 Windows 上会报：
+
+```text
+tool\windows_uia\win32.go:342:30: possible misuse of unsafe.Pointer
+```
+
+该包带 `//go:build windows`，Linux CI 不会编译它，因此 CI 一直是绿的，但 Windows 本地按同款命令执行会失败。修复为调用 `RtlMoveMemory`，源/目标地址都以 `uintptr` 传给 syscall，不再做 `uintptr -> unsafe.Pointer` 的反向转换。验证：
+
+```powershell
+go vet -unsafeptr ./tool/windows_uia
+go test ./tool/windows_uia -count=1 -vet=off
+```
+
+`go vet` 退出码 0；该包当前没有测试文件（`[no test files]`）。
+
+## 3.6 CLI Harness v24 专项回归（2026-12-02）
+
+本轮使用 Go 1.27.4 / Windows amd64，重新执行当时 schema v24 工作树的 9 项 CLI 专项测试：
+
+```powershell
+go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -run 'TestAdapterCredentialHomeIsolation|TestWorkspaceAllowlistExcludesCredentialDirectories|TestQuotaExhaustedIsNotTaskFailure|TestAdapterHealthAuthRequiredAndQuotaRecovery|TestSubscriptionConcurrencyLimit|TestHumanLoginRecoveryDoesNotAutomateLogin|TestAdapterCLIVersionContractFixtures|TestSubscriptionDailyAndRoundQuotasAndHTTPContract|TestCLIAdapterMigrationFromVersion23' -v
+```
+
+结果：9/9 PASS，`internal/commandcenter` 11.853s，退出码 0。包含进程 home 与路径约束、合成认证恢复、额度非失败退回、workspace 共享订阅并发和日配额、版本/格式漂移以及 v23→v24 迁移。
+
+前端从 `web/` 执行 `npm run test:command-center`（含 SSR 无障碍契约）：58/58 PASS；随后 `npm run typecheck` 退出码 0。SSR 测试输出一条 i18next 未初始化提示，未导致失败。
+
+边界：测试不接触真实用户登录态、真实模型或 SSH，不证明 OS 用户/容器权限隔离。额度退回测试验证当前 `attempt_no` 不变，且后续首次认领消费豁免时不再自增；该豁免要求真实配额失败证据且每个 attempt 只能用一次。日配额检查以准入时的 UTC 日窗口结算，不等于服务商实时剩余额度。部署、安全、真实浏览器、跨副本和真实 CLI 兼容性仍属发布前验证。
+
+2026-12-02 晚间在源码稳定后复跑：`go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -p 1` 通过（107.728s），包含 v23→v25 迁移、单任务配额与重试豁免（完整豁免由 `TestQuotaDeferralRequiresEvidenceAndSingleUsePerAttempt` 断言），以及本轮审查修复的命名回归测试。当时尚未复跑整仓 `-race`、生产构建或真实外部环境；这些结果不能由本段推出。
+
+## 3.7 阶段 5 前端无障碍专项（2026-12-02）
+
+从 `web/` 执行：
+
+```powershell
+npm run test:command-center
+npm run typecheck
+npm run lint
+npm run build
+```
+
+新增回归测试 `Phase 5 panels expose semantic headings, decorative icons, and announced loading states` 在修复前因注意力面板缺少语义标题而失败，修复后通过。前端整套 60/60 PASS（0 fail、0 skip），TypeScript 和 ESLint 均退出 0；Vite 生产构建及 postbuild 退出 0（构建 20.78s，CommandCenterPage chunk 158.16 kB / gzip 46.45 kB）。本轮仍保留 SSR i18next 未初始化提示及 Vite i18n 分包提示，不计为失败；新测试覆盖源码级标题层级、图标及加载提示，不模拟屏幕阅读器，也不绕过认证触达实时数据。
+
+## 3.8 阶段 5 浏览器视口专项（2026-12-02）
+
+从仓库根目录执行独立集成包，不依赖 Command Center 后端测试编译：
+
+```powershell
+go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v
+```
+
+测试使用已安装的 Chromium/Chrome/Edge、Node/Vite，单独构建仅含合成数据的预览到临时目录，以回环 HTTP 服务和独立浏览器 profile 渲染实际组件。缺少浏览器或前端依赖由 `internal/testenv` 打印原因并跳过；`skipCi` 层不执行该测试。视口覆盖 390、768、1280 CSS 像素，实际面板内容、页面溢出、移动按钮/输入框尺寸、任务层方向及键盘切换均有明确断言。
+
+本轮 `npm run test:command-center` 62/62 PASS（含新增 fixture 只读契约与同期新增 Agent Runtime 客户端契约），`npm run typecheck` 退出 0。新增命名测试通过生产前端客户端读取注意力、全项目/单任务回放、设备指针和 OTLP 数据，并确认 POST、异源读取被拒绝及未知路由返回 404。
+
+浏览器执行记录：fixture 临时构建成功；首轮 `TestCommandCenterResponsivePanelsInBrowser` 390px 初始化/导航失败（`context canceled`，其余两个视口也未执行渲染断言）。独立 `go test ./util -run '^TestChromedpRendersLocalPage$' -count=1 -vet=off -v -p 1` 同样失败（`context deadline exceeded`，31.22s）。复跑矩阵时独立 browser session 启动成功，但导航超时/取消；进一步单跑 `/390px`，Go HTTP 预检已返回 200，直接 CDP `page.Navigate` 仍超时（35.01s，测试退出 1），尚未执行 DOM 断言。因此不得将本机浏览器渲染矩阵计为通过，未完成真实设备、屏幕阅读器验收。首次尝试在后端测试包中执行时，工作树同期新增的 `agent_runtime_test.go` 尚引用未实现方法导致编译失败，改用独立浏览器集成包以避免混淆此项测试结果。
+
+**2026-12-03 本机复验**：使用上述命令分别在默认执行环境及获准的独立临时浏览器环境运行，均完成合成 fixture 构建和 Go HTTP 预检，但在 `responsive_test.go:66` 报 `start independent Chromium session: chrome failed to start:`，两次退出码均为 1（包耗时 10.347s / 9.713s）。未运行任何 390/768/1280 视口 DOM 断言。另启动仅使用合成 fixture 的回环预览，浏览器连接超时，未取得人工渲染证据，随后停止临时服务。当前不能确定浏览器启动失败的具体原因，不能归因于页面本身。同期重新执行 `npm run test:command-center`（72/72 PASS，0 fail、0 skip，7.502s；SSR 测试有 i18next 实例提示）和 `npm run typecheck`（退出码 0）。两类测试不可互相替代；下一步在独立浏览器 CI runner 获取三视口完整结构化证据，目标分支 CI、实体设备和屏幕阅读器验收仍未执行。本轮未改测试断言或业务代码。
+
+## 3.9 FR-010 同一 Agent 身份跨运行时绑定与切换（2026-12-02，schema v26）
+
+在 `cc_agent_runtime` 与工作台切换实现定稿并修正 `HostRoutes()` 隔离后，实际执行并观测到以下结果：
+
+- Go 专项复验：`go vet ./internal/commandcenter ./controllers ./routers`、`go build ./internal/commandcenter ./controllers ./routers ./cmd/ccctl`、`go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1` 均通过（`internal/commandcenter` 117.179s、`routers` 9.510s）。
+- Go 全仓静态检查与 CI 门禁：`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出码 0；全仓 `go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` 退出码 0（其中 `internal/commandcenter` 107.661s、`routers` 3.345s、`sdk/adapter` 1.152s、`internal/teamtemplate` 0.770s），覆盖 `agent_runtime_test.go` 四项新测试以及 8 个既有迁移测试文件中的 `user_version = 26` 断言。
+- 前端：在 `web/` 执行 `npm run test:command-center`（62/62 PASS，耗时 3797.4676ms，包含 `agentRuntime binds, switches, and validates runtime fields fail-closed`）、`npm run typecheck` 与 `npm run lint` 退出码 0；FR-010 Web 改动后另执行过 `npm run build`（Vite 27.68s，`CommandCenterPage` chunk 161.66 kB / gzip 47.15 kB）。
+- SDK：FR-010 后端/前端定稿后执行 `sdk/typescript` `npm test`（22/22 PASS）与 `tsc --noEmit`（退出码 0），以及 `sdk/python` `unittest` 31/31 PASS。
+- 本轮未验证项：Windows `-race`、真实 SSH/CLI 宿主机、真实浏览器渲染交互矩阵（`browsertest` 仍如 §3.8 未通过）、MySQL/Redis 外部集成测试以及生产 OTLP Collector。
+
+## 3.10 TypeScript SDK tarball 安装验收（2026-12-02）
+
+从 `sdk/typescript/` 执行（本机使用已有 Web TypeScript 5.9.3，Node 24.20.0 / npm 11.19.0；CI 仍固定 TypeScript 5.7.2）：
+
+```powershell
+$env:Path = (Resolve-Path ..\..\web\node_modules\.bin).Path + ';' + $env:Path
+npm.cmd test
+npm.cmd run typecheck
+npm.cmd run test:package
+```
+
+结果：22/22 SDK 原有单测通过，类型检查退出 0；新增 `npm tarball installs offline and supports native ESM and TypeScript consumers` 1/1 PASS（10.731s）。旧包在打包文件清单断言失败，修复后真实 `npm pack --offline` 只包含 JS、声明、LICENSE、NOTICE、README 与 manifest；临时 consumer 离线安装成功，并验证普通 ESM、SDK 版本、合成只读调用、NodeNext 类型解析和声明编译。整个测试仅使用临时目录、合成 token 与 mock fetch，不访问或发布 registry。
+
+`.github/workflows/sdk-conformance.yml` 配置 `npm run typecheck && npm run test:package`，尚未在目标分支执行。未验证实际 npm/PyPI 发布、Python wheel 或外部 Go 模块安装。本轮未修改 Go 运行时或平台治理逻辑。
+
+## 3.11 Python SDK Wheel 安装验收（2026-12-02）
+
+仓库根目录执行（本机 Python 3.14.7 / pip 26.2.1 / setuptools 83.0.0）：
+
+```powershell
+python -m unittest discover -s sdk/python/tests -v
+python sdk/python/tests/package_test.py -v
+```
+
+原有单测 31/31 PASS（1.027s；已有 HTTP 302 资源清理提示仍出现，不计为测试失败）。新增 `test_wheel_installs_offline_in_isolated_consumer` 首次构建成功但 README 元数据断言失败，补齐包配置后 1/1 PASS（26.797s）。验收构建真实 `py3-none-any` Wheel，检查源码模块与 dist-info 内容、不含运行时依赖、README 元数据、完整许可证/NOTICE；通过 pip `--no-index --no-deps --no-build-isolation` 在临时副本构建，在全新临时 venv 离线安装，`python -I` 导入路径属于 venv，SDK_VERSION 与分发版一致并完成合成只读调用。不访问包索引或真实 API，不修改源代码目录中的构建状态。
+
+CI Python 3.12 job 已配置 setuptools 83.0.0 构建后端及独立 Wheel 测试；该目标分支 CI 尚未实际执行。未验证 Python 3.9 的独立解释器矩阵、外部 Go 模块安装、PyPI 发布，本轮未修改执行面或核心治理行为。
+
+## 3.12 Go Adapter SDK 独立模块消费（2026-12-02）
+
+仓库根目录执行（Go 1.27.4 / Windows amd64）：
+
+```powershell
+go test ./sdk/adapter -tags skipCi -run '^TestExternalGoAdapterConsumerBuildsOffline$' -count=1 -v -p 1
+go test ./sdk/adapter -tags skipCi -count=1 -v -p 1
+```
+
+专项 `TestExternalGoAdapterConsumerBuildsOffline` PASS（13.64s，包 15.369s）；完整 Go Adapter SDK 8/8 PASS（含该专项复跑 6.15s，包 7.095s）、退出 0。测试在临时独立 module 中通过本地 `replace` 导入公开 SDK，禁用 module proxy、workspace、直接 VCS 查找与自动工具链下载，使用空模块缓存；解析实际 module 指向、`-mod=readonly` 的依赖图仅含消费程序、适配器 SDK 与标准库，实际 `go build` 后运行仅构造惰性合成 Handler 的消费程序。没有网络服务、实际执行或真实凭证。
+
+`.github/workflows/sdk-conformance.yml` 增加 `go test ./sdk/adapter -tags skipCi -count=1` 步骤。此测试证明当前 checkout 的外部 Go 模块消费能力，不验证远程 Go module 版本存在、公开 tag/proxy 发布、第三方 connector 部署或目标分支 CI 结果。本轮未修改适配器协议与执行语义。
+
+## 3.13 浏览器发布门禁证据校验（2026-12-02）
+
+新增单独的 `.github/workflows/command-center-browser.yml`，使用本机/runner 上实际安装的 Chromium 家族浏览器，源代码变更或手动触发时运行完整渲染专项，不进入 `skipCi` 层。`go test -json ... -count=1` 的进程退出码须为 0，同时校验结构化日志中指定包、父测试及 390/768/1280 子测试全部实际运行并通过；缺失或 SKIP 不计为通过。详细复现命令在 `web/tests/command-center-responsive.md`。
+
+实际本机验证：
+
+```powershell
+cd web
+npm.cmd run test:command-center
+npm.cmd run typecheck
+npm.cmd run lint
+```
+
+结果：68/68 前端测试 PASS（14.659s，含 `command-center-browser-evidence.test.mjs` 五项，及同期新增条件门客户端契约），TypeScript 与 ESLint 退出 0。单独解析 workflow YAML 及检查 `-count=1`、`-json`、证据校验命令也通过。证据解析器验证完整通过、缺失/跳过/失败、重复/乱序状态、截断/畸形/其他包输出，并以子进程证实有 SKIP 的绿色 Go 包仍会返回非零。该轮没有重试本机已阻塞的 Chromium 导航，也没有触发真实 GitHub Actions；不可算作运行了真实浏览器矩阵。
+
+## 3.14 FR-020 条件门与发布前统一回归（2026-12-02，schema v27）
+
+在完成 FR-020 条件门（schema v27）全部后端与前端代码定稿后，执行了发布前统一回归：
+
+- Go 全仓构建、静态检查与 CI 门禁：`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出码 0；`go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` 全仓退出码 0（其中 `internal/commandcenter` 88.093s、`routers` 3.328s、`sdk/adapter` 5.455s、`internal/teamtemplate` 0.568s、`tools/dependencyreport` 0.554s、`tools/skillregistry` 0.755s、`tools/vulnreport` 0.667s），包含 `dependency_gates_test.go` 四项新用例与 9 个既有迁移测试文件中对 `user_version = 27` 的断言。
+- 前端：在 `web/` 执行 `npm run test:command-center`（68/68 PASS，0 fail、0 skip，耗时 5929.011ms，包含 `dependency gates validate request payloads and fail-closed on invalid graph conditions` 与 5 项浏览器证据校验测试）、`npm run typecheck`、`npm run lint` 退出码 0，且 FR-020 前端改动后 `npm run build` 退出码 0（Vite 38.29s，`CommandCenterPage` chunk 163.12 kB / gzip 47.62 kB，postbuild 退出码 0）。
+- SDK：`sdk/typescript` `npm test`（22/22 PASS，219.7143ms）与 `.\web\node_modules\.bin\tsc.cmd -p sdk/typescript/tsconfig.json --noEmit` 退出码 0；`sdk/python` `unittest` 31/31 PASS（1.052s）。
+- 备注：此前并发高负载复跑时，`TestSubscriptionPerTaskCallAndDurationQuotas` 曾因本机进程启动超过 250ms 触发一次偶发抖动，随后在单独运行（4.57s）及上述无并发负载的全仓统一回归（88.093s）中均稳定通过，未修改或放宽测试断言。
+- 本轮仍未验证项：Windows `-race`、目标分支远程 GitHub Actions CI（`build.yml` / `sdk-conformance.yml` / `command-center-browser.yml`）、真实 SSH/CLI 宿主机、真实浏览器渲染矩阵（`browsertest`）、外部第三方 Connector 与生产 OTLP Collector、MySQL/Redis 集成测试以及 npm/PyPI/Go 模块正式发包。
+
+## 3.15 阶段 5 可观测性面板加载与失败反馈（2026-12-03）
+
+对应 `ROADMAP.md` 发布门禁 #2。本轮仅修改 Web 可观测性只读展示：指标与追踪分别维护 loading / success / error，任一请求未结束时禁用全局重新加载；追踪翻页不再重新请求指标。成功且为空与加载失败分别渲染，失败保持错误告警和重试入口。
+
+- 在 `web/tests/command-center-a11y.test.mjs` 新增 `Observability results distinguish loading, failure, empty success, and populated success`（SSR 实际渲染四种结果）和 `Observability tracks independent requests and keeps reload pending until both settle`（请求状态、取消守卫和按钮契约）。两项在实现之前均 FAIL。
+- 在 `web/` 执行 `npm run test:command-center`：70/70 PASS，0 fail、0 skip（4858.479ms；补齐翻页契约断言后复跑仍为 70/70，3963.8663ms）；`npm run typecheck`、`npm run lint` 均退出 0。
+- `npm run build` 退出 0（Vite 21.38s，CommandCenterPage chunk 163.46 kB / gzip 47.78 kB；postbuild 成功）。
+- 未修改 API、权限、治理状态机、运行时或数据库；未复跑 Go / SDK 测试，也未完成真实浏览器、屏幕阅读器、实体设备验收，门禁 #2 仍开放。
+
+## 3.16 阶段 5 回放面板查询结果归属与游标反馈（2026-12-03）
+
+对应 `ROADMAP.md` 发布门禁 #2。回放展示用当前组织、项目、任务范围、事件与消息分页游标、刷新版本标识查询；只有与当前标识匹配的成功结果或错误才可显示，无效游标隐藏历史结果并关联输入错误提示。初次及新查询的等待状态明确呈现。服务端回放协议、GET 请求及只读约束不变。
+
+- `web/tests/command-center-a11y.test.mjs` 新增 `Replay view only presents settled results belonging to the current query`（实际调用视图选择函数，覆盖同一查询、旧查询、无效查询、成功与失败）和 `Replay cursor feedback is associated with the input and invalid queries hide stale content`（查询标识、取消守卫、输入与告警关联及禁用契约）。两项实现前均 FAIL。
+- `npm run test:command-center`：72/72 PASS，0 fail、0 skip（14222.6496ms）；`npm run typecheck`、`npm run lint` 均退出 0。
+- `npm run build` 退出 0（Vite 22.44s；CommandCenterPage chunk 163.84 kB / gzip 48.00 kB；postbuild 成功）。
+- 未复跑 Go 或 SDK，也未完成真实浏览器、实体设备或屏幕阅读器验收。
+
+## 3.17 SDK 契约 CI 触发范围（2026-12-03）
+
+对应 `ROADMAP.md` 发布门禁 #4。原 workflow 只在 SDK 目录或自身文件变更时运行，后端契约变更可能没有触发客户端检查；现改为所有 pull request 均运行已有检查，push 覆盖 SDK、Go 源码、`go.mod`、`go.sum`、`LICENSE`、`NOTICE` 与 workflow 本身。没有改动任何 job 的执行命令、测试断言或运行时契约。
+
+- `web/tests/command-center-browser-evidence.test.mjs` 的 `SDK conformance runs for every PR and backend, dependency, or packaging changes on push` 修复前因缺少 Go 源码触发路径 FAIL，修复后 PASS。
+- `npm run test:command-center`：73/73 PASS、0 fail、0 skip（5522.8755ms）；使用本机已有 PyYAML 解析更新后的 YAML，确认两个触发器与原三个 job，退出码 0。
+- 未运行目标分支 GitHub Actions，未复跑 Go/SDK 运行时测试。M2 的 `-race -timeout 30m -count=1` 已在 `08-Implementation-Status.md` §3.26 的实现状态记录中配置，实际 CI 耗时和 M3 测试稳定性仍未验收。
+
+同日 CI 执行配置补强：增加 SDK 手动触发与三个 job 的显式超时（20/20/40 分钟），Go 工具链对齐 Build 的 `1.26.x`，Go Adapter 测试限时 15 分钟；Build 的 Go CI 子集使用 `-count=1 -p 1 -timeout 20m`，Linux Go / Windows smoke job 分别限时 60 / 40 分钟，race 保留独立 30 分钟超时。新增 `CI test execution has explicit time limits and fresh serial Go coverage`，与触发范围回归一并通过 `node --test web/tests/command-center-browser-evidence.test.mjs`（7/7 PASS、0 fail、0 skip）；另以 PyYAML 结构化解析核验 11 项配置契约，全部满足。未调整发布触发条件、测试业务断言或运行时治理；目标分支 CI 及 M3 墙钟依赖仍待验收。
+
+本次尝试在 Windows 本地运行调整后的全仓 Go CI 命令，等待期间没有取得测试输出，随后中断（退出码 1）；此项不计为通过。
+
+同日 M3 稳定性修复：用户确认后，`TestSubscriptionPerTaskCallAndDurationQuotas` 改为以合成成功结果的 100ms / 160ms 测量值配合原夹具上报 145ms，直接使用实际准入与持久化结算函数。验证计费取大值、配额耗尽不计费、累计 `(1,145)` 与 `(2,305)`、两种独立超限拒绝，并恢复原 2 次 / 250ms 上限继续真实配额耗尽、冷却转派与重试豁免测试。未修改生产代码或放宽原断言。执行 `go test ./internal/commandcenter -tags skipCi -run '^TestSubscriptionPerTaskCallAndDurationQuotas$' -count=5 -v -p 1 -timeout 5m`，最终 5/5 PASS（包耗时 7.691s），首次单跑亦 PASS；`gofmt -l` 无输出。仍未执行全包、race 或目标分支 CI。
+
+随后尝试同包 CLI/订阅额度相关 6 个命名测试的联合回归；此时工作树新增的 `agent_role_test.go` 引用了尚不存在的 `Store.CreateRole`、`Roles`、`UpdateRole`，导致包编译失败（退出码 1），6 项没有开始执行。保留先前 M3 专项通过的快照证据，不把本次联合回归或当前工作树标记为通过。
+
+## 3.18 角色转派校验、审查 M3/m2/m5/m6 闭环与发布前本地统一回归（2026-12-03，schema v30）
+
+完成 `ReassignTask` 目标动态角色校验、`dependency_gates`/`max_rounds` 多端对齐（m2）、Web 级联取消不可逆提示（m5）、`.tmp-*` 清理与 `.gitignore` 收口（m6）以及文档/协议一致性收口后，按当前工作树实跑本地发布前回归：
+
+- **专项与前置校验**：
+  - `ReassignTask` 角色约束：`go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -run '^(TestReassignTaskEnforcesTargetAgentRoleConstraints|TestRetryReassign)$' -v` 在 `retry.go` 修复前 FAIL，修复后 PASS（`TestReassignTaskEnforcesTargetAgentRoleConstraints` 0.17s，包耗时 1.712s）。
+  - M3：`go test ./internal/commandcenter -tags skipCi -count=5 -vet=off -run '^TestSubscriptionPerTaskCallAndDurationQuotas$' -v` → 5/5 PASS（7.335s）。
+  - m2（MCP/A2A）：`go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -run '^(TestMCPProtocolAndToolList|TestMCPToolWritesScopesAndAudit|TestMCPTaskCreateDependencyGates|TestA2ACompositeTeamAndCLI|TestA2ACreateTaskDependencyGates)$' -v` → 5/5 PASS（3.244s）。
+- **全仓 Go 构建、静态检查与 CI 门禁**：
+  - `gofmt -l internal/commandcenter` 无输出；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出码 0。
+  - `go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` → **退出码 0**（其中 `internal/commandcenter` 94.442s、`routers` 3.644s、`sdk/adapter` 9.749s、`internal/teamtemplate` 0.798s、`internal/testenv` 2.883s、`tools/dependencyreport` 0.529s、`tools/skillregistry` 0.600s、`tools/vulnreport` 0.618s）。
+- **工具与默认层（不带 `skipCi`）**：
+  - `go run ./tools/skillregistry -check` → `skills/registry.json is current (54 skills)`；`go run ./tools/teamtemplate templates/teams/*.json`（全路径展开 3 份）→ 3/3 ok；`go test ./sdk/adapter -tags skipCi -count=1 -v -p 1` → 8/8 PASS（4.718s）。
+  - `go test ./internal/commandcenter -count=1 -vet=off` → **PASS**（101.382s）；默认层全仓 run 中其余各包（`routers` 8.925s、`sdk/adapter` 6.319s 等）通过，唯 `internal/commandcenter/browsertest`（`TestCommandCenterResponsivePanelsInBrowser` 8.39s / `8.615s`）与 `util`（`TestChromedpRendersLocalPage` 0.46s / `31.157s`）均因本机沙箱内无头浏览器启动失败（`chrome failed to start:`）而 FAIL。
+- **Windows `-race` 实测**：
+  - `routers` 在 `CGO_ENABLED=1` 与 UCRT64 工具链下 PASS（15.028s）；单项 `TestReplayHasNoSideEffects` PASS（1.38s / 3.649s）。
+  - `internal/commandcenter` 整包 `-race -timeout 30m` 于 75.598s 触发 Windows ThreadSanitizer 运行时故障（`ThreadSanitizer: failed to restore address 0x2184e195c90`）中止；针对 10 个新/修复用例的专项 `-race` 前 9 项 PASS，第 10 项亦因 `ThreadSanitizer: failed to restore address 0x2c79a9f7430` 中止（19.538s）。完整 `-race` 仍依赖目标分支 Linux CI（`build.yml`）。
+- **Web 与 SDK**：
+  - `web/`：`npm run test:command-center` → **76/76 PASS**（6149.4146ms），`npm run typecheck`、`npm run lint`、`npm run build`（Vite 21.48s，postbuild 成功）均退出码 0。
+  - `sdk/typescript/`：`npm test` → **23/23 PASS**（265.6998ms），`tsc --noEmit` 退出码 0，`npm run test:package` → **1/1 PASS**（13258.5758ms）。
+  - `sdk/python/`：在 Python 3.12 执行 `python -m unittest discover -s sdk/python/tests -v` → **32/32 OK**（1.040s）；`sdk/python/tests/package_test.py` 因本机 Python 3.12 环境缺少 `setuptools.build_meta` 构建后端而 FAIL（1/1 failed in 8.563s），未做在线下载安装。
+- **仍未验证 / 阻塞的发布外部条件**：目标分支远程 GitHub Actions（`build.yml` Linux `-race` / `sdk-conformance.yml` Python 3.12 wheel / `command-center-browser.yml` Chromium 渲染）、真实浏览器/移动与桌面设备渲染交互、真实 SSH 与 OS 级用户/容器权限隔离及真实 CLI 登录态兼容、外部真实 OTLP Collector / Connector、以及 npm/PyPI/Go module 正式发包与按 `AGENTS.md` §3 拆分 `[upstream-touch]` 提交。
+
+## 3.19 撤权终止、派生审计/迁移护栏、角色工作台与发布前复验（2026-12-03，schema v30）
+
+完成 `DisableAdapter` 在途 `VerifyTask` adapter check 终止（`runVerifierPlan`/`signalAdapterRuns`）、`UpdateRole(active=false)` 在途执行终止与 `Start`/`SendMessage`/POSIX 路径基名角色约束、派生依赖取消结构化 `failure_reason` 与 v28 工作区/预算存在性护栏、Web 工作台角色 CRUD/动态绑定/`max_rounds` 配置，以及 `04-Protocol.md`/`AGENTS.md`/`08-Implementation-Status.md`/`CHANGELOG.md`/`internal/commandcenter/README.md`/`CODE_REVIEW_Command_Center_2026-12-02-global.md` 文档收口后，重新执行全量本地验证：
+
+- **格式、构建、静态检查与注册表校验**：
+  - `gofmt -l internal/commandcenter controllers/commandcenter.go routers/commandcenter.go` 无输出；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出码 0。
+  - `go run ./tools/skillregistry -check` → `skills/registry.json is current (54 skills)`；`go run ./tools/teamtemplate` 校验 `templates/teams/*.json` → 3/3 `ok`（`content-review`、`incident-response`、`research-delivery`）。
+- **全仓 Go CI 门禁**（完整 `-vet` 白名单 + `-tags skipCi -count=1 -p 1`）：
+  - 退出码 **0**，**26** 个包 `ok`（其中 `internal/commandcenter` `99.441s`、`routers` `8.667s`）、**28** 个无测试文件包、**0** `SKIP`、**0** `FAIL`。
+- **默认集成层（不带 `skipCi`）**（`go test ./... -count=1 -vet=off -p 1`）：
+  - **27** 个包 `ok`（含 `internal/commandcenter` `103.270s`、`routers` `8.759s`、`sdk/adapter` `6.141s`）、**25** 个无测试文件包、**2** 个包 FAIL（退出码 1）：
+    - `internal/commandcenter/browsertest`（`TestCommandCenterResponsivePanelsInBrowser` `8.95s` / 包 `10.073s`）：`chrome failed to start:`。
+    - `util`（`TestChromedpRendersLocalPage` `0.40s` / 包 `30.583s`）：`chrome failed to start:`。
+- **Windows `-race` 复验**（`CGO_ENABLED=1 CC=gcc`，mingw64-ucrt）：
+  - `routers` 全包 `-tags skipCi -count=1`：**PASS**（`15.825s`）。
+  - `internal/commandcenter` 全包 `-tags skipCi -count=1` 在 `38.030s` 报 `ThreadSanitizer: failed to restore address 0x1dc93877cd0` 中止；针对本次新增/改动并发路径（`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages` `5.01s`、`TestDisableAdapterStopsInFlightVerifierCheck` `2.74s`、`TestDerivedDependencyTransitionsUsePlatformActor` `1.79s`）定向 `-race` **3/3 PASS**（包 `10.915s`）。全包 `-race` 仍依赖 Linux CI。
+- **Web 与 SDK**：
+  - `web/`：`npm --prefix web run test:command-center` → **77/77 PASS**（7261.408ms，新增 `agent roles CRUD, bindings, and max_rounds validation work fail-closed`），`typecheck`、`lint`、`build`（Vite `27.09s`）均退出码 0。
+  - `sdk/typescript/`：`npm --prefix sdk/typescript test` → **23/23 PASS**（376.7102ms），`tsc -p sdk/typescript/tsconfig.json --noEmit` 退出码 0；注入本地 `web/node_modules/.bin` 到 `PATH` 后 `npm --prefix sdk/typescript run test:package` → **1/1 PASS**（10518.7655ms；未注入 `PATH` 时直接执行会因 `sdk/typescript` 独立目录未装 `tsc` 报 `'tsc' is not recognized` 失败）。
+  - `sdk/python/`：`C:\...\Python312\python.exe -m unittest discover -s sdk/python/tests -v` → **32/32 OK**（1.071s）；`package_test.py` 因本机 Python 3.12 缺少 `setuptools.build_meta` 报 `BackendUnavailable`（1/1 FAIL in 6.807s）。
+
+## 3.20 创新复用增量 A 只读诊断回归（2026-12-03）
+
+落地 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go`（增量 A：纯 Go Apache-2.0 只读契约边界、验收特异性、图投影与证据映射诊断，不改 schema、不增写面、不引外部依赖）后，执行以下验证：
+
+- **格式、构建、静态检查与模板兼容**：
+  - `gofmt -l internal/teamtemplate internal/commandcenter` 无输出；`go build ./...`、`go vet ./...` 均退出码 0。
+  - `go run ./tools/teamtemplate` → 3/3 `ok`（`content-review`、`incident-response`、`research-delivery`）。
+- **CI `-vet` 白名单包回归**（`-tags skipCi -count=1 -p 1`）：
+  - `internal/teamtemplate`：**PASS**（`1.175s`，13/13 用例，含 6 项新增契约边界/三态 `consumes`/审查冲突/验收特异性/图投影用例）。
+  - `internal/commandcenter`：**PASS**（`96.190s`，含 3 项新增 `StrictExitCode`/`DiagnoseEvidenceBundle`/`DiagnoseTaskEvidence` 只读诊断用例）。
+  - `routers`：**PASS**（`8.870s`）。
+- **Windows `-race` 定向复验**（`CGO_ENABLED=1 CC=gcc`，mingw64-ucrt）：
+  - `internal/teamtemplate` 全包 `-race`：13/13 **PASS**（`2.558s`）。
+  - `internal/commandcenter` 新增 3 项只读诊断用例 `-race`：3/3 **PASS**（`6.439s`）。
+
+**2026-12-03 契约可移植性补验**：新增 `internal/teamtemplate/serialization_test.go`。修复前，未声明的 `consumes` 被编码为 `null`，3/3 仓库模板与合成契约往返均失败；JSON Schema 缺少四项实际契约字段。修复后执行 `go test ./internal/teamtemplate -tags skipCi -count=1 -v`，16/16 顶层测试 PASS（1.930s；全部子测试通过，含 `TestConsumesJSONPreservesDeclaration`、`TestPortableTeamTemplatesSurviveJSONRoundTrip`、`TestTeamSchemaMatchesContractJSONFields`），`go run ./tools/teamtemplate` 3/3 ok。另复跑既有 `TestStrictExitCodeRejectsBooleansStringsFloatsAndNull`、`TestDiagnoseEvidenceBundleValidatesSourceProtocolFlagsAndCoverage`、`TestDiagnoseTaskEvidenceIsReadOnlyAndRequiresObjectiveVerification`，3/3 PASS（`internal/commandcenter` 2.304s）。Schema 测试使用标准库检查字段、必填项、嵌套引用、枚举与严格对象结构，不声称执行第三方 JSON Schema 校验器。未新增依赖、生产行为、权限或 DB schema，未复跑全仓/远程 CI。
+
+## 3.21 创新复用增量 C：独立只读 Git 快照诊断（2026-12-03）
+
+```powershell
+go test ./internal/commandcenter/gitdiagnostics -tags skipCi -count=1 -v
+go test ./internal/commandcenter/gitdiagnostics -count=1 -run '^TestCompareRealGitWorktreeFixtures$' -v
+go test -race ./internal/commandcenter/gitdiagnostics -tags skipCi -count=1
+go vet -tags skipCi ./internal/commandcenter/gitdiagnostics
+go build ./internal/commandcenter/gitdiagnostics
+```
+
+- 先写 8 项离线单测，尚未实现模块时编译失败；实现后 8/8 PASS（6.018s，所有子场景通过）。覆盖 Git NUL 原始路径、重命名/复制顺序、畸形与大小上限、POSIX/Windows/UNC 规范化及命名空间隔离、完整对象 ID、精确与组件级父子冲突、忽略项、未合并路径、不同 ID/对象格式、未提供状态、稳定排序、输入不变及重叠超限。禁止将空结果等同于无真实冲突。
+- 默认集成层 `TestCompareRealGitWorktreeFixtures` 在本机 Git `2.56.1.windows.1` 的两个临时合成 worktree 实际运行：**PASS**（2.01s，包 3.554s）。仅测试夹具创建合成 Git 仓库/提交、启动 Git；不读用户/系统 Git 配置，不连接网络，`--no-optional-locks` 采集状态。断言 common dir 相同、HEAD 相同、重命名目标/源字段正确、两个预期文件重叠、诊断前后两个 worktree 状态/HEAD/common dir 不变。缺失 Git 时 `internal/testenv.RequireBinary` 显式 SKIP，该用例不进入 `skipCi`，8 项纯函数仍执行。
+- Windows `-race`（`-tags skipCi`）退出 0（7.400s）；上述 `go vet`、`go build` 均退出 0。既有 `TestDiagnoseTaskEvidenceIsReadOnlyAndRequiresObjectiveVerification`、`TestTaskDependencyGraphIsCreateOnlyAndAcyclic`、`TestReplayHasNoSideEffects` 定向 3/3 PASS（`internal/commandcenter` 3.156s）；该定向命令其他包无匹配用例，不计入通过数量。
+- 本轮没有生产仓库采集、读写 API、Adapter 调用、数据库变更或任务调度联动。真实 Git 对象存在/类型、跨宿主采集、不同版本的已提交差异、真实文件别名、内容级合并或接口语义冲突、全仓回归与目标分支 CI 未验收；无新增 FR 完成或发布门禁关闭。来源文档：[git-status](https://git-scm.com/docs/git-status)、[git-rev-parse](https://git-scm.com/docs/git-rev-parse)。
+
+## 3.22 创新复用增量 C（Store 侧只读任务图与事实冲突诊断回归，2026-12-03）
+
+落地 `internal/commandcenter/conflict_diagnostics.go` 与 `internal/commandcenter/conflict_diagnostics_test.go`（与独立纯函数包 `internal/commandcenter/gitdiagnostics` 互补，提供复用 `TaskGraph`/`TaskFacts` 的 Store 侧只读 `(*Store).DiagnoseProjectConflicts`、512 项有界 `RepoKeyCache`、`ParsePorcelainV1Records`/`ReadGitCommonDir`/`IsFullGitObjectID` 与文件范围/基线漂移/过期审查冲突诊断；零外部依赖、零 `os/exec`、零 schema/写面变更）后，执行以下验证：
+
+- **格式、全仓构建与静态检查**：
+  - `gofmt -l internal/commandcenter` 无输出；`go build ./...`、`go vet ./...` 与 `go vet ./internal/commandcenter ./routers ./internal/teamtemplate` 均退出码 **0**。
+- **定向单测与 Windows `-race`**（`CGO_ENABLED=1 CC=gcc`，mingw64-ucrt）：
+  - 新增 5 项单测（`TestParsePorcelainV1RecordsHandlesRenamesCopiesUnmergedAndMalformed`、`TestReadGitCommonDirNamespacesAndUnverifiedFallback`、`TestIsFullGitObjectID`、`TestDiagnoseWorkspaceConflictsDetectsOverlapDriftDirtyTreeAndStaleReview`、`TestDiagnoseProjectConflictsIsReadOnlyAndDetectsLiveOverlapsAndStaleReviews`）：常规 5/5 **PASS**（`3.035s`）；`-race` 5/5 **PASS**（`8.137s`）。
+- **CI `-vet` 白名单包回归**（`-tags skipCi -count=1 -p 1`）：
+  - `internal/commandcenter`：**PASS**（`102.540s`）。
+  - `routers`：**PASS**（`8.917s`）。
+
+**2026-12-03 严格解析复用补验**（上述全包/race 为接线前的历史快照）：新增 `conflict_status_validation_test.go`，接线前 3 项测试均失败：缺失/截断/异常状态可能被标记为 `Clean`、JSON 编码丢失显式空状态、零对象 ID 被接受。项目层改用 `gitdiagnostics.ParsePorcelainV1Z`、`NormalizeObjectID` 后，前述既有 5 项与新增 `TestDiagnoseWorkspaceConflictsRequiresCompleteStatusObservation`、`TestTaskWorkspaceSnapshotJSONDistinguishesMissingAndObservedEmpty`、`TestConflictDiagnosticRejectsZeroObjectID` 合计 8/8 PASS（3.878s，全部子项通过）；`go vet -tags skipCi ./internal/commandcenter ./internal/commandcenter/gitdiagnostics` 退出 0。保留原宽容解析辅助函数，但不用于项目完整性检查；未修改 TaskGraph/TaskFacts 权限或治理。接线后未复跑全包、全仓、远程 CI 或项目包完整 race。
+
+## 3.23 增量 C 审查版本不可比诊断（2026-12-03，复验通过）
+
+`TestDiagnoseWorkspaceConflictsReviewRequiresComparableHead` 覆盖 review 与 HEAD 的六种组合。新增只读诊断在 HEAD 未提供、无效或对象格式不同的情况下提示无法验证版本，不将其作为已确认过期，不改变真实 review 状态。
+
+```powershell
+go test ./internal/commandcenter -tags skipCi -run '^TestDiagnoseWorkspaceConflicts' -count=1 -v -timeout 2m
+go test ./internal/commandcenter -tags skipCi -run '^Test(ParsePorcelainV1Records|ReadGitCommonDir|IsFullGitObjectID|DiagnoseWorkspaceConflicts|DiagnoseProjectConflicts|TaskWorkspaceSnapshotJSON|ConflictDiagnosticRejectsZeroObjectID)' -count=1 -v -timeout 2m
+go test ./internal/commandcenter/gitdiagnostics -count=1 -v -timeout 2m
+gofmt -l internal/commandcenter/conflict_diagnostics.go internal/commandcenter/conflict_diagnostics_test.go
+```
+
+- 初次专项测试因非本次变更的 `capability_stats.go:119`（`undefined: TaskState`）及 `capability_evidence_test.go:81`（`undefined: capabilityObjectiveAccepted`）构建失败，退出 1，未执行断言。
+- 最新工作树已消除上述构建阻塞；首次复验 3/3 顶层诊断测试 PASS（0.543s），其中新增测试 6/6 子场景 PASS。
+- 扩大至 C 项目侧 9/9 顶层测试 PASS（4.164s），包含 `TestDiagnoseProjectConflictsIsReadOnlyAndDetectsLiveOverlapsAndStaleReviews` 和状态完整性等既有回归。独立 `gitdiagnostics` 9/9 顶层测试 PASS（2.654s），包含真实临时 Git worktree 夹具；两组命令均退出 0、无 SKIP。
+- 两份修改文件的格式检查退出 0，无输出。此次复验未修改其他增量，未复跑全仓 CI、`-race` 或外部运行时。
+- 本轮另检查 Python wheel 环境：本机 `py -0p` 未发现安装的解释器，未安装依赖、未运行 wheel 测试。先前的 wheel 验收记录不变，门禁仍开放。
+
+## 3.24 增量 D 第一增量：客观证据能力统计（2026-12-03）
+
+```powershell
+go test ./internal/commandcenter -tags skipCi -count=1 -run '^TestCapability' -v
+go test -race ./internal/commandcenter -tags skipCi -count=1 -run '^TestCapability'
+go vet -tags skipCi ./internal/commandcenter
+```
+
+- 开发初期同期工作树 `TaskState`、`capabilityObjectiveAccepted` 未完整定义，构建失败（退出 1，非测试通过）；修复类型/接线后新增纯分类测试通过，但两项 Store 测试证明摘要计数与缺验收证据混淆、内容行摘要自洽却不匹配原成果行时被误计。修复后重新运行 `TestCapability*`：**8/8 PASS**（包 11.584s，含 20 个纯分类子场景，全部通过）。`go vet -tags skipCi ./internal/commandcenter` 退出 0。
+- 覆盖：Human 与项目范围读权限、Mock 拒绝、自述消息不进入统计、零样本 rate 为 nil、5 样本以下提示、终态/版本返工/历史执行记录、当前版本与 SHA-256 绑定、无客观检查的通过记录不计覆盖、最新失败不被旧通过掩盖、过期/旧导入 review 不计覆盖、同哈希旧版无效、已存摘要篡改或不同原始哈希、明确来源/未归属 legacy、Task/lease/budget/events 前后不变。
+- 命名测试见 `08-Implementation-Status.md` §3.34。所有测试仅使用临时 SQLite、合成内容与已有本地测试 helper；统计不执行 Adapter、不读取 Agent 消息或持久化建议，没有运行真实模型。
+- 同一源码快照 Windows 定向 `-race` 退出 0（20.869s，8 项能力统计用例）；既有 `TestTaskFactsSeparatesAgentClaimsHarnessEventsAndObjectiveEvidence`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestReplayHasNoSideEffects` 3/3 PASS（9.735s）。不是全包 `-race` 或全仓 CI。
+- 未改 schema 或治理，未复跑全仓/远程 CI；生产规模/分页、准确的历史尝试归因、Web/API/SDK 与创新对照 benchmark 尚未验收。指标是非权威事实覆盖提示，不等于真实能力评分或统计显著性。
+
+## 3.25 阶段 5 注意力面板查询归属及计数反馈（2026-12-03）
+
+对应 `ROADMAP.md` 发布门禁 #2。注意力面板将成功结果和错误绑定到当前组织、项目、刷新版本；只有成功读取才显示审批/接管/告警真实计数（包括真实空集的 0），加载、失败及旧查询结果不显示计数。请求取消守卫与原只读 API 保持不变。
+
+- `web/tests/command-center-a11y.test.mjs` 新增 `Attention counters reflect only successful results from the current query`（SSR 计数展示、查询归属、空集与失败）及 `Attention panel binds displayed data and errors to the current organization and project`（查询标识、取消守卫、展示契约），修复前 2/2 FAIL。
+- `npm run test:command-center`：79/79 PASS、0 fail、0 skip（6316.9285ms）；`npm run typecheck`、`npm run lint` 均退出 0。
+- `npm run build` 退出 0（Vite 19.62s；CommandCenterPage chunk 176.91 kB / gzip 51.29 kB，postbuild 成功）。
+- 本轮未复跑 Go/SDK 套件、真实 Chromium、实体设备或屏幕阅读器。另检查本地 Python 环境：发现可运行的 UV 管理 Python 3.13.17（有 pip、无 setuptools），未发现门禁指定的 3.12，UV 列举解释器时缓存写入被拒，pip 本地构建 wheel 缓存为空；未安装依赖、未执行 Python wheel 验收，外部门禁不变。
+
+## 3.26 增量 D 第二增量：只读能力统计最终接线与合成质量门对照 Benchmark 回归（2026-12-03，schema v30）
+
+完成 `internal/commandcenter/capability_stats.go`、`capability_stats_test.go`（与 `capability_evidence.go`/`capability_evidence_test.go` 对齐 `capabilityObjectiveAccepted` 与唯一租约/脱敏对比）、以及 `benchmark/quality_bench.go`、`quality_bench_test.go`（`-suite quality-gate` 合成对照）后，执行以下验证：
+
+- **能力统计与客观接受分类专项**：
+  - `go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -run '^TestCapability' -v` → **8/8 顶层测试 PASS**（包 `7.011s`，含 20 项子场景）。
+- **合成对照 Benchmark 单元测试与实测对比**：
+  - `go test ./benchmark -count=1 -v` → `TestQualityGateBenchmarkComparison` **PASS**（`4.43s`，包 `5.660s`）。
+  - `go run ./benchmark -suite quality-gate -tasks 40 -workers 4 -work-ms 0` → 退出码 `0`：
+    - `plain_orchestration`：`tasks=40`，错误验收率 `60.0%`，失效证据检出率 `0.0%`，返工 `8`，人工介入 `0`，重复副作用 `0`，消耗预算 `72`，失败样本 `8`，`correct=true`。
+    - `contract_evidence_gates`：`tasks=40`，错误验收率 `0.0%`，失效证据检出率 `100.0%`，返工 `32`，人工介入 `32`，重复副作用 `0`，消耗预算 `120`，失败样本 `8`，`correct=true`。
+    - 如实声明 `unmeasurable`: `[model_reasoning_quality live_provider_token_cost real_os_sandbox_isolation production_ssh_latency]`。
+  - `go run ./benchmark -suite quality-gate -tasks 20 -workers 2 -work-ms 0 -json` → 退出码 `0`；`go run ./benchmark -suite all -tasks 8 -workers 2 -work-ms 0`（`sequential`/`parallel`/`dag`）向后兼容 PASS。
+- **Windows `-race`（`CGO_ENABLED=1 CC=gcc`，mingw64-ucrt）**：
+  - `benchmark` 全包 `-race -count=1` → **PASS**（`12.195s`）。
+  - `internal/teamtemplate` 全包 `-race -count=1` → **PASS**（`2.562s`）。
+  - `internal/commandcenter -race -count=1 -run '^TestCapability'` → **8/8 顶层测试 + 20 项子场景全部 PASS**（`13.229s`）。
+- **全仓构建、静态检查与 CI 门禁回归**：
+  - `gofmt -l internal/commandcenter benchmark` 无输出；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出码 `0`。
+  - `go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` → **退出码 `0`**（`internal/commandcenter` `101.990s`、`benchmark` `5.551s`、`gitdiagnostics` `0.357s`、`internal/teamtemplate` `1.092s`、`routers` `8.682s`、`sdk/adapter` `4.936s` 等全部 `ok`）。
+- **未验证边界**：未复跑真实模型连接、真实 CLI/SSH 环境、浏览器/Chromium 渲染、Python wheel 打包或目标分支远程 GitHub Actions；合成对照不能代替真实生产模型或大规模历史任务统计。
+
+## 4. 仍属集成层的测试
+
+以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
+
+| 包/测试 | 依赖 | 无依赖时行为 |
+|---|---|---|
+| `internal/commandcenter/browsertest` | Chromium/Chrome/Edge、Node、Vite | `TestCommandCenterResponsivePanelsInBrowser` 显式按缺失依赖 skip；已找到依赖但启动失败仍是 FAIL |
+| `internal/commandcenter/gitdiagnostics`（真实夹具） | Git | `TestCompareRealGitWorktreeFixtures` 缺失 Git 时显式 skip；8 项离线纯函数不依赖 Git |
+| `audio` | `ffmpeg` 在 `PATH` | `TestGetAudioFromVideo` 跳过 |
+| `contest`、`storage`、`split/provider_test.go`、`object` 多数测试 | MySQL `localhost:3306` 与可用账号 | 每个数据库用例跳过，原因带 MySQL 错误 |
+| `model/gemini_test.go` | `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` | 跳过 |
+| `txt/pdf_test.go` | `papar_QA_dataset/papers` 数据集 | 跳过 |
+| `txt/txt_test.go` | `inputdir/` 文档语料 | 跳过；输出改写为 `t.TempDir()`，不再在仓库生成 `outputdir/` |
+| `util/chromedp_test.go` | Chrome/Chromium | 跳过；测试改为访问本地 `httptest` 页面，不再依赖 google.com 和外网 |
+| `audit/audit_test.go` | 创建符号链接的权限 | Windows 返回 1314 时跳过 |
+| `sdk/adapter/runtime_test.go` | 创建符号链接的权限 | Windows 返回特权错误时跳过；Linux CI 真实执行 |
+| `audio/xfyun_client_test.go`、`object/org_test.go`、`object/name_test.go` | 编译期凭证 / 手工迁移数据库 | 使用 `manual` 构建标签，默认与 CI 均不编译 |
+
+2026-12-01 在本机（无 MySQL、无 ffmpeg、无 Google key、无 QA 数据集；系统未安装 Chrome，但存在 Edge/Chromium）执行默认层：
+
+```powershell
+go test ./... -count=1 -vet=off -p 1
+```
+
+结果：退出码 **0**，**28** 个 `ok`、**24** 个 `no test files`、**0** 个 `FAIL`；共 **28** 个 `SKIP`，全部带原因（MySQL 23、数据路径 2、ffmpeg 1、Google key 1、Windows 符号链接权限 1）。`util/chromedp_test.go` 在本机找到 Edge/Chromium 后真实执行：单独运行时 2.23s，全仓运行 `util` 包合计 18.125s（含本包其他用例与浏览器冷启动）。
+
+| 包 | 耗时 |
+|---|---:|
+| `internal/commandcenter` | 57.348s |
+| `util`（含真实浏览器用例） | 18.125s |
+| `routers` | 3.308s |
+| `split`（`provider_test.go` 跳过、Markdown 用例执行） | 0.615s |
+| `object`（数据库用例全部跳过） | 0.556s |
+| `storage` | 0.509s |
+| `model` | 0.478s |
+| `internal/testenv` | 0.393s |
+| `benchmark/modelconn` | 0.365s |
+| `txt` | 0.351s |
+| `audio` | 0.302s |
+
+完整日志：`.tmp-all-tests-default-final4.log`，3,334 bytes，SHA256 `67CEC1ABFB4DB0C72C21E1AF6433A95654B481B0CC54BDE8E653D7ACC565EA87`。
+
+## 5. 复现
+
+```powershell
+Set-Location "C:\Users\15073\Desktop\项目\openagent"
+$env:Path = "C:\Users\15073\sdk\go\bin;" + $env:Path
+
+# CI 门禁
+go test ./... -count=1 -vet=off -tags skipCi -p 1
+
+# 默认层：不带 skipCi，缺依赖时显式跳过
+go test ./... -count=1 -vet=off -p 1
+
+# 本次修改的包
+go test ./audit ./split -tags skipCi -count=1 -vet=off -v
+go test ./internal/testenv ./audio ./object ./txt ./util ./split ./contest ./storage ./model -count=1 -vet=off
+
+# 构建与静态检查
+go build ./...
+go vet ./internal/testenv ./audio ./audit ./split ./tool/windows_uia
+```
+
+## 6. 九条不变量回归矩阵
+
+`internal/commandcenter` 是九条不变量的主要承载体；`routers` 只验证 HTTP 层的 `side_effects:false` 透传，`internal/teamtemplate` 只有一个模板层的环测试。2026-12-01 把 `06-Testing.md` §3 表中列出的 28 个命名测试串成一组执行：
+
+```powershell
+Set-Location "C:\Users\15073\Desktop\项目\openagent"
+$env:Path = "C:\Users\15073\sdk\go\bin;" + $env:Path
+$names = 'TestDifferentMockClaimersCannotBothWin|TestIdempotencyAndLeaseConcurrency|TestMockHarnessCannotGovernOrEscalate|TestWorkspaceIsolationAndRoles|TestPureWorkspaceRolePolicy|TestMockHarnessFailureFixtures|TestTaskDependencyGraphIsCreateOnlyAndAcyclic|TestDependencyCycleRejectedBeforeWrite|TestMockLifecycleAndDependencyRelease|TestRejectedResultDoesNotReleaseDependencies|TestRevokedRoleCannotReplayReceipt|TestDisabledAgentCannotReplayClaim|TestAccessTokenExpiryAndMembershipRevocation|TestWebhookHMACAndCreatorRevocation|TestSubscriptionCursorScopeAndRevocation|TestEventStreamClosesWhenReadPermissionIsRevoked|TestMessagesAreAppendOnlyAndDoNotMutateTasks|TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity|TestA2ACreateTaskIsIdempotentAcrossActors|TestExecutionReplayWhileRunningDoesNotStartTwice|TestHandoffBlocksAutomaticWritesUntilExplicitRelease|TestHandoffRequiresOwnerLeaseAndFreshVersion|TestCancellationCannotBypassHumanHandoff|TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget|TestArtifactContentCannotFollowAReview|TestReplayHasNoSideEffects|TestReplayDoesNotReExecuteRuntimeWork|TestReplayDoesNotRunProgramsOrWriteFiles'
+go test ./internal/commandcenter -count=1 -v -run $names
+```
+
+结果：
+
+- 常规：**28/28 PASS**，`ok ... 19.203s`，0 个 `FAIL`。
+- `-race`：**28/28 PASS**，`ok ... 41.256s`，无 `DATA RACE`。本机需先设置 `CGO_ENABLED=1`、`CC` 指向 `mingw64-ucrt\bin\gcc.exe`，并把该目录加入 `PATH`。
+- 整包回归：`go test ./internal/commandcenter -count=1` → `ok ... 59.579s`。
+- CI 同款全仓门禁（`-tags skipCi` + `build.yml` 的 vet 白名单，52 个包）：退出码 0，26 个 `ok`、26 个 `no test files`、0 个 `FAIL`、2 个 `SKIP`（均为 Windows 符号链接权限），共 356 个 `--- PASS`。
+
+证据文件：`.tmp-invariants-final.log`（4,599 bytes，SHA256 `3896FD3114D25CA612421B087CC1656AFACBAD6E7EB897DD1EC8C940C89F0046`）、`.tmp-invariants-race.log`（4,601 bytes，SHA256 `BA18FAC5C02CC61DCFF18962FA65DF25E486640488D02A07142E5140813DA12D`）、`.tmp-ci-gate-invariants.log`（63,264 bytes，SHA256 `433386A095DAA89F690FB826040325885DC14CC97DA5C3169D909172B7FEE936`）。
+
+2026-12-01 晚补测（上述 28 项批次之后）：新增 `webhook_provenance_test.go` 的 `TestWebhookCreatorHostLifecycleAndCreateAdmission`、`TestWebhookHostVerifierRunsOutsideThePooledConnection`、`TestLegacyWebhookWithoutProvenanceFailsClosed`、`TestWebhookProvenanceMigrationBackfillsFromTokenHistory`，专项 4 项 PASS（`ok ... 1.911s`），`internal/commandcenter` 整包 PASS（`ok ... 52.494s`），全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` PASS。该补测未重跑 28 项 `-race` 批次，上面的 race 结果仍是补测前快照。
+
+2026-12-01 取消补测：`lifecycle_test.go` 新增 `TestProjectCancelStopsWorkReleasesBudgetAndKeepsAudit`、`TestWorkspaceCancelCascadesOpenProjectsButKeepsArchivedOnes`、`TestCancelAuthorizationAndHTTPContract`、`TestProjectCancelToleratesLegacyTaskWithoutAllocation`、`TestLifecycleCancelledMigrationPreservesTaskGraph`，`cancel_execution_test.go` 新增真实 local 子进程的 `TestProjectCancelStopsRunningExecution`。补丁前生命周期/取消专项 12 项 PASS（`ok ... 5.687s`）。**host allowlist 补丁后**：八个生命周期路由进入 allowlist；`TestHostSessionLifecycleCommandsEndToEnd` 通过 `NewHostHTTPHandler` 走真实会话端到端验证 pause/resume/archive/cancel、非成员拒绝、取消幂等、消息留存与工作区级联，不再只断言 allowlist；`TestCommandCenterHostSessionIntegration` 通过真实 Beego 路由、登录会话和 authz 验证项目/工作区取消、取消后 409 准入与任务级联。**取消轮重跑（host 端到端用例之后）**：`TestCommandCenterHostSessionIntegration` PASS（2.91s，routers 包 8.947s）；8 项取消与 host 路由测试 PASS（`ok ... 3.390s`，其中真实子进程停止 2.18s、host 端到端 0.17s）；`internal/commandcenter` 整包 PASS（`ok ... 60.676s`，覆盖全部生命周期/取消测试）；全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` PASS（退出码 0，commandcenter 60.676s、routers 3.318s，本机串行总耗时 181.654s）；`go test -race ./internal/commandcenter ./routers -count=1 -tags skipCi -vet=off` PASS（205.863s / 13.959s，无 race 报告）；前端 43/43 PASS（532.0ms）；`gofmt -l internal/commandcenter` 无输出，`go vet ./internal/commandcenter`、`go build ./internal/commandcenter ./controllers ./routers` 通过。此前 55.284s / 53.175s / 169.128s 是新增 host 端到端用例前的旧结果。该轮 race 覆盖整个 commandcenter 包，不再只是 28 项不变量批次。全仓命令未带 `-v`，因此没有重新统计 `--- PASS` 条数；上文 345/356 是取消轮前的快照，本轮以包级 `ok` 与退出码为准。
+
+2026-12-01 Minor 加固批次：m2 的 `TestEventStreamOriginCheck` 验证直接挂载 `NewHTTPHandler` 时跨源 WebSocket 握手 403、同源可升级；m3 在 `TestHTTPContract` 增加重复 `after`/`limit` 400，并用 `TestDecodeRejectsNullAndEmptyBodies` 覆盖空体/`null`；m4 的 `TestIsUniqueViolationOnlyMatchesUniqueness` 区分 UNIQUE 与 FK/CHECK/NOT NULL；m7 在 `TestExecutionTimeoutBoundRejectsTooLong` 增加 `1<<62` 溢出输入；m10 的 `TestA2ARejectedProjectIsNotPersistedInAudit` 验证被拒 project 不写入审计；m11 的 `TestA2ACreateTaskIsIdempotentAcrossActors` 验证不同 actor 同 key 不冲突。专项 6 项 PASS（3.851s），整包 61.896s，全仓退出码 0（commandcenter 62.176s、routers 9.248s），当时 `-race` PASS（191.894s / 14.031s），前端 43/43（446.85ms）。m5 的取消读回为代码加固，未加断开时序测试。
+
+2026-12-01 Minor 收尾批次：m8 在 `LocalAdapterConfig` 记录 `resolved_root`，`TestAdapterRegistrationValidationAndIsolation` 验证普通目录；符号链接分支 `TestAdapterRejectsSymlinkedRootAndEscapingProgram` 在本机因 Windows 权限 SKIP。m9 的 `TestWebhookDeliveryRetryRearmsAndLateFinishCannotOverwrite` 验证失败重试清空旧 `action/target_id/response`、旧响应，且延迟 finish 不覆盖终态；生产代码行为在 M4 已存在。m17 的 `TestParseWebhookRejectsUnknownGitHubEvent` 验证未知 GitHub 事件在解析前拒绝。m18 的 `TestArtifactContentCannotFollowCancellation` 验证取消后新 attach 返回 `ErrLifecycle` 且无内容行。m19 的 `TestAdapterHealthFailsWhenProgramRemoved` 验证 viewer 只看到 `unhealthy`、`health_detail` 为空。m20 的 `TestValidTextRejectsControlCharacters`、`TestCreateTaskRejectsControlCharacters`、`TestStoreTaskDistinguishesMissingRowFromVersionConflict` 覆盖控制字符与 404/409 区分。专项 8 项 PASS（4.365s），整包 63.110s，routers 9.074s，全仓退出码 0（commandcenter 57.483s、routers 3.316s）。`-race` 分两包重跑：commandcenter PASS（170.527s）、routers PASS（7.536s）；此前一次合并命令跑满 11 分钟被默认超时杀掉，未复现。
+2026-12-01 Minor 复核批次：`TestReplayStatesAndTaskGraphAreBoundedAndPaginated` 验证 `MaxReplayStates` 截断/`next_state_after` 与 `TaskGraphPage` 两页推进；`TestExecutionsPagePaginatesAndValidatesCursor` 单跑 PASS（4.665s），覆盖 store 两页、缺失游标 404、非法 limit，并通过真实 `NewHTTPHandler` 断言 `ExecutionPage{executions,next_after,truncated}` 信封。m6 改造后重跑：`internal/commandcenter` 整包 PASS（60.245s），`routers` PASS（8.858s），全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` 退出码 0（commandcenter 57.487s、routers 3.269s），`go vet ./internal/commandcenter` 与 `go build ./internal/commandcenter ./controllers ./routers` 通过。`-race` 分两包重跑（本机需 `CGO_ENABLED=1` 并把 `C:\msys64\ucrt64\bin` 加入 PATH）：commandcenter PASS（172.249s）、routers PASS（12.954s）。前端测试增至 46 项，`a successful rotation immediately revokes the old row and shows its grace deadline` 覆盖轮换旧 token 状态，`event validation rejects malformed event protocol, type, task_id or state` 覆盖事件信封；`tsc --noEmit` 通过。TypeScript SDK 22/22、Python SDK 31/31，覆盖 501 不重试、4 MiB 响应上限、userinfo/非 loopback http 拒绝；Go `TestClientRejectsUnsafeURLsAndOversizedResponses` PASS。20 项 Minor 全部关闭。
+2026-12-01 M9 审计保留（schema v21）：`TestAuditRetentionArchivesOldCallsAndPrunesTokens` PASS（0.17s），覆盖 180 天热表归档、1000 行分批、365 天 token 元数据清理、热审计引用 token 保留、归档 `token_hint` 与二次执行幂等；`TestAuditRetentionSchemaMigratesFromVersion20` PASS（0.11s），覆盖 v20→v21 只建归档表、原有 `cc_mcp_call` 行不移动不删除；`TestAccessTokenHistoryPruningKeepsCurrentAndAudited` PASS（1.12s），覆盖 365 天内已撤销 token 不因条数被删。schema 版本断言统一改为 21。M9 最终回归：全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` 退出码 0（commandcenter 59.314s、routers 9.040s），`go vet ./internal/commandcenter` 与 `go build ./internal/commandcenter ./controllers ./routers` 通过；`-race` 分两包 PASS（commandcenter 224.783s、routers 13.291s，本机 `CGO_ENABLED=1` 且 PATH 加 `C:\msys64\ucrt64\bin`）；前端 52/52 PASS（996.8ms），`tsc --noEmit` 通过；TypeScript SDK 22/22、Python SDK 31/31。
+
+| 不变量 | 代表性命名测试 | 本轮 |
+|---|---|---|
+| 不能被重复有效认领 | `TestDifferentMockClaimersCannotBothWin`、`TestIdempotencyAndLeaseConcurrency`、`TestMockHarnessFailureFixtures/concurrent_claims` | PASS |
+| Agent 不能自行提升权限 | `TestMockHarnessCannotGovernOrEscalate`、`TestWorkspaceIsolationAndRoles`、`TestPureWorkspaceRolePolicy` | PASS |
+| 依赖图不能有环 | `TestTaskDependencyGraphIsCreateOnlyAndAcyclic`、`TestDependencyCycleRejectedBeforeWrite`、`TestMockLifecycleAndDependencyRelease` | PASS（结构性 + 写入前环检测） |
+| 未满足强制验收不得完成 | `TestMockHarnessFailureFixtures/false_completion`、`TestRejectedResultDoesNotReleaseDependencies` | PASS（review gate） |
+| 撤权后不能做新的敏感操作 | `TestRevokedRoleCannotReplayReceipt`、`TestAccessTokenExpiryAndMembershipRevocation`、`TestWebhookHMACAndCreatorRevocation`、`TestWebhookCreatorHostLifecycleAndCreateAdmission`、`TestEventStreamClosesWhenReadPermissionIsRevoked` | PASS |
+| 重复消息不产生重复副作用 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`、`TestA2ACreateTaskIsIdempotentAcrossActors` | PASS |
+| 人工接管与自动写入不能同时 | `TestHandoffBlocksAutomaticWritesUntilExplicitRelease`、`TestCancellationCannotBypassHumanHandoff` | PASS |
+| 成果变更后旧审查不能继续有效 | `TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget`、`TestArtifactContentCannotFollowAReview` | PASS |
+| 回放不得执行命令/改文件/触发 Webhook | `TestReplayHasNoSideEffects`、`TestReplayDoesNotReExecuteRuntimeWork`、`TestReplayDoesNotRunProgramsOrWriteFiles` | PASS（含文件级观测） |
+
+限制说明：
+
+- 依赖图现在有写入前的显式检测：`CreateTask` 在插入任务与边之前，把“已存边 + 本次写入边”的并集做全图 DFS（`store.go:609-620`、`dependencyCycle` `store.go:874`），命中环返回 `ErrInvalid`。因为 API 只能创建任务、边不可变，正常路径永远走不到这个分支；它是为“数据库里已经有环”（历史数据、手工修复）准备的，行为是 fail-closed：环存在期间该项目拒绝任何新建，删掉坏边后恢复。测试用一条直接写库的反向边验证了拒绝、无残留和恢复三段。
+- 独立验收器已在 schema v22 实现并由 FR-031 的命名测试覆盖；剩余限制是验收器目前支持声明式内容/证据规则和工作区白名单 AdapterCheck，不等于任意测试框架或生产级隔离执行环境。
+- `replay.go` 不含 `os/exec`、`net/http`、`os.` 调用；回放测试覆盖所有表行数、任务图、真实执行行不变，并用“程序每次运行向工作区文件追加一行”的文件级观测证明回放没有再次执行命令。外部 Webhook 仍只能靠“回放不产生事件、投递记录行数不变”间接证明：仓库内的 Store 没有出站发送器，做不了网络级断言。
+- 这 28 个测试只覆盖九条不变量，不代表 52 个包、默认层 28 个 `SKIP` 或真实 SSH/浏览器/SDK 集成已验证。

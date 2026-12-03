@@ -1,0 +1,499 @@
+// Copyright 2025 The OpenAgent Authors. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package commandcenter
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mcpPost(t *testing.T, url, secret, body string) (*http.Response, []byte) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		request.Header.Set("Authorization", "Bearer "+secret)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response, data
+}
+
+func mcpRPC(t *testing.T, url, secret, method string, params any) map[string]any {
+	t.Helper()
+	request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	if params != nil {
+		request["params"] = params
+	}
+	body, _ := json.Marshal(request)
+	response, data := mcpPost(t, url, secret, string(body))
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.StatusCode, data)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", data, err)
+	}
+	if _, failed := decoded["error"]; failed {
+		t.Fatalf("rpc error: %s", data)
+	}
+	result, ok := decoded["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("result is not an object: %s", data)
+	}
+	return result
+}
+
+func mcpToolCall(t *testing.T, url, secret, name string, args any) map[string]any {
+	t.Helper()
+	return mcpRPC(t, url, secret, "tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func mcpToolError(t *testing.T, result map[string]any) string {
+	t.Helper()
+	if result["isError"] != true {
+		t.Fatalf("expected tool error: %+v", result)
+	}
+	content, ok := result["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("bad content: %+v", result)
+	}
+	text := content[0].(map[string]any)["text"].(string)
+	var body map[string]string
+	if err := json.Unmarshal([]byte(text), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body["error"]
+}
+
+func mcpToolData(t *testing.T, result map[string]any) map[string]any {
+	t.Helper()
+	if result["isError"] == true {
+		t.Fatalf("tool failed: %+v", result)
+	}
+	data, ok := result["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing structured content: %+v", result)
+	}
+	return data
+}
+
+func newMCPFixture(t *testing.T) (*Store, *httptest.Server, string) {
+	t.Helper()
+	s := setup(t)
+	created := createToken(t, s, operator, "mcp-token", NewAccessToken{
+		Name: "mcp", Scopes: []AccessTokenScope{ScopeRead, ScopeTaskCreate, ScopeMessageSend}, ExpiresInDays: 7,
+	})
+	server := httptest.NewServer(NewMCPHandler(s))
+	t.Cleanup(server.Close)
+	return s, server, created.Secret
+}
+
+func TestMCPProtocolAndToolList(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	initialized := mcpRPC(t, server.URL, secret, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "test", "version": "1"},
+	})
+	if initialized["protocolVersion"] != "2025-03-26" {
+		t.Fatalf("version=%v", initialized["protocolVersion"])
+	}
+	info, _ := initialized["serverInfo"].(map[string]any)
+	if info["name"] != MCPServerName {
+		t.Fatalf("serverInfo=%+v", info)
+	}
+	if result := mcpRPC(t, server.URL, secret, "ping", nil); len(result) != 0 {
+		t.Fatalf("ping=%+v", result)
+	}
+	tools := mcpRPC(t, server.URL, secret, "tools/list", nil)["tools"].([]any)
+	if len(tools) != 13 {
+		t.Fatalf("tools=%d", len(tools))
+	}
+
+	readOnly := createToken(t, s, operator, "mcp-read", NewAccessToken{
+		Name: "read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
+	})
+	tools = mcpRPC(t, server.URL, readOnly.Secret, "tools/list", nil)["tools"].([]any)
+	if len(tools) != 11 {
+		t.Fatalf("read-only tools=%d", len(tools))
+	}
+
+	response, data := mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if response.StatusCode != http.StatusAccepted || len(data) != 0 {
+		t.Fatalf("notification status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `[]`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32700`) {
+		t.Fatalf("batch status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `null`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32700`) {
+		t.Fatalf("null status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0","id":1,"method":"notifications/initialized"}`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32601`) {
+		t.Fatalf("notifications with id status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0","id":1.5,"method":"ping"}`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32600`) {
+		t.Fatalf("fractional id status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0","id":1,"method":"unknown"}`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32601`) {
+		t.Fatalf("unknown status=%d body=%s", response.StatusCode, data)
+	}
+	response, _ = mcpPost(t, server.URL, "", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing token status=%d", response.StatusCode)
+	}
+	response, _ = mcpPost(t, server.URL, "ccpat_bad", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bad token status=%d", response.StatusCode)
+	}
+	response, _ = mcpPost(t, server.URL+"?token="+secret, secret, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("query token status=%d", response.StatusCode)
+	}
+}
+
+func TestMCPToolsReadAndWorkspaceBoundary(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	task := create(t, s, "mcp-read")
+	if _, err := s.CreateWorkspace(ctx, operator, "other", "other", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProjectInWorkspace(ctx, operator, "other-project", "other", "other-project", "Other project"); err != nil {
+		t.Fatal(err)
+	}
+
+	if projects := mcpToolData(t, mcpToolCall(t, server.URL, secret, "project.list", map[string]any{}))["projects"].([]any); len(projects) != 1 {
+		t.Fatalf("projects=%+v", projects)
+	}
+	workspace := mcpToolData(t, mcpToolCall(t, server.URL, secret, "workspace.get", map[string]any{}))["workspace"].(map[string]any)
+	if workspace["id"] != DefaultWorkspace {
+		t.Fatalf("workspace=%+v", workspace)
+	}
+	graph := mcpToolData(t, mcpToolCall(t, server.URL, secret, "project.graph", map[string]any{"project": "demo"}))
+	if len(graph["tasks"].([]any)) != 1 {
+		t.Fatalf("graph=%+v", graph)
+	}
+	read := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.get", map[string]any{"project": "demo", "task": task.ID}))
+	if read["id"] != task.ID {
+		t.Fatalf("task=%+v", read)
+	}
+	deliverables := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.deliverables", map[string]any{"project": "demo", "task": task.ID}))
+	if _, ok := deliverables["artifacts"].([]any); !ok {
+		t.Fatalf("deliverables=%+v", deliverables)
+	}
+	events := mcpToolData(t, mcpToolCall(t, server.URL, secret, "events.list", map[string]any{"project": "demo", "limit": 10}))["events"].([]any)
+	if len(events) == 0 {
+		t.Fatal("no events")
+	}
+	messages := mcpToolData(t, mcpToolCall(t, server.URL, secret, "messages.list", map[string]any{"project": "demo"}))["messages"].([]any)
+	if len(messages) != 0 {
+		t.Fatalf("messages=%+v", messages)
+	}
+	if _, err := s.SendMessage(ctx, operator, "mcp-replay-message", "demo", NewMessage{
+		Type: "message.send", TaskID: task.ID, Text: "replay probe",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replay := mcpToolData(t, mcpToolCall(t, server.URL, secret, "replay.get", map[string]any{
+		"project": "demo", "task": task.ID, "limit": 5,
+	}))
+	if replay["side_effects"] != false || len(replay["frames"].([]any)) == 0 || len(replay["states"].([]any)) != 1 {
+		t.Fatalf("replay=%+v", replay)
+	}
+	if _, ok := replay["messages"].([]any); !ok {
+		t.Fatalf("replay transcript missing: %+v", replay)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "replay.get", map[string]any{"project": "demo", "after": -1})); code != "validation" {
+		t.Fatalf("replay cursor code=%s", code)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "replay.get", map[string]any{"project": "demo", "limit": MaxReplayFrames + 1})); code != "validation" {
+		t.Fatalf("replay limit code=%s", code)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "replay.get", map[string]any{"project": "other-project"})); code != "not_found" {
+		t.Fatalf("replay cross-workspace code=%s", code)
+	}
+	traces := mcpToolData(t, mcpToolCall(t, server.URL, secret, "traces.get", map[string]any{"project": "demo", "limit": 5}))
+	if traces["side_effects"] != false {
+		t.Fatalf("traces=%+v", traces)
+	}
+	metrics := mcpToolData(t, mcpToolCall(t, server.URL, secret, "metrics.get", map[string]any{"project": "demo"}))
+	if metrics["side_effects"] != false {
+		t.Fatalf("metrics=%+v", metrics)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "traces.get", map[string]any{"project": "demo", "limit": MaxExportSpans + 1})); code != "validation" {
+		t.Fatalf("trace limit code=%s", code)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "project.graph", map[string]any{"project": "other-project"})); code != "not_found" {
+		t.Fatalf("cross-workspace code=%s", code)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "task.get", map[string]any{"project": "demo", "task": task.ID, "extra": true})); code != "validation" {
+		t.Fatalf("unknown arg code=%s", code)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "not.a.tool", map[string]any{})); code != "unknown_tool" {
+		t.Fatalf("unknown tool code=%s", code)
+	}
+}
+
+func TestMCPToolWritesScopesAndAudit(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	taskArgs := map[string]any{
+		"idempotency_key": "mcp-create-1",
+		"project":         "demo",
+		"id":              "mcp-task",
+		"title":           "MCP task",
+		"objective":       "Create through MCP",
+		"acceptance":      "MCP response matches",
+		"budget":          10,
+	}
+	created := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.create", taskArgs))
+	if created["id"] != "mcp-task" {
+		t.Fatalf("created=%+v", created)
+	}
+	replay := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.create", taskArgs))
+	if replay["id"] != created["id"] {
+		t.Fatalf("replay=%+v", replay)
+	}
+	changed := make(map[string]any, len(taskArgs))
+	for key, value := range taskArgs {
+		changed[key] = value
+	}
+	changed["title"] = "different"
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "task.create", changed)); code != "conflict" {
+		t.Fatalf("changed payload code=%s", code)
+	}
+
+	messageArgs := map[string]any{
+		"idempotency_key": "mcp-message-1",
+		"project":         "demo",
+		"message_type":    "message.send",
+		"text":            "hello from MCP",
+	}
+	sent := mcpToolData(t, mcpToolCall(t, server.URL, secret, "message.send", messageArgs))
+	if sent["message_id"] == "" {
+		t.Fatalf("message=%+v", sent)
+	}
+	if replay := mcpToolData(t, mcpToolCall(t, server.URL, secret, "message.send", messageArgs)); replay["message_id"] != sent["message_id"] {
+		t.Fatalf("message replay=%+v", replay)
+	}
+
+	readOnly := createToken(t, s, operator, "mcp-read-write", NewAccessToken{
+		Name: "read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
+	})
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, readOnly.Secret, "task.create", map[string]any{
+		"idempotency_key": "readonly-create", "project": "demo", "title": "x", "objective": "x", "acceptance": "x", "budget": 1,
+	})); code != "authorization" {
+		t.Fatalf("scope code=%s", code)
+	}
+
+	viewer := secondHuman(t, s, "mcp-viewer", RoleViewer)
+	viewerToken := createToken(t, s, viewer, "mcp-viewer-token", NewAccessToken{
+		Name: "viewer", Scopes: []AccessTokenScope{ScopeRead, ScopeTaskCreate}, ExpiresInDays: 7,
+	})
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, viewerToken.Secret, "task.create", map[string]any{
+		"idempotency_key": "viewer-create", "project": "demo", "title": "x", "objective": "x", "acceptance": "x", "budget": 1,
+	})); code != "authorization" {
+		t.Fatalf("viewer write code=%s", code)
+	}
+
+	calls, err := s.MCPCalls(ctx, operator, DefaultWorkspace)
+	if err != nil || len(calls) < 6 {
+		t.Fatalf("calls=%d err=%v", len(calls), err)
+	}
+	var ok, failed int
+	for _, call := range calls {
+		if call.Outcome == "ok" {
+			ok++
+		}
+		if call.Outcome == "error" && call.ErrorCode == "authorization" {
+			failed++
+		}
+	}
+	if ok < 4 || failed < 2 {
+		t.Fatalf("audit ok=%d denied=%d calls=%+v", ok, failed, calls)
+	}
+}
+
+func TestMCPAuditUsesOnlyAuthorizedProject(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	if _, err := s.CreateWorkspace(ctx, operator, "audit-other", "audit-other", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProjectInWorkspace(ctx, operator, "audit-project", "audit-other", "audit-project", "Other project"); err != nil {
+		t.Fatal(err)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "project.graph", map[string]any{"project": "audit-project"})); code != "not_found" {
+		t.Fatalf("cross-workspace code=%s", code)
+	}
+	calls, err := s.MCPCalls(ctx, operator, DefaultWorkspace)
+	if err != nil || len(calls) == 0 || calls[0].ProjectID != "" || calls[0].Tool != "project.graph" || calls[0].ErrorCode != "not_found" {
+		t.Fatalf("unauthorized project leaked into audit: %+v err=%v", calls, err)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "not.a.tool", map[string]any{})); code != "unknown_tool" {
+		t.Fatalf("unknown tool code=%s", code)
+	}
+	calls, err = s.MCPCalls(ctx, operator, DefaultWorkspace)
+	if err != nil || len(calls) == 0 || calls[0].Tool != "unknown_tool" || calls[0].Outcome != "error" {
+		t.Fatalf("unknown tool not audited: %+v err=%v", calls, err)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "project.graph", map[string]any{"project": map[string]any{"$ne": "demo"}})); code != "validation" {
+		t.Fatalf("malformed project code=%s", code)
+	}
+	calls, err = s.MCPCalls(ctx, operator, DefaultWorkspace)
+	if err != nil || len(calls) == 0 || calls[0].ProjectID != "" || calls[0].Tool != "project.graph" {
+		t.Fatalf("malformed project audit=%+v err=%v", calls, err)
+	}
+}
+
+func TestMCPDerivedTaskIDIsActorScoped(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	other := secondHuman(t, s, "mcp-actor", RoleOperator)
+	otherToken := createToken(t, s, other, "mcp-actor-token", NewAccessToken{
+		Name: "other", Scopes: []AccessTokenScope{ScopeRead, ScopeTaskCreate}, ExpiresInDays: 7,
+	})
+	args := map[string]any{
+		"idempotency_key": "same-key", "project": "demo",
+		"title": "same", "objective": "same", "acceptance": "same", "budget": 1,
+	}
+	first := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.create", args))
+	second := mcpToolData(t, mcpToolCall(t, server.URL, otherToken.Secret, "task.create", args))
+	if first["id"] == "" || second["id"] == "" || first["id"] == second["id"] {
+		t.Fatalf("derived ids collided: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestMCPRateLimit(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	fixed := time.Now()
+	s.now = func() time.Time { return fixed }
+	for i := 0; i < MCPRateLimit; i++ {
+		mcpRPC(t, server.URL, secret, "ping", nil)
+	}
+	response, data := mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	if response.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", response.StatusCode, data)
+	}
+	if response.Header.Get("Retry-After") != "60" {
+		t.Fatalf("retry-after=%q", response.Header.Get("Retry-After"))
+	}
+}
+
+func TestMCPTransportBoundaries(t *testing.T) {
+	_, server, secret := newMCPFixture(t)
+	request, _ := http.NewRequest(http.MethodGet, server.URL, nil)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil || response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("get status=%v err=%v", response.StatusCode, err)
+	}
+	_ = response.Body.Close()
+
+	request, _ = http.NewRequest(http.MethodPost, server.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	request.Header.Set("Content-Type", "text/plain")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil || response.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("content type status=%v err=%v", response.StatusCode, err)
+	}
+	_ = response.Body.Close()
+
+	large := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":%q}}`, strings.Repeat("a", int(MaxHostBodyBytes)))
+	response, data := mcpPost(t, server.URL, secret, large)
+	if response.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("large status=%d body=%s", response.StatusCode, data)
+	}
+	response, data = mcpPost(t, server.URL, secret, `{"jsonrpc":"2.0"`)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(data), `"code":-32700`) {
+		t.Fatalf("bad json status=%d body=%s", response.StatusCode, data)
+	}
+}
+
+func TestMCPTaskCreateDependencyGates(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	root := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.create", map[string]any{
+		"idempotency_key": "mcp-gate-root",
+		"project":         "demo",
+		"id":              "mcp-gate-root",
+		"title":           "Gate Root",
+		"objective":       "Run primary branch",
+		"acceptance":      "Finished or cancelled",
+		"budget":          10,
+	}))
+	fallback := mcpToolData(t, mcpToolCall(t, server.URL, secret, "task.create", map[string]any{
+		"idempotency_key": "mcp-gate-fallback",
+		"project":         "demo",
+		"id":              "mcp-gate-fallback",
+		"title":           "Gate Fallback",
+		"objective":       "Handle cancelled primary",
+		"acceptance":      "Activated on cancellation",
+		"budget":          10,
+		"max_rounds":      4,
+		"dependency_gates": []map[string]any{
+			{"depends_on": "mcp-gate-root", "condition": "on_cancelled"},
+		},
+	}))
+	if fallback["state"] != string(Blocked) {
+		t.Fatalf("fallback initial state=%v, want %s", fallback["state"], Blocked)
+	}
+	if int(fallback["max_rounds"].(float64)) != 4 {
+		t.Fatalf("fallback max_rounds=%v, want 4", fallback["max_rounds"])
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "task.create", map[string]any{
+		"idempotency_key": "mcp-gate-invalid",
+		"project":         "demo",
+		"id":              "mcp-gate-invalid",
+		"title":           "Bad Gate",
+		"objective":       "Reject unknown condition",
+		"acceptance":      "Rejected",
+		"budget":          5,
+		"dependency_gates": []map[string]any{
+			{"depends_on": "mcp-gate-root", "condition": "on_bogus"},
+		},
+	})); code != "validation" {
+		t.Fatalf("invalid condition error code=%q, want validation", code)
+	}
+	rootVersion := int64(root["version"].(float64))
+	if _, err := s.Cancel(ctx, operator, "mcp-gate-root-cancel", "demo", "mcp-gate-root", Versioned{Version: rootVersion}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.GetTask(ctx, operator, "demo", "mcp-gate-fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.State != Ready {
+		t.Fatalf("fallback state after root cancel=%s, want %s", loaded.State, Ready)
+	}
+}

@@ -1,0 +1,20 @@
+OpenAgent
+Copyright 2025-2026 The OpenAgent Authors
+
+This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+The implementation baseline is the repository `the-open-agent/openagent`
+(commit f2338321f65ad7dd65d0749ad0bd95efa7c2c881). Upstream and this repository
+both use Apache-2.0. No upstream NOTICE file was present at the verified commit,
+so no upstream NOTICE text is bundled.
+
+No third-party source code is vendored into this repository as part of the
+Command Center, benchmark or SDK additions. Runtime dependencies are resolved
+from their declared package managers and remain subject to their own licenses.
+If a future dependency, desktop launcher or connector is distributed with a
+separate NOTICE or a different license, its notice must be added here before
+distribution.
+
+OpenAgent, the OpenAgent logo and the names of contributors are not granted for
+use as trademarks except as required for reasonable and customary use in
+describing the origin of the work.

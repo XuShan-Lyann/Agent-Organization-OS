@@ -1,0 +1,257 @@
+# Changelog
+
+All notable changes to this repository are documented here. The format follows
+Keep a Changelog; versions are not yet tagged, so changes accumulate under
+Unreleased. The upstream baseline is `the-open-agent/openagent` commit
+`f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
+
+## Unreleased — 2026-12-03
+
+### Added / Changed
+
+- Increment D read-only capability stats & synthetic quality-gate benchmark:
+  - Added read-only `Store.ProjectCapabilityStats` (`capability_stats.go`,
+    `capability_evidence.go`) aggregating objective task outcomes, SHA-256
+    verified artifact bytes, objective verifier records, human reviews, and
+    executions while excluding untrusted agent claims and reporting missing
+    evidence and small-sample advisories (`TestCapability*` 8/8 PASS).
+  - Extended `ccbench` (`benchmark/quality_bench.go`, `-suite quality-gate`)
+    with a deterministic comparison between `plain_orchestration` and
+    `contract_evidence_gates` (`TestQualityGateBenchmarkComparison`), preserving
+    full backward compatibility for `-suite all`.
+- Schema v28–v30:
+  - v28: transactional startup reconciliation (`reconcileBlockedTasksInTx`) for
+    historical `blocked` tasks in `active`/`paused` projects and
+    `active`/`paused` workspaces under `platform:state-machine` (`m1` fix),
+    with deterministic `failure_reason` context and guarded budget/workspace
+    table checks.
+  - v29: `cc_task.max_rounds` per-task collaboration message round limit
+    (1–100, default 100) and `Mock` unattached project message ceiling (500),
+    enforced atomically in `SendMessage` (`countActiveTaskMessagesInTx`) and
+    exposed in the Web workbench task creation form.
+  - v30: workspace-scoped dynamic agent roles (`cc_role`, `cc_agent_role`) with
+    goal, tool allowlist (matching both POSIX `path.Base` and OS
+    `filepath.Base`), budget ceiling, and input/output term contracts (`FR-012`),
+    enforced in `Claim`, `Start`, `ReassignTask`, `beginExecution`,
+    `SubmitResult`, and `SendMessage`, with REST, `HostRoutes()`, and Web
+    workbench CRUD/binding (`WorkspaceRolesPanel`, `AgentRoleControl`) support.
+- FR-052 in-flight execution termination on `DisableAgent`, `DisableAdapter`
+  (including active `VerifyTask` adapter checks via `runVerifierPlan`), and
+  `UpdateRole(active=false)` (`cancel_execution_test.go`, `agent_role_test.go`),
+  plus `platform:state-machine` audit attribution and structured derived
+  `failure_reason` for dependency transitions (`M1` fix).
+- Global review closure (`M2`, `M3`, `m1`, `m2`, `m4`, `m5`, `m6`):
+  - `M2`/`m4`: CI `-race` `-timeout 30m -count=1`; `requireAgentRuntimeMutable`
+    blocks runtime/role switching across any active `control_owner`/`control_lease_id`.
+  - `M3`: `TestSubscriptionPerTaskCallAndDurationQuotas` deterministically
+    validated via synthetic execution settlement (`-count=5`).
+  - `m2`: `dependency_gates` and `max_rounds` exposed and validated across MCP
+    `task.create`, A2A `POST /v1/a2a/tasks`, Go `Client.CreateCompositeTask`,
+    TypeScript SDK, and Python SDK.
+  - `m5`: Web workbench (`countCascadeCancelDependents`) warns before
+    requesting or forcing cancellation when downstream `blocked` tasks will be
+    irreversibly cascade-cancelled.
+  - `m6`: `gofmt` alignment across `internal/commandcenter`, `.tmp-*` added to
+    `.gitignore`, and obsolete `.tmp-*` scratch files cleaned up.
+- `docs/innovation-reuse-study.md`: added competitor/module reuse study and
+  proposed Agent Organization OS differentiation framing (collaboration contracts,
+  recoverable cross-harness delivery, evidence-informed organization improvement),
+  aligned across `01-PRD.md`, `02-Architecture.md`, `03-ADR.md`, `06-Testing.md`,
+  `07-Roadmap.md`, `08-Implementation-Status.md`, `ROADMAP.md`, `README.md`, and
+  `README_zh.md` as **proposed** research (not approved/shipped features).
+- Innovation reuse Increment A (clean-room Apache-2.0 read-only diagnostics, no
+  schema/write-surface changes, no third-party dependencies):
+  - `internal/teamtemplate/contracts.go`: typed `Produces`/`Consumes` three-state
+    boundaries (omitted vs `[]` vs explicit `null`), `DiagnoseContractBoundaries`,
+    `DiagnoseReviewBoundaryConflicts`, `DiagnoseAcceptance` specificity check,
+    and fail-closed acyclic `ProjectGraph` waves/closures.
+  - `internal/commandcenter/evidence_diagnostics.go`: strict integer
+    `StrictExitCode`, offline `DiagnoseEvidenceBundle`, and read-only
+    `(*Store).DiagnoseTaskEvidence` checking source identity, review protocol/flags,
+    acceptance-to-test mapping, objective artifact/verification readiness, and
+    stale review detection with `SideEffects: false`.
+- Innovation reuse Increment C (clean-room Apache-2.0 read-only Git and
+  conflict diagnostics, no `os/exec`, no schema/write-surface changes, no
+  third-party dependencies):
+  - `internal/commandcenter/conflict_diagnostics.go`: NUL-delimited
+    `ParsePorcelainV1Records` (including `R`/`C` origin paths and unmerged XY
+    detection), `ReadGitCommonDir` with local/WSL namespace isolation and
+    bounded `RepoKeyCache` (512-entry LRU skipping unverified/cancelled lookups),
+    strict 40/64-char `IsFullGitObjectID`, offline `DiagnoseWorkspaceConflicts`,
+    and read-only `(*Store).DiagnoseProjectConflicts` with `SideEffects: false`.
+- Global code review recorded in `CODE_REVIEW_Command_Center_2026-12-02-global.md`
+  (no Critical findings; resolved Major and Minor items updated inline with test evidence).
+
+## Unreleased — 2026-12-02
+
+### Added
+
+- Schema v22–v27:
+  - v22–v24: independent artifact verification (`cc_task_verifier`,
+    `cc_verification_record`), read-only three-tier task facts, bounded task
+    retries and human reassignment, CLI contract fixtures, process-home
+    isolation, authentication/quotas health states, and workspace subscription
+    usage controls.
+  - v25: per-task cumulative call/duration subscription caps
+    (`max_calls_per_task`, `max_duration_ms_per_task`), evidence-backed
+    single-use attempt deferral (`quota_deferred`, `deferred_until`,
+    `FailTask` rejecting quota/auth errors as business failures), out-of-tx
+    adapter slot waiting, `VerifyTask` quota charging, and Web `defer-quota`
+    controls.
+  - v26: `cc_agent_runtime` workspace-scoped agent runtime allowlists and
+    versioned runtime switching (`FR-010`, REST + host allowlist + Web
+    `AgentRuntimeSwitch`, keeping `/adapters` excluded from host routes).
+  - v27: conditional DAG dependency gates (`cc_dependency.condition`:
+    `on_completed`, `on_failed_terminal`, `on_cancelled`, `on_any_terminal`),
+    deterministic terminal evaluation, dead-branch auto-cancellation with
+    reserved budget release, dead-on-arrival conflict rejection, and Web
+    workbench support (`FR-020`).
+- Three-protocol model-connection loopback baseline (`benchmark/modelconn/`,
+  ADR-0035, `docs/model-connection-baseline.md`), out-of-process remote
+  connector (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`),
+  and out-of-process OTLP collector verification (`TestOutOfProcessOTLPCollectorInterop`).
+- Phase 5 accessibility hardening, synthetic responsive preview fixture, and
+  dedicated `.github/workflows/command-center-browser.yml` with strict
+  non-skipped evidence validation (`web/scripts/check-command-center-browser-evidence.mjs`).
+- Offline SDK packaging conformance: TypeScript npm tarball build & offline
+  consumer test, Python wheel offline venv install test, and Go `sdk/adapter`
+  offline external-consumer build test in `.github/workflows/sdk-conformance.yml`.
+- Windows/offline regression fixes for read-only OpenClaw SQLite imports,
+  Bedrock dry-run accounting, Markdown splitting when tokenizer data is
+  unavailable, and fixed-format translated error strings. See `docs/testing.md`
+  §3.1.1 for snapshot-specific evidence.
+
+- `08-Implementation-Status.md`: per-requirement implementation status keyed to
+  the test that proves it, plus corrected status headers across the design
+  documents and ADR-032's verification scope.
+- Project and workspace lifecycle admission: versioned `active` / `paused` /
+  `archived` / `cancelled` states (schema v20), pause/resume/archive/cancel REST
+  routes, drain-safe archive policy and migration coverage. Cancellation is a
+  terminal, audit-preserving stop: it cascades non-terminal tasks to `cancelled`,
+  releases reserved budget, terminates running executions and rejects new work;
+  archived projects inside a cancelled workspace remain archived.
+- Cancel semantics documented in `08-Implementation-Status.md` §3.3 and
+  `01-PRD.md` FR-001: cancel means "terminate mid-flight and keep the audit",
+  distinct from archive's "read-only after normal completion".
+- Audit retention (schema v21): `cc_mcp_call` keeps 180 days hot, older rows
+  move in 1000-row batches to `cc_mcp_call_archive` with a retained token hint,
+  and revoked/expired token metadata is removed after 365 days once no hot audit
+  row references it. Retention runs at most once per 24 hours from the MCP call
+  path; the migration creates the archive without moving or deleting rows.
+- Webhook creator lifecycle: schema v19 stores the creator's host-account
+  provenance on `cc_webhook`, backfills it from access-token history, and
+  re-checks the account on every delivery so disabling or deleting the creator
+  immediately returns 401 instead of accepting new tasks/messages.
+- Command Center control plane: organizations, workspaces, projects, task DAG,
+  claim leases, versioned state machine, budgets, transactional outbox, audit
+  events, structured messages and human review/takeover controls.
+- Runtime adapters: local process execution with process-tree termination,
+  SSH execution with scoped credential resolution, and an outbound remote
+  connector with pinned TLS, HMAC request/response signatures, nonce replay
+  protection, idempotent execution and signed recovery.
+- Web workbench: task graph, timeline, messages, approvals, manual control,
+  replay, observability, attention, token management, webhooks and devices.
+- API surface: REST, WebSocket event stream, MCP JSON-RPC tools, A2A composite
+  team endpoints, webhooks, CLI, and TypeScript/Python client SDKs.
+- Read-only state/session replay with zero side effects, OTLP/JSON trace export,
+  cost/resource metrics, attention projection, and cross-device delivery
+  pointers with explicit acknowledgement.
+- Reproducible `ccbench` control-plane benchmark with sequential, parallel and
+  DAG suites; checked-in baseline results and `docs/benchmark-baseline.md`.
+- Server-side remote connector SDK (`sdk/adapter`) with manifest negotiation,
+  request/response HMAC signing, nonce replay rejection, idempotent execution,
+  recovery reads, cancellation and a conformance test against the real client.
+- Portable team templates (`openagent.team/v1`) with a strict validator and
+  three examples: research delivery, incident response and content review.
+- Generated skill registry (`skills/registry.json`, `openagent.skills/v1`) with
+  a `-check` mode that rejects a stale index.
+- Open-source governance files: `NOTICE`, `ROADMAP.md`, `CHANGELOG.md` and
+  `docs/adr/` (ADR-0033 benchmark method, ADR-0034 ecosystem artifact boundary).
+
+### Changed
+
+- Schema advanced through v17: delivery devices/acknowledgements and a rebuilt
+  `cc_adapter` table that permits the `remote` kind.
+- Access tokens gained rotation, expiry warnings and filtered MCP audit export.
+- Frontend workbench gained fail-closed response validators for every new API
+  surface; all new calls reuse the same session and workspace permissions.
+
+### Fixed
+
+- Direct `NewHTTPHandler` WebSocket upgrades now enforce a same-origin check by
+  default; the host adapter still owns the configured public-origin check.
+- REST pagination rejects repeated `after`/`limit` parameters, and JSON command
+  bodies reject empty or `null` payloads instead of silently accepting zero
+  values.
+- Only SQLite UNIQUE violations map to `execution_busy`; FK, CHECK and NOT NULL
+  failures are no longer disguised as a busy execution.
+- Execution timeout validation compares the second count with the maximum
+  before converting it to `time.Duration`, closing an integer-overflow bypass.
+- A2A task-create validation now runs before the audit insert, so a rejected
+  project id is not persisted in `cc_mcp_call`.
+- `CancelExecution` reads the committed row back with a detached bounded
+  context, so a client disconnect cannot turn a successful cancellation into an
+  error.
+- Local adapter registration now records `resolved_root` alongside the declared
+  lexical `root`, so a symlinked workspace is displayed honestly without
+  changing the program allowlist or execution boundary.
+- Webhook delivery retries clear the previous attempt's action, target, error
+  and response, and finalization only transitions a row that is still
+  `started`; a late writer can no longer overwrite a completed delivery.
+- GitHub webhook events are checked against the closed
+  `ping`/`issues`/`workflow_run`/`check_run` allowlist before parsing.
+- Artifact content upload now rejects cancelled or rejected tasks with
+  `lifecycle` instead of accepting late deliverables; stored content remains
+  readable as audit evidence.
+- Read-only adapter listings hide `health_detail` as well as `credential_ref`,
+  so resolver and filesystem diagnostics are not exposed without write access.
+- Text validation rejects C0 control characters (except newline, carriage
+  return and tab) and DEL; `storeTask` distinguishes a missing row
+  (`ErrNotFound`) from an optimistic-version conflict (`ErrConflict`).
+- Replay states and the task graph are bounded: `states_truncated` with
+  `next_state_after`, and `truncated` with `next_after` for graph pages, so a
+  large project cannot force an unbounded snapshot.
+- Execution history now returns an `ExecutionPage` envelope with `executions`,
+  `next_after` and `truncated`; `after` is the last execution id and `limit` is
+  capped at 200. A final page omits `next_after`.
+- The workbench marks the previous token revoked and records its grace deadline
+  immediately after rotation, then re-reads the server clock.
+- TypeScript and Python SDKs classify 501 as a non-retryable runtime failure,
+  cap response bodies at 4 MiB with an explicit error, and reject URL userinfo
+  and non-loopback plaintext HTTP. The Go client has the same response-size and
+  URL checks.
+- The workbench rejects malformed event envelopes (protocol, sequence, ids,
+  actor, type, task id/version and state), failing closed instead of feeding
+  them into the state machine.
+- Latest-execution selection now uses `created_at DESC, rowid DESC`, preventing
+  a same-second retry from surfacing a stale failure alert.
+- Local adapter registration now persists `memory_limit_bytes`; previously the
+  validated quota was dropped from the stored config, so the Windows Job Object
+  cap was never applied.
+- SDK tests normalize fixture header casing so deprecation callbacks fire
+  consistently.
+- Remote connector test signing uses the full request URI, matching the server
+  canonical string.
+
+### Security
+
+- Credentials are resolved per call through a scoped `SecretResolver`; tokens
+  are never persisted in task, event or audit records.
+- Local and SSH output passes through deterministic redaction before persistence
+  or return.
+- Remote connector requires TLS 1.2+, SPKI pinning, a per-call token of at least
+  16 bytes, a 60-second timestamp window and a 512 KiB response cap.
+
+### Known limitations
+
+- Native desktop and mobile shells, real-device/browser rendering (`browsertest`
+  navigation did not complete locally), Windows `-race`, independent OS-level
+  CLI isolation / live SSH host acceptance, non-httptest external connector
+  deployment, production OTLP collector deployment, npm/PyPI/Go module
+  publication, distributed realtime delivery, and open items in
+  `CODE_REVIEW_Command_Center_2026-12-02-global.md` remain open.
+- The control-plane and model-connection benchmarks measure orchestration and
+  client/loopback overhead over deterministic fixtures, not model quality,
+  real provider latency, or live connector latency.
+- Proposed Agent Organization OS directions in `docs/innovation-reuse-study.md`
+  are research proposals only and are not implemented or approved.

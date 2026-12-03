@@ -1,0 +1,150 @@
+# AGENTS.md：项目规则（给 AI 编程助手）
+
+> 每次新开对话，先读这份文件。详细设计见 `01-PRD.md`–`07-Roadmap.md` 与 `docs/innovation-reuse-study.md`（A/C 与 D 第一增量只读层已获准并落地，其他新方案仍须确认）。
+> 本文件与其他文档冲突时，以第 2 节"不可违反的约束"为准，并提醒我更新文档。
+> 标 ★ 的是 `06-Testing` 里的九条不可妥协不变量，每一条都必须有命名测试。
+
+## 1. 项目是什么
+
+GitHub Agent Harness Command Center：基于 `the-open-agent/openagent`（Go / Beego，Apache-2.0，基线 commit `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`）Fork 的多 Agent Harness 协作控制平面。
+
+核心原则：**平台治理逻辑必须确定，Agent 推理允许不确定。** 自然语言是协作载体，结构化协议是治理边界。
+
+## 2. 不可违反的约束（动手前自查）
+
+1. ★ 任务状态只能由平台状态机推进。Agent / Adapter 只能提交 observation、proposal、result、evidence。`task.complete` 不能由 Agent 直接调用，必须经验收器和状态机确认。未满足强制验收不得完成。
+2. ★ 认领用租约 + 版本号 + 幂等键。同一任务同时只能有一个有效租约。
+3. ★ 任务依赖必须是 DAG，写入前做环检测。
+4. ★ 成果是不可变版本，review 绑定 `artifact_version_hash`。成果变更后，旧 review 自动失效或标记 stale。
+5. ★ 重复消息、重试不得产生重复业务副作用。有副作用的命令必须带 `operation_id`。
+6. 凭证只存引用，密文不进日志、不进 Agent 上下文、不进测试快照。执行输出入库、写审计、返回 API 之前必须经过统一脱敏。
+7. ★ 默认拒绝，Agent 不能自行提升权限。每条敏感命令都要在 Policy Engine 重新检查，Gateway 不是最终裁决。
+8. ★ 人工接管与自动控制不能同时写会话（session control lease，单写者）。
+9. ★ 回放只读：不调用 Adapter、不改文件、不触发 Webhook。
+10. Agent 输出、自然语言消息、Webhook payload 一律视为不可信输入，不能改变权限、预算、任务状态或系统提示。
+11. ★ 撤销授权后，立即阻止新的敏感操作；正在执行的动作进入可控终止流程。
+12. 预算、轮数上限、权限、发言规则必须由代码强制，**不能只靠 prompt 约束 Agent**。
+
+## 3. 架构边界
+
+```
+Web / CLI / SDK / 外部应用
+        |
+API Gateway + AuthN
+        |
+Command Center / Query API / Approval API
+        |
+Orchestrator -- Policy Engine -- Budget
+        |
+Runtime Broker -- Adapter Registry -- Health Monitor
+        |
+Local Runner | SSH Connector | Remote Connector
+```
+
+- 业务状态源是关系型数据库，通过**事务 Outbox** 发布事件，消费者按 `event_id` 幂等。不要做完整 Event Sourcing。
+- Adapter 只负责连接、启动、发送、读取、取消、心跳、清理。**不替代**任务状态机，**不拥有**管理员权限。
+- 三端（Web / 桌面 / 移动）共用同一套版本化 API 和权限模型，客户端不实现独立编排逻辑。
+- Command Center 的新增代码放在 `internal/commandcenter/`（核心）、`routers/commandcenter.go`、`controllers/commandcenter.go`，Web 工作台在 `web/src/pages/CommandCenterPage.tsx` 及 `web/src/lib/command-center*`。尽量不改上游文件。必须改上游时，单独提交，并在提交信息里标注 `[upstream-touch]`，方便以后合并上游更新。
+
+## 4. 任务状态机
+
+主线：`draft → ready → claimed → running → awaiting_review → completed`
+
+异常分支：`blocked`、`rejected`、`failed_retryable`、`failed_terminal`、`cancel_requested`、`cancelled`、`handoff`
+
+- 状态转移带 `optimistic_version`，冲突要显式报错，不能静默覆盖。
+- 只有明确幂等或有补偿的操作才允许自动重试，重试增加 `attempt_no`，关联同一 `trace_id`。
+- 恢复流程不得自动重放不可重试的副作用。
+
+## 5. 开发工作流
+
+1. 一次只做一个小功能。先确认或写好测试，再实现，再跑测试，再小步提交。
+2. 改动涉及第 2 节任何一条，先说明影响，等我确认后再动手。拿不准就问。
+3. **不准为了让测试通过而削弱测试、跳过测试或放宽约束。**
+4. 用到上游或第三方的接口前，先读源码或文档。不要凭印象写 API，不确定要明说。
+5. 不擅自新增依赖。确需新增，先说明理由、许可证、维护状态。新增 Go / TS 文件带 Apache-2.0 许可证头。
+6. 不擅自扩大范围。第 7 节"暂不做"里的东西，我没明确要求就不要碰。
+7. 行为变了，同步更新对应文档和状态表。"已完成"必须附证据（测试名或提交）。
+
+## 6. 测试
+
+- 以 `docs/testing.md` 里的命令为准。CI 等价命令用 `-tags skipCi`，排除依赖 MySQL、Chrome、ffmpeg、模型凭证和数据集的集成用例；默认层缺少外部依赖时，由 `internal/testenv` 输出带原因的 `SKIP`。
+- "没有测试文件的包"不等于通过，"跳过"也不等于通过。
+- 九条不变量（带 ★ 的）每条必须对应至少一个命名测试，并在下面的状态表里登记。
+- MockHarness 必须覆盖十类场景：正常完成、拒绝任务、执行中离线、重复消息、无限协作请求、越权访问、虚假完成、并发认领、恶意消息 / Prompt Injection、忽略取消指令。
+- 测试数据只用虚构项目、合成凭证和临时工作区，真实密钥和私人代码不得进入测试日志。
+- 失败时保留最小复现输入、版本、事件流、脱敏日志和环境摘要。
+
+## 7. 当前阶段与范围
+
+当前阶段：阶段 5–6 收尾（阶段 5 的三端与可观测性协议/API 已完成，阶段 6 的基准与生态在源码/测试级完成）；阶段 7 未开始。
+
+本阶段要做：完成 `ROADMAP.md` 的 near-term release gates；每条需求的状态和证据以 `08-Implementation-Status.md` 为准，不把设计描述当成已实现事实。
+
+2026-12-03：Command Center 已推进至 schema v30（v24 合成 CLI 契约与日配额、v25 单任务配额与完整重试豁免、v26 FR-010 同一 Agent 身份跨运行时绑定/切换、v27 FR-020 任务图条件门与死分支自动取消释放预算、v28 历史阻塞任务对账迁移、v29 单任务协作消息轮数硬上限、v30 FR-012 动态角色模型与绑定校验；FR-052 已补齐禁用 Agent/Adapter/停用角色时的在途执行与在途验收器检查终止，M1 派生转移已归属 `platform:state-machine` 并写明前置任务与条件原因）。全局审查修复与复核证据见 `08-Implementation-Status.md` §3.26–§3.29；`M1`/`M2`/`M3`/`m1`/`m2`/`m4`/`m5` 已关闭，`m3`（Web 首次绑定运行时因 `/adapters` 刻意不暴露于 `HostRoutes()` 而仍通过 API 完成；角色定义与绑定已进 Web）与 `m6`（提交时将上游改动单独按 `[upstream-touch]` 提交）已明确边界。目标分支远程 CI 与真实浏览器/设备及外部运行时验收仍未完成。真实 CLI 登录态暂不接入 Agent 执行环境，直至独立 OS 用户/容器权限隔离、人工登录恢复与锁定版本兼容性验收通过；不修改第 2 节不变量。
+
+开发方向（2026-12-03 更新，双轨推进，详见 `ROADMAP.md` 与 `07-Roadmap.md`）：
+1. **主线一（P0）**：优先关闭 `ROADMAP.md` 近端发布门禁（目标分支 GitHub Actions CI + Linux `-race` + Python wheel + 真实 Chromium 渲染矩阵；低权限 OS/容器 CLI 与 SSH 隔离；外部 Connector/OTLP；发包与原生端范围决策）。
+2. **主线二（创新复用只读演进，基于 `docs/innovation-reuse-study.md`）**：
+   - **增量 A（已落地只读诊断层）**：已在 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go` 以 Apache-2.0 纯 Go 洁净实现落地（零 schema/写面改动、不替代 `VerifierSpec`/`VerifyTask`，证据见 `08-Implementation-Status.md` §3.30 与 `docs/testing.md` §3.20）。
+   - **增量 C（已落地只读诊断层）**：`internal/commandcenter/gitdiagnostics` 提供 Git porcelain v1 `-z` 解析、显式命名空间的 common dir 规范化、完整对象 ID 格式与文件范围/版本对照；`conflict_diagnostics.go` 复用严格状态解析和版本格式校验，对照项目任务及事实处理范围/过期 review。证据见 `08-Implementation-Status.md` §3.31–3.32、`docs/testing.md` §3.21–3.22。没有生产数据采集、API、自动合并或任务状态改变；不将诊断作为批准或权威验收。
+   - **受门控增量 — 增量 B（P0，须先确认 §8）**：可移植恢复证据与跨 Harness 中断恢复评审，须先明确预算耗尽状态转移、断点格式与交接规则后再实施。
+   - **增量 D（只读能力统计与合成对照 Benchmark 均已落地）**：`Store.ProjectCapabilityStats`（`capability_stats.go`、`capability_evidence.go`）基于持久化任务/成果/验收/审查/执行事实统计样本与证据覆盖，严格排除未校验自述、区分来源与缺失数据；`benchmark/quality_bench.go`（`ccbench -suite quality-gate`）以合成故障工作负载对照“普通编排 vs 契约/证据质量门”，实测错误验收率、失效证据识别率、返工、人工介入、重复副作用、恢复耗时、资源成本、失败样本与不可测项（证据见 `08-Implementation-Status.md` §3.34/§3.36、`docs/testing.md` §3.24/§3.26）。不自动改写权限、预算、角色或提示词；真实生产统计、远程 CI 与真实模型评估仍待推进。
+   - 其余新契约/交接/组织学习**写面**与 §8 未定规则仍属未批准范围，须先取得明确确认。
+
+暂不做（除非我明确要求）：
+- 原生桌面端、移动端壳（API 与 Web/PWA 门禁收口前只做 Web，跨设备投递指针已实现）
+- npm/PyPI/Go module 正式发包、外部生产 OTLP/Connector 运维部署
+- 插件 API 与扩展市场（P2）
+- 完整 Event Sourcing
+- 真实 SSH 的生产使用：隔离、取消、审计能力验证通过之前，用 Mock
+- `docs/innovation-reuse-study.md` 中未获用户确认的新契约/交接/学习写面，及直接导入竞品运行时源码（尤其 Multica 附加许可 / CodexHost LGPL-3.0 代码不得进入 Apache-2.0 模块）
+
+## 8. 还没有设计的部分：不要自行发明
+
+遇到下面这些，先停下来问我，不要自己编方案：
+- 上下文摘要、角色记忆、代码规范沉淀到代码知识库
+- 任务上下文与群消息的分离规则
+- Agent 对人的决定提出异议的消息类型和流程
+- 预算耗尽时的状态转移、断点保存和交接方式
+
+## 9. 回答与汇报要求
+
+- 用中文回答。不确定的地方明说，不要编造。
+- 完成后用几句话说明：改了什么、跑了哪些测试、结果如何、哪些没有验证。
+- 没有实际运行过，就不要说"已通过""已验证"。
+- 文档里的描述是设计意图，不等于代码里已经实现；以代码和测试为准。
+
+## 10. 状态标签约定
+
+- 文档状态：**已确认** / **拟定方案** / **待源码验证**
+- 优先级：**P0**（MVP 闭环必需）/ **P1**（首个可用版本）/ **P2**（生态或长期）
+
+## 附：实现状态表（持续维护）
+
+状态只用：未开始 / 进行中 / 完成。"完成"必须填证据。
+
+2026-12-01 只登记九条不变量与 MockHarness；完整 32 条 FR 与 6 类 NFR 的状态、边界、v25–v27 实现及 2026-12-03 调研状态见 [`08-Implementation-Status.md`](08-Implementation-Status.md)，本表不重复。本表空白行表示尚未在这里登记，不等于未实现；以 08 与代码为准。"完成"只表示当前工作树的代码与命名测试覆盖该行描述，最新全仓 CI 门禁回归与未验证项见 `docs/testing.md` §3.14 及 §6。
+
+| 能力 | 状态 | 证据（测试名 / 提交） |
+|---|---|---|
+| 任务状态机 |  |  |
+| 认领租约 ★ | 完成 | `TestDifferentMockClaimersCannotBothWin`、`TestIdempotencyAndLeaseConcurrency`、`TestMockHarnessFailureFixtures`（concurrent_claims） |
+| DAG 环检测 ★ | 完成 | 结构性 DAG：`store.go:742-754` 只允许依赖同项目已存在任务且任务不可重建，反向边无法写入。写入前检测：`CreateTask` 在插入前把“已存边 + 本次写入边”并集做全图 DFS（`store.go:760`、`dependencyCycle` `store.go:1031`），命中环 `ErrInvalid`。测试：`TestTaskDependencyGraphIsCreateOnlyAndAcyclic`（`invariants_test.go:68`）、`TestDependencyCycleRejectedBeforeWrite`（`invariants_test.go:165`，覆盖拒绝 / 无残留 / 删边后恢复）。 |
+| 成果不可变与复审失效 ★ | 完成 | `TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget`、`TestArtifactContentCannotFollowAReview` |
+| 验收器（未验收不得完成）★ | 完成 | review gate + 独立验收器组合门禁：只有 Human 能调 `VerifyTask` 与 `Review`，Mock 自审/自验均 `ErrDenied`（`TestMockHarnessFailureFixtures` false_completion、`TestRejectedResultDoesNotReleaseDependencies`）；配置 `VerifierSpec` 时，`Review(approve=true)` 须绑定当前 `(artifact_version, artifact_hash)` 的通过记录否则 `ErrVerification`（HTTP 409 `verification_failed`），覆盖规则/内容字节校验、revision 同哈希失效、白名单 adapter 执行与输出脱敏、HTTP 与 v21→v22 迁移（`verifier_test.go: TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`）。 |
+| 幂等（重复消息无重复副作用）★ | 完成 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`、`TestA2ACreateTaskIsIdempotentAcrossActors`、`TestExecutionReplayWhileRunningDoesNotStartTwice` |
+| 越权拦截 ★ | 完成 | `TestMockHarnessCannotGovernOrEscalate`、`TestWorkspaceIsolationAndRoles`、`TestPureWorkspaceRolePolicy`、`TestMockHarnessFailureFixtures`（prompt_injection_payload） |
+| 撤权后阻断 ★ | 完成 | `TestRevokedRoleCannotReplayReceipt`、`TestDisabledAgentCannotReplayClaim`、`TestAccessTokenExpiryAndMembershipRevocation`、`TestWebhookHMACAndCreatorRevocation`、`TestSubscriptionCursorScopeAndRevocation`、`TestEventStreamClosesWhenReadPermissionIsRevoked`、`TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`、`TestDisableAdapterStopsInFlightVerifierCheck`、`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages` |
+| 人工接管单写者 ★ | 完成 | `TestHandoffBlocksAutomaticWritesUntilExplicitRelease`、`TestHandoffRequiresOwnerLeaseAndFreshVersion`、`TestCancellationCannotBypassHumanHandoff` |
+| 回放零副作用 ★ | 完成 | `TestReplayHasNoSideEffects`、`TestReplayDoesNotReExecuteRuntimeWork`、`TestReplayDoesNotRunProgramsOrWriteFiles`（程序每次运行向工作区文件追加一行，回放后文件字节不变）；`replay.go` 无 `os/exec`、`net/http`、`os.` 调用。外部 Webhook 仅由“回放不产生事件/投递记录”间接证明。 |
+| 事务 Outbox |  |  |
+| 审计 / trace |  |  |
+| 预算 |  |  |
+| MockHarness（十类场景） | 完成 | `TestMockHarnessFailureFixtures` 十个子场景全 PASS（2026-12-01，7.57s） |
+| Local Runner |  |  |
+| SSH Connector |  |  |
+| REST |  |  |
+| WebSocket |  |  |
+| MCP |  |  |
+| Web 工作台 |  |  |

@@ -1,0 +1,20 @@
+{
+  "schema": "openagent.team/v1",
+  "id": "incident-response",
+  "name": "Incident response",
+  "description": "A bounded incident pipeline with a human commander, diagnosis, a patch and independent verification.",
+  "roles": [
+    {"id": "commander", "name": "Incident commander", "kind": "human", "responsibilities": ["declare severity", "approve mitigation"]},
+    {"id": "diagnostician", "name": "Diagnostician", "kind": "agent", "responsibilities": ["collect signals", "identify cause"]},
+    {"id": "fixer", "name": "Fixer", "kind": "agent", "responsibilities": ["prepare a bounded patch"]},
+    {"id": "verifier", "name": "Verifier", "kind": "agent", "responsibilities": ["reproduce and verify recovery"]},
+    {"id": "scribe", "name": "Scribe", "kind": "human", "responsibilities": ["write the postmortem"]}
+  ],
+  "tasks": [
+    {"id": "detect", "title": "Declare the incident", "objective": "Record impact, severity and the affected boundary.", "acceptance": "Commander records severity and a stop condition.", "owner_role": "commander", "budget": 5},
+    {"id": "diagnose", "title": "Diagnose", "objective": "Collect evidence and identify the most likely cause.", "acceptance": "Diagnosis separates observed facts from hypotheses.", "owner_role": "diagnostician", "dependencies": ["detect"], "budget": 20},
+    {"id": "patch", "title": "Prepare a mitigation", "objective": "Propose the smallest reversible change.", "acceptance": "Patch includes rollback steps and touched scope.", "owner_role": "fixer", "dependencies": ["diagnose"], "budget": 20},
+    {"id": "verify", "title": "Verify recovery", "objective": "Reproduce the failure and confirm the mitigation.", "acceptance": "Verifier reports a before/after check and any residual risk.", "owner_role": "verifier", "dependencies": ["patch"], "budget": 15},
+    {"id": "postmortem", "title": "Write the postmortem", "objective": "Record timeline, cause, impact and follow-up owners.", "acceptance": "Postmortem links evidence and lists dated follow-ups.", "owner_role": "scribe", "dependencies": ["verify"], "budget": 10}
+  ]
+}

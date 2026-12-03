@@ -1,0 +1,461 @@
+# 实现状态表
+
+> 核验时间：2026-12-03。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最新收口复验见 §3.29 与 `docs/testing.md` §3.17–§3.18。
+> 基线：`the-open-agent/openagent` commit `f2338321`。**Command Center 的改动仍在工作区，尚未形成提交**：HEAD 仍是上游基线。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，提交后应回填实现 SHA。
+
+本文回答一个问题：**当前代码实际做到了什么**。它不回答产品是否发布、模型质量如何、真实环境是否验收。
+
+## 0. 状态定义与读取规则
+
+| 状态 | 判定标准 |
+|---|---|
+| 完成 | 需求描述的行为在代码中存在，且至少有一个自动化测试直接断言该行为；本次抽跑通过，或仓库内有可执行测试且无失败记录 |
+| 进行中 | 部分行为已实现，但需求中的关键子项缺失 |
+| 未开始 | 未找到对应实现或测试 |
+
+证据优先级：**测试函数 > 代码位置 > 文档描述**。没有测试支撑的“完成”一律降为“进行中”。
+
+给 AI 与协作者的读取顺序：
+
+1. 先读本表，确认某条需求是“设计”还是“事实”。
+2. 再读代码与测试；`01-PRD.md`、`02-Architecture.md`、`04-Protocol.md`、`05-Security.md`、`06-Testing.md`、`07-Roadmap.md` 描述的是意图、契约或计划，不是实现证明。
+3. 任何“已实现”的表述，必须能在本表找到证据，否则按设计描述处理。
+
+## 1. 需求实现状态
+
+### 1.1 控制平面与工作区
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-001 | 项目/工作区创建、暂停、恢复、取消、归档 | 完成 | `lifecycle_test.go: TestProjectLifecycleBlocksAdmissionAndDrainsBeforeArchive`、`TestWorkspaceLifecycleGatesNewWorkAndRequiresArchivedProjects`、`TestWorkspaceArchiveAllowsCancelledProjectsWhileKeepingCancelledTerminal`、`TestLifecycleAuthorizationVersionAndReplay`、`TestLifecycleHTTPContract`、`TestHostRoutesExposeLifecycleCommands`、`TestLifecycleStatePersistsAfterReopen`、`TestProjectCancelStopsWorkReleasesBudgetAndKeepsAudit`、`TestWorkspaceCancelCascadesOpenProjectsButKeepsArchivedOnes`、`TestCancelAuthorizationAndHTTPContract`、`TestProjectCancelToleratesLegacyTaskWithoutAllocation`、`TestLifecycleCancelledMigrationPreservesTaskGraph`、`TestLifecycleMigrationAddsColumnsToVersion17`；`cancel_execution_test.go: TestProjectCancelStopsRunningExecution`、`TestTaskCancelStopsRunningExecution`、`TestCancellationAckStopsRunningExecution` | 创建、暂停、恢复、归档、取消均已实现（生命周期 schema v20，当前 CLI schema v25 已复跑；HTTP 八个路由，且已加入 host allowlist；Web 工作台已挂载项目/工作区 `LifecycleControls`）。工作区所有项目进入终态（`archived` 或 `cancelled`）即可归档；已 `cancelled` 的项目/工作区自身不转 `archived`，见 3.1、3.3、3.6 |
+| FR-002 | 租户/组织隔离资源、身份、日志、预算 | 完成 | `governance_test.go: TestWorkspaceIsolationAndRoles`、`TestUnprovisionedIdentityCannotAccessTenant` | 所有命令带 tenant/workspace 作用域，跨租户读取被拒绝 |
+| FR-003 | 保存任务、依赖、认领、状态、成果版本与验收记录 | 完成 | `store_test.go: TestMockLifecycleAndDependencyRelease`、`TestPersistenceAfterReopen`、`deliverables_test.go` | 单事务写入业务状态、事件与幂等回执 |
+| FR-004 | 模块化工作台：总览、任务图、时间线、日志、成本、审批 | 完成 | `web/src/pages/CommandCenterPage.tsx`、`web/tests/command-center.test.mjs`（当前前端 79/79 PASS，含角色管理/绑定与 `max_rounds` 配置、级联取消影响提示、App/SSR、阶段 5 面板无障碍及待办查询归属、合成响应式 fixture 与浏览器证据校验，2026-12-03） | Web 端实现；原生端不在本条 |
+| FR-005 | IDE 式工作台：文件、会话、运行时控制台 | 未开始 | — | 当前只有 Command Center 管理页，无 IDE 式多面板工作台 |
+
+### 1.2 Agent、Harness 与角色
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-010 | Agent 身份与 Harness 运行时分离，一个身份可跨运行时执行 | 完成 | `agent_runtime_test.go`（`TestAgentRuntimeBindSwitchAndExecutionEnforcement`、`TestAgentRuntimeSwitchBlockedDuringRunningExecutionAndHandoff`、`TestAgentRuntimeSwitchBlockedDuringCancelRequestedHandoff`、`TestAgentRuntimeHTTPAndHostRoutes`、`TestAgentRuntimeMigrationFromVersion25`）、`governance_test.go`、`runtime_test.go`、`web/tests/command-center.test.mjs` | schema v26 新增 `cc_agent_runtime`：支持绑定工作区级允许运行时集合（`allowed_adapters`）与当前 `active_adapter_id`、乐观锁切换与幂等、运行中/人工接管（含 `cancel_requested` 持锁态）冲突拦截、`beginExecution` 运行时白名单强校验（未绑定旧身份保持兼容），以及工作台运行时切换；真实 SSH/CLI 宿主机接入仍受门禁 #1/#6 约束 |
+| FR-011 | Adapter 注册、能力、连接、健康状态、版本 | 完成 | `runtime_test.go: TestAdapterRegistrationValidationAndIsolation`、`TestAdapterHealthAndDisable`、`TestAdapterRejectsSymlinkedRootAndEscapingProgram`；`cli_adapter_test.go: TestAdapterHealthAuthRequiredAndQuotaRecovery`、`TestHumanLoginRecoveryDoesNotAutomateLogin`、`TestAdapterCLIVersionContractFixtures` | 注册、健康探测、`auth_required` / `quota_exhausted`（含 `retry_after` 与 `error_class`）状态、CLI 版本锁定、脱敏输出夹具与版本漂移和强制结构化输出时的格式漂移 fail-closed 均已实现（schema v24）；真实外部 CLI 进程长期兼容性仍需发布前兼容性验证 |
+| FR-012 | 角色动态绑定，含目标、工具范围、预算、IO 契约 | 完成 | `agent_role_test.go`（`TestAgentRoleCRUDAndValidation`、`TestAgentRoleDynamicBindingAndConstraints`、`TestAgentRoleBindBlockedDuringRunningExecutionAndHandoff`、`TestAgentRoleHTTPAndHostRoutes`、`TestAgentRoleMigrationFromVersion29`、`TestReassignTaskEnforcesTargetAgentRoleConstraints`、`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages`）、`governance_test.go`、`accounting_test.go`、`web/tests/command-center.test.mjs` | schema v30 新增 `cc_role` 与 `cc_agent_role`：支持工作区级角色定义（目标、工具白名单、预算上限、`required_input_terms`/`required_output_terms` 输入输出契约）及版本化动态绑定/解绑（运行中与人工接管期禁止变更）；停用角色立即取消在途执行；在 `Claim`、`Start`、`ReassignTask`、`SubmitResult`、`SendMessage` 与 `beginExecution` 中代码强制校验（未绑定保持兼容），REST、`HostRoutes()` 与 Web 工作台已打通 |
+| FR-013 | 本地、SSH、远程 Connector 三种运行时路径 | 完成 | `runtime_exec_test.go`、`runtime_ssh_test.go`、`runtime_remote_test.go` | SSH 为代码与 httptest 级验证，未对真实主机联调 |
+| FR-014 | 角色模板、技能配置、团队模板的导入导出 | 进行中 | `templates/teams/*.json`、`tools/teamtemplate`、`skills/registry.json` | 团队模板与技能注册表已实现；角色模板导入导出未找到 |
+
+### 1.3 任务与协作
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-020 | 任务图支持 DAG 依赖、并发分支、条件门、人工审批 | 完成 | `dependency_gates_test.go`（`TestConditionalGateBranchesAndAutoCancelReleasesBudget`、`TestConditionalGateValidationCycleAndDeadOnArrival`、`TestConditionalGateHTTPAndGraphContract`、`TestDependencyConditionMigrationFromVersion26`、`TestDerivedDependencyTransitionsUsePlatformActor`、`TestMigrationReconcilesHistoricalBlockedTasks`）、`mcp_test.go: TestMCPTaskCreateDependencyGates`、`webhook_test.go: TestA2ACreateTaskDependencyGates`、`store_test.go: TestMockLifecycleAndDependencyRelease`、`invariants_test.go: TestDependencyCycleRejectedBeforeWrite`、`deliverables_test.go`、`web/tests/command-center.test.mjs`、`sdk/typescript/tests/client.test.mjs`、`sdk/python/tests/test_client.py` | schema v27–v28 为 `cc_dependency` 增加 `condition`（`on_completed`/`on_failed_terminal`/`on_cancelled`/`on_any_terminal`）；支持并发分支、写入前全图环检测、人工审批、终态按 `platform:state-machine` 条件求值、死分支自动取消并级联释放预留预算、v28 历史阻塞对账、REST/MCP/A2A/TS&Python SDK 一致支持与工作台条件门/级联取消预警 |
+| FR-021 | 认领采用租约/版本号/幂等键，禁止重复有效认领 | 完成 | `store_test.go: TestIdempotencyAndLeaseConcurrency`、`TestDifferentMockClaimersCannotBothWin` | 部分唯一索引保证同一任务最多一个有效租约 |
+| FR-022 | 平台状态机推进；Agent 只能提交提议、证据或请求 | 完成 | `store_test.go`、`messages_test.go: TestMessagesAreAppendOnlyAndDoNotMutateTasks` | 消息写入不改变任务状态、预算、权限或审批 |
+| FR-023 | 正常完成、拒绝、离线、超时、重试、转派、取消、人工接管 | 完成 | `control_test.go`、`store_test.go: TestExpiredLeaseRequiresHumanRecovery`、`retry_test.go: TestIdempotentRetryTransitionsBudgetAndTraceConsistency`、`TestReassignEnforcesRegisteredMockStopsExecutionAndPreservesHandoff`、`TestRetryReassignHTTPAndMigrationFromVersion22`、`agent_role_test.go: TestReassignTaskEnforcesTargetAgentRoleConstraints`；前端 `retryTask, reassignTask, and retryable/terminal task states pass validation`、`countCascadeCancelDependents counts only blocked downstream tasks whose gates become unsatisfiable` | 拒绝、过期租约恢复、取消（Web 提示下游不可逆级联影响数）、接管、可控重试（`failed_retryable`/`failed_terminal`、`attempt_no`/`max_attempts`、`idempotent` 门禁、沿用剩余预留预算、同 `trace_id`）及人工转派（`ReassignTask` 终止在途执行、指定已注册活跃 mock 并校验目标动态角色预算/输入契约）均已实现并覆盖 HTTP 与 Web 工作台，见 3.10、3.29 |
+| FR-024 | 自然语言通信与结构化任务协议并行 | 完成 | `messages_test.go: TestStructuredMessagePayloadValidation`、`message_read_test.go` | 七类消息；结构化 payload 走严格 JSON 校验 |
+| FR-025 | 动态组织、矩阵式分工、运行期调整角色与依赖 | 进行中 | `agent_role_test.go`、`dependency_gates_test.go` | 运行期动态角色模型与绑定已落地（见 FR-012）；任务依赖边仍为创建期确定（create-only DAG + 条件门） |
+
+### 1.4 成果、验证与审计
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-030 | 成果不可变版本；变更后旧审查失效或需复审 | 完成 | `deliverables_test.go: TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget`、`artifact_content_test.go` | 新版本必须重新审查，旧审查不能批准新版本 |
+| FR-031 | 验收器可执行测试、规则、人工审批或组合门禁 | 完成 | `verifier_test.go: TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`；`deliverables_test.go`；前端 `verifyTask validates request, response, idempotency, and deliverables verifications` | 支持建任务时绑定不可变 `VerifierSpec`（规则检查 `RequireArtifactContent`、`MinArtifactBytes`、`RequiredEvidenceTerms` + 可选工作区白名单 `AdapterCheck`），与人工 `Review` 组合门禁；未对当前 `artifact_version` + `artifact_hash` 验收通过前 `Review(approve=true)` 返回 `ErrVerification`（HTTP 409 `verification_failed`）；见 3.7 |
+| FR-032 | 事件、trace、审计日志、运行时日志、指标统一关联 | 完成 | `observability_test.go`、`stream_test.go`、`schema.go`（`cc_event`、`cc_governance_event`、`trace_id`） | OTLP/JSON 导出已实现；真实 collector 接入仍是发布门禁 |
+| FR-033 | 时间线、状态回放、会话回放；回放不得触发副作用 | 完成 | `replay_test.go: TestReplayHasNoSideEffects`、`TestReplaySessionTranscriptHonoursRedaction`、`TestReplayDoesNotRunProgramsOrWriteFiles` | 回放只读，显式返回 `side_effects: false`；文件级观测证明回放不再次执行命令 |
+| FR-034 | 区分 Agent 自述、Harness 事件与客观验证证据 | 完成 | `facts_test.go: TestTaskFactsSeparatesAgentClaimsHarnessEventsAndObjectiveEvidence`、`TestTaskFactsAuthorizationIsolationAndHTTP`；前端 `taskFacts enforces three-tier trust boundaries and rejects redacted leaks` | `Store.TaskFacts` 与 `GET /v1/projects/{project}/tasks/{task}/facts` 返回显式三层只读事实模型（`untrusted_agent_claim` / `platform_harness_event` / `verified_objective_evidence`、`side_effects: false`），隔离 Agent 自述/消息与平台事件/脱敏执行输出及实测 SHA-256/独立验收/人工审批证据，并遵守消息脱敏与 200 条上限；见 3.8 |
+
+### 1.5 外部接口与终端
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-040 | REST 管理资源、提交任务、查询状态、领取成果 | 完成 | `http_test.go: TestHTTPContract`、`routers/commandcenter_integration_test.go` | — |
+| FR-041 | WebSocket 推送事件、状态和审批变化 | 完成 | `stream_test.go`（13 个用例） | 只读 tail，支持 `after` 游标、心跳与撤权关闭 |
+| FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（7 个用例） | 13 个工具；写工具要求幂等键；每令牌 60 请求/分钟 |
+| FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20 | 实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
+| FR-044 | 整个团队可作为复合 Agent 被外部调用 | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`TestA2ACreateTaskIsIdempotentAcrossActors` | — |
+| FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/` | Web 与跨设备投递指针已实现；无桌面/移动原生壳 |
+
+### 1.6 安全与治理
+
+| 编号 | 需求摘要 | 状态 | 证据 | 说明 |
+|---|---|---|---|---|
+| FR-050 | 零信任、最小权限、分层预算、审批、完整审计 | 完成 | `governance_test.go`、`accounting_test.go`、`control_test.go` | P0 基线为固定 RBAC + 事务内授权；不是通用 Policy Engine |
+| FR-051 | 凭证不进 Agent 上下文；SSH key、API key、敏感日志隔离/脱敏 | 进行中 | `secrets_test.go`（3 个用例）、`runtime_redaction_test.go`（2 个用例）、`tokens_admin_test.go: TestCredentialRefHiddenFromReadRoles`；`cli_adapter_test.go: TestAdapterCredentialHomeIsolation`、`TestWorkspaceAllowlistExcludesCredentialDirectories`、`TestHumanLoginRecoveryDoesNotAutomateLogin` | Secret Store 引用、已知凭证脱敏、CLI 进程级独立 `runtime_home`（隔离 `HOME`/`USERPROFILE`/`CODEX_HOME`/`XDG_*`/`APPDATA`）、工作区/参数/Secret Store denylist 拦截及人工终端重登录恢复已实现并测试覆盖；独立 OS 用户/容器 UID 强隔离与真实主机 SSH 联调仍在发布门禁中 |
+| FR-052 | 撤销授权立即阻止新的敏感操作 | 完成 | `tokens_test.go: TestAccessTokenExpiryAndMembershipRevocation`、`stream_test.go: TestEventStreamClosesWhenReadPermissionIsRevoked`、`webhook_provenance_test.go: TestWebhookCreatorHostLifecycleAndCreateAdmission`、`TestLegacyWebhookWithoutProvenanceFailsClosed`、`cancel_execution_test.go: TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`、`TestDisableAdapterStopsInFlightVerifierCheck`、`agent_role_test.go: TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages` | 每次调用重查成员关系与宿主账号状态；Webhook 创建者在 v19 起保存宿主 provenance，账号禁用后投递返回 401；`DisableAgent`、`DisableAdapter` 与 `UpdateRole(active=false)` 同事务终态取消在途执行（含 `VerifyTask` 在途 adapter check）并在提交后 signal 终止进程 |
+| FR-053 | 人工接管锁，人工与自动控制不能同时写入 | 完成 | `control_test.go: TestHandoffBlocksAutomaticWritesUntilExplicitRelease` | `session_control_lease` 单写者约束 |
+| FR-054 | 租户级策略、资源配额、速率限制、成本预算 | 进行中 | `accounting_test.go`、`mcp_test.go: TestMCPRateLimit`、`webhook_test.go: TestWebhookRateLimitAndRetryAfterQuotaError`；`cli_adapter_test.go: TestQuotaExhaustedIsNotTaskFailure`、`TestSubscriptionConcurrencyLimit`、`TestSubscriptionDailyAndRoundQuotasAndHTTPContract`、`TestSubscriptionPerTaskCallAndDurationQuotas` | 成本预算、令牌/Webhook 限速、workspace 内跨 Adapter 共享订阅并发、UTC 日调用/耗时/任务量、任务轮次、单任务累计调用/耗时配额（`max_calls_per_task`/`max_duration_ms_per_task`）及 `Claim`/`FailTask`/`ReassignTask` 完整重试豁免（schema v25）均已实现；通用租户级策略引擎、后台自动恢复定时调度和跨副本共享配额仍未完成 |
+
+## 2. 非功能需求状态
+
+| 类别 | 状态 | 证据与说明 |
+|---|---|---|
+| 可靠性 | 完成 | 事务一致性、消息幂等、租约恢复、可配置有界幂等重试（`max_attempts` 1–5）与人工转派（`retry_test.go`）及远程连接器断线恢复（`runtime_remote_test.go`）已实现并覆盖 |
+| 可观测性 | 完成 | trace/event/audit 关联、OTLP/JSON 导出、跨进程 loopback collector 接收验证（`TestOutOfProcessOTLPCollectorInterop`）与指标已测；真实生产 collector 运维部署属发布门禁 |
+| 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
+| 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
+| 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16）；`TestCommandCenterResponsivePanelsInBrowser` 已建立真实渲染矩阵，独立 CI 与无跳过结果校验见 §3.21，但本机尚未通过；屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
+
+## 3. 五个争议点的核验结果
+
+这五项在 `05-Security.md` 中以“已实现”口吻描述，而文档头又整体声明未验证，容易被读成虚构能力。逐条核验如下。
+
+| 能力 | 代码位置 | 测试 | 结论 |
+|---|---|---|---|
+| 密钥目录 `commandCenterSecretsDir` | `controllers/commandcenter.go:64` 读取配置；`internal/commandcenter/secrets.go:44` `DirectorySecretResolver`；按 `<tenant>/<workspace>/<ref>.json` 解析并绑定 `SecretScope` | `secrets_test.go: TestDirectorySecretResolverReadsAndRotates`、`TestDirectorySecretResolverIsolatesScopesAndRejectsUnsafeReferences`、`TestDirectorySecretResolverRejectsMalformedDocuments` | 完成；未配置目录时 resolver 为空，SSH/HMAC fail closed |
+| `max_concurrency` 准入 | `runtime_types.go:250` 限制 1–8；`runtime_store.go:429` `acquireAdapterSlot`；`runtime_local.go:209-283` 超限返回 `ErrBusy` | `runtime_concurrency_test.go: TestAdapterSlotReservationIsBoundedAndReleased`、`TestAdapterWaitQueueAndBackpressure`、`TestAdapterConcurrencyLimitAdmissionAndRecovery` | 完成；是准入拒绝，不是排队等待 |
+| 输出脱敏 | `runtime_local.go:100-102` 在所有适配器分支汇合后调用 `redactExecutionOutcome`；规则在 `runtime_redaction.go` | `runtime_redaction_test.go: TestExecutionOutputRedactionRules`、`TestStoredExecutionOutputIsRedacted` | 完成；覆盖 local/SSH/remote 与早期失败路径 |
+| 消息保留与脱敏 | `message_governance.go`；表 `cc_message_redaction`（schema:347）、`cc_message_retention`（schema:357） | `message_governance_test.go`（6 个用例，含回放、MCP 读、事务与迁移） | 完成；墓碑保留原 sequence/ID/actor/trace，平台不自动删除 |
+| MCP 调用记录 | 表 `cc_mcp_call`（schema:297）；`mcp.go` / `mcp_http.go` 记录 `started`/`ok`/`error` | `mcp_test.go`（7 个用例）、`tokens_test.go: TestAccessTokenMCPCallAudit`、`TestMCPCallAuditSurvivesCanceledContext` | 完成；只记录通过 workspace guard 的项目，外部或畸形项目记空 |
+
+2026-12-01 复跑命令与结果：
+
+```powershell
+go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
+  -run "TestDirectorySecretResolver|TestAdapterSlotReservation|TestAdapterConcurrencyLimitAdmission|TestExecutionOutputRedactionRules|TestStoredExecutionOutputIsRedacted|TestMessageRedaction|TestMessageRetention|TestMCPToolWritesScopesAndAudit|TestMCPAuditUsesOnlyAuthorizedProject" -v
+```
+
+结果：`ok github.com/the-open-agent/openagent/internal/commandcenter 6.964s`，全部 PASS。
+
+## 3.1 FR-001 生命周期实现口径（2026-12-01，2026-12-02 补齐边界）
+
+项目和 workspace 共用一套状态机：`active → paused → active`，`active|paused → archived`，`active|paused → cancelled`；`archived` 与 `cancelled` 都是终态，不能恢复，也不能互相转换。Web 端 `CommandCenterPage.tsx` 已通过 `LifecycleControls` 挂载项目与工作区的 pause/resume/archive/cancel 按钮。每次变更必须提交当前 `version`，过期版本返回 `409 conflict`；同一幂等键重放返回首次结果。
+
+| 对象与操作 | 权限 | 允许的前态 | 效果 |
+|---|---|---|---|
+| 项目暂停 | owner / operator | active | 阻止新工作准入，保留在途收尾与消息 |
+| 项目恢复 | owner / operator | paused | 重新允许新工作 |
+| 项目归档 | owner / operator | active / paused | 要求无在途任务；归档后只读 |
+| 项目取消 | owner / operator | active / paused | 不要求先清空任务；级联取消所有非终态任务，释放预留预算，终止 running execution，之后只读 |
+| 工作区暂停 | owner | active | 阻止新建项目/Agent/Adapter，并阻止其下所有项目的新工作准入 |
+| 工作区恢复 | owner | paused | 重新允许新工作 |
+| 工作区归档 | owner | active / paused | 要求其下所有项目均处于终态（`archived` 或 `cancelled`）；归档后只读，且含有的 `cancelled` 项目保持 `cancelled` |
+| 工作区取消 | owner | active / paused | 保留已归档项目，取消其余项目及其任务，最后将工作区置为 cancelled |
+
+- **暂停与取消的区别**：暂停只挡住新工作，仍允许 `SubmitResult`、`Review`、`RequestRevision`、`Cancel`、`RequestCancel`、`TakeControl` / `ReleaseControl`、`RecoverExpired` 和 `SendMessage`，让在途工作收尾；取消则同时挡住这些写入，工作不能继续。
+- **被暂停挡住的新工作**：`CreateTask`、`Claim`、`Start`、`Execute`、`RegisterMock`、`CreateWebhook`；工作区级还包括 `CreateProject`、`CreateAgent`、`RegisterAdapter`。
+- **取消时的任务处理**：除 `completed` / `cancelled` / `rejected` 外的任务全部置为 `cancelled`，清空 claimant、lease 与人工控制；有 `cc_task_allocation` 的任务释放预留预算，没有该行的 legacy 任务跳过预算释放但同样取消；任务与 execution 的旧记录不删除。
+- **归档前提**：项目没有处于 `claimed`、`running`、`awaiting_review`、`cancel_requested`、`handoff` 的任务；`ready` / `blocked` 的任务可以随项目一起冻结。工作区归档要求所有项目先进入终态（`archived` 或 `cancelled`）。
+- **归档/取消后**：读取（任务、事件、图、成果、项目/工作区列表）和幂等回放仍可用；任务、消息、Webhook 等业务写入返回 `ErrLifecycle`，对终态对象再调 `pause` / `resume` / `archive` / `cancel` 返回 `ErrConflict`。
+- **迁移**：schema v18 给 `cc_project`、`cc_workspace` 增加 `state` 与 `version`，旧行默认 `active` / `1`；schema v20 重建两张表，把 CHECK 扩为 `active|paused|archived|cancelled` 并保留全部行。迁移期间临时关闭外键，提交前执行 `PRAGMA foreign_key_check`。
+- **HTTP**：`POST /v1/projects/{project}/pause|resume|archive|cancel`、`POST /v1/workspaces/{workspace}/pause|resume|archive|cancel`。生命周期拒绝映射为 `409 {"error":"lifecycle"}`。八个路由均由 `HostRoutes()` 暴露；`TestHostSessionLifecycleCommandsEndToEnd` 通过 `NewHostHTTPHandler` 走真实会话端到端验证 pause/resume/archive/cancel、非成员拒绝、取消幂等、消息留存与工作区级联；`routers/commandcenter_integration_test.go` 的 `TestCommandCenterHostSessionIntegration` 进一步通过真实 Beego 路由、登录会话与 authz 过滤器验证项目/工作区取消、取消后 409 准入和任务级联，不再只验证 allowlist 或单层 handler。
+
+证据：`lifecycle_test.go` 与 `cancel_execution_test.go` 中的生命周期/取消测试；专项测试与全包结果见 3.3、3.6。**范围边界**：取消不提供硬删除接口，审计依赖既有 `cc_event` / `cc_governance_event` 与任务事件。
+
+## 3.2 Webhook 创建者生命周期补口（2026-12-01）
+
+这是对代码审查 M12 的收口，也是 FR-052 的证据补强：此前 Webhook 只重查创建者的 workspace membership，不查宿主账号是否已被禁用；账号禁用后，旧 Webhook 仍能创建任务或发消息，与访问令牌的“禁用即失效”不一致。
+
+- **schema v19**：`cc_webhook` 增加 `creator_host_provider`、`creator_host_subject`、`creator_host_name`，默认空串。
+- **迁移回填**：从同一 tenant/workspace/actor 的最近一份 `cc_access_token` 宿主 provenance 回填；找不到可回填令牌的行保持空串。
+- **创建准入**：配置了 `actorVerifier` 时，创建者必须携带合法宿主身份，否则返回 `ErrDenied`；本地未配置 verifier 时保持旧行为。
+- **投递校验**：`authenticateWebhook` 在验证 bearer/HMAC 之后、开启写事务之前调用 `actorVerifier`；账号禁用/删除立即返回 `ErrDenied`，HTTP 映射为 401。verifier 在事务外执行，不占用单连接池。
+- **失败关闭**：v19 之前创建且无法回填 provenance 的 Webhook，在配置 verifier 后一律拒绝，需重新创建；这是有意的安全取舍，不是兼容性缺陷。
+- **证据**：`webhook_provenance_test.go` 的 4 个测试；专项 `go test ... -run "TestWebhookCreatorHost|TestWebhookHostVerifier|TestLegacyWebhook|TestWebhookProvenanceMigration"` 通过（1.911s），`internal/commandcenter` 全包通过（52.494s）。
+
+## 3.3 FR-001 “取消”语义与实现（2026-12-01）
+
+“取消”按“终止并保留审计”落地，不是硬删除，也不与归档同义：
+
+- **语义**：`cancelled` 是终态；项目/工作区保留全部任务、消息、成果、事件和审计行，但停止新工作。`archived` 表示正常收尾后的只读留存；`cancelled` 表示中途终止。
+- **项目取消**：允许 `active|paused`，owner/operator，要求精确 `version`；级联取消所有非终态任务（包括 `blocked`、`ready`、`claimed`、`running`、`awaiting_review`、`cancel_requested`、`handoff`），释放已预留预算，清空 claimant/lease/人工控制；running execution 在同一事务内置为 `cancelled`，提交后 signal，不等待进程退出。
+- **工作区取消**：owner only，允许 `active|paused`；已归档项目保持 `archived`，其余项目逐个取消并级联任务，最后工作区置 `cancelled`。
+- **准入**：取消后 `requireProjectOpen` 同时拒绝 `archived` 与 `cancelled`；创建任务、认领、启动、执行、消息、Webhook、Adapter/Agent 注册等写入返回 `ErrLifecycle`；读取与历史审计保留。
+- **schema v20**：SQLite 不能原地改 CHECK，`widenLifecycleStates` 用“重建表 → 复制行 → 改名”将 `cc_project` / `cc_workspace` 的 `state` 扩为 `active|paused|archived|cancelled`。迁移在 `Open` 中临时关闭外键，提交前执行 `PRAGMA foreign_key_check`；v17 加列测试、v19 带任务的迁移测试均通过。
+- **HTTP**：新增 `POST /v1/projects/{project}/cancel`、`POST /v1/workspaces/{workspace}/cancel`，请求体 `{"version":N}`；生命周期拒绝仍映射 `409 {"error":"lifecycle"}`。
+- **边界**：v19 之前没有 allocation 的 legacy task 取消时跳过预算释放，不阻断整批取消（`TestProjectCancelToleratesLegacyTaskWithoutAllocation`）；没有新增硬删除接口。单任务 `Cancel` 与 `AcknowledgeCancellation(acknowledged=true)` 均已在同一事务内置终态该任务的 running execution 并在提交后 signal 停止进程（`TestTaskCancelStopsRunningExecution`、`TestCancellationAckStopsRunningExecution`）。工作区归档允许其下包含 `cancelled` 项目（只要全部项目为 `archived` 或 `cancelled` 终态即可，`TestWorkspaceArchiveAllowsCancelledProjectsWhileKeepingCancelledTerminal`），而 `cancelled` 项目/工作区自身仍不能再转为 `archived`（`ErrConflict`）。
+
+证据：`lifecycle_test.go` 的 `TestProjectCancelStopsWorkReleasesBudgetAndKeepsAudit`、`TestWorkspaceCancelCascadesOpenProjectsButKeepsArchivedOnes`、`TestCancelAuthorizationAndHTTPContract`、`TestProjectCancelToleratesLegacyTaskWithoutAllocation`、`TestLifecycleCancelledMigrationPreservesTaskGraph`、`TestHostRoutesExposeLifecycleCommands`、`TestHostSessionLifecycleCommandsEndToEnd`；`cancel_execution_test.go` 的 `TestProjectCancelStopsRunningExecution`；`routers/commandcenter_integration_test.go` 的 `TestCommandCenterHostSessionIntegration`（真实 Beego 路由 + 登录会话 + authz）。**2026-12-01 取消轮验证（host 路由补丁、host 端到端用例与 Beego 会话集成之后）**：8 项取消与 host 路由专项 PASS（`ok ... 3.390s`，其中真实子进程停止 2.18s、host 会话端到端 0.17s）；`TestCommandCenterHostSessionIntegration` PASS（2.91s，routers 包 8.947s）；整包 `go test ./internal/commandcenter -tags skipCi -count=1 -vet=off` PASS（60.676s，覆盖全部生命周期/取消测试）；全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` PASS（退出码 0，commandcenter 60.676s、routers 3.318s，本机串行总耗时 181.654s）；`go test -race ./internal/commandcenter ./routers -count=1 -tags skipCi -vet=off` PASS（205.863s / 13.959s，无 race 报告）；前端 `node --experimental-strip-types --test tests/command-center.test.mjs` 43/43 PASS；`gofmt -l internal/commandcenter` 无输出，`go vet ./internal/commandcenter`、`go build ./internal/commandcenter ./controllers ./routers` 均通过。此前记录的 55.284s / 53.175s / 169.128s 是新增端到端用例之前的旧结果，不再作为当前证据。Minor 批次后的最新全仓/race 数字见 §3.4。
+
+## 3.4 代码审查 Minor 加固批次（2026-12-01）
+
+本轮处理不需要产品决策的 Minor，不改 FR 状态表。先落地 7 项：
+
+- **m2 WebSocket 同源**：`NewHTTPHandler` 默认用 `allowedHostOrigin` 检查 `Origin`；`NewHostHTTPHandler` 在外层 public-origin/fetch-site 检查通过后才关闭内层检查，避免 TLS 终止代理被二次拒绝。`TestEventStreamOriginCheck` 覆盖跨源 403 与同源升级。
+- **m3 REST 严格输入**：`page` 拒绝重复 `after`/`limit`；`decode` 拒绝空体、`null` 与尾随 JSON。`TestHTTPContract`、`TestDecodeRejectsNullAndEmptyBodies` 覆盖。
+- **m4 约束分类**：`isUniqueViolation` 只把 UNIQUE 失败映射为 `ErrBusy`；`TestIsUniqueViolationOnlyMatchesUniqueness` 覆盖 UNIQUE/FK/CHECK/NOT NULL。
+- **m5 取消读回**：`CancelExecution` 提交后用 `context.WithoutCancel` 加 5 秒超时读回，客户端断开不再把已提交的取消报成失败；没有单独的断开时序测试。
+- **m7 超时溢出**：`TimeoutSeconds` 先与 `maxExecutionTimeout/time.Second` 比较再乘；`TestExecutionTimeoutBoundRejectsTooLong` 增加 `1<<62` 用例。
+- **m10 A2A 审计**：先 `projectInTokenWorkspace`，拒绝时审计空 project；`TestA2ARejectedProjectIsNotPersistedInAudit` 覆盖。
+- **m11 A2A task ID**：`derivedA2ATaskID` 已含 tenant/actor/kind/project/key；`TestA2ACreateTaskIsIdempotentAcrossActors` 覆盖不同 actor 同 key。
+
+收尾批次再处理 6 项：
+
+- **m8 local root 展示**：`LocalAdapterConfig` 增加 `resolved_root`；保留 lexical `root` 供 program 前缀校验，另存 `EvalSymlinks` 后的真实路径。`TestAdapterRegistrationValidationAndIsolation` 断言普通目录记录 resolved root；符号链接分支在本机因 Windows 权限 SKIP。
+- **m9 Webhook re-arm/CAS**：核对确认 M4 已有清空旧 `action/target_id/response` 和 `WHERE outcome='started'` 的 CAS；新增 `TestWebhookDeliveryRetryRearmsAndLateFinishCannotOverwrite` 覆盖重试清空旧字段与延迟 finish 不覆盖终态。
+- **m17 GitHub 事件 allowlist**：`parseWebhookPayload` 在解析前校验 `ping/issues/workflow_run/check_run`；`TestParseWebhookRejectsUnknownGitHubEvent` 覆盖未知事件 `ErrInvalid`。
+- **m18 取消后禁止新交付**：`AttachArtifactContent` 对 `Cancelled`/`Rejected` 返回 `ErrLifecycle`；`TestArtifactContentCannotFollowCancellation` 覆盖无内容残留。
+- **m19 只读健康详情**：`Adapters` 对无写权限角色同时清空 `credential_ref` 与 `health_detail`；`TestAdapterHealthFailsWhenProgramRemoved` 覆盖 viewer 只看到 `unhealthy`。
+- **m20 控制字符与缺失区分**：`validText` 拒绝除 `\n`/`\r`/`\t` 外的 C0 控制字符和 DEL；`storeTask` 在 0 行更新时区分 `ErrNotFound` 与 `ErrConflict`。`TestValidTextRejectsControlCharacters`、`TestCreateTaskRejectsControlCharacters`、`TestStoreTaskDistinguishesMissingRowFromVersionConflict` 覆盖。
+
+复核批次关闭剩余的 m1/m6/m12–m16：
+
+- **m1 回放与任务图上限**：`replayStates` 使用 `stateAfter` 键集游标、`MaxReplayStates=1000` 和多读一行检测截断，返回 `states_truncated`/`next_state_after`；`TaskGraphPage` 使用 `after`、`MaxGraphTasks=2000`，返回 `truncated`/`next_after`。`TestReplayStatesAndTaskGraphAreBoundedAndPaginated` 覆盖任务图两页推进、依赖边归属和 states 截断。
+- **m6 执行历史分页**：`ExecutionsPage` 把 `after` execution id 解析为创建秒，按 `(created_at, id)` 键集分页并多取一行检测截断，返回 `ExecutionPage{executions, next_after, truncated}`；`limit` 默认/上限均为 200。`Executions` 保留为默认首页的兼容入口；REST 路由返回新信封。`TestExecutionsPagePaginatesAndValidatesCursor` 覆盖 store 两页推进、缺失游标 404、非法 limit 和真实 HTTP handler 的信封字段。
+- **m12 前端轮换状态**：`applyAccessTokenRotation` 在同一次状态更新中把旧 token 标为 `revoked_at`、写 `grace_until`，再 upsert 新 token；页面随后后台重读服务端时钟。前端测试 `a successful rotation immediately revokes the old row and shows its grace deadline` 覆盖。
+- **m13 501 分类**：TypeScript/Python SDK 均把 501 映射为 `runtime_failure` 且 `retryable=false`；`501 is classified as runtime_failure and never retried`、`test_501_is_runtime_failure_and_not_retried` 覆盖。
+- **m14 响应上限**：TypeScript/Python SDK 与 Go client 均限制 4 MiB 并显式报错；`oversized responses fail explicitly without silent truncation`、`test_oversized_response_fails_explicitly`、`TestClientRejectsUnsafeURLsAndOversizedResponses` 覆盖。
+- **m15 URL 限制**：两套 SDK 与 Go client 拒绝 userinfo/query/fragment，非 loopback 要求 `https`；`baseUrl rejects userinfo and non-loopback http while allowing loopback http`、`test_base_url_rejects_userinfo_and_non_loopback_http`、`TestClientRejectsUnsafeURLsAndOversizedResponses` 覆盖。
+- **m16 前端事件校验**：`checkedEvents` 校验 protocol、sequence、event_id、trace_id、actor、type、created_at、task_id、task_version、state；`ProjectEvent` 不含 payload 字段。`event validation rejects malformed event protocol, type, task_id or state` 覆盖四类拒绝。
+
+验证：首批 6 项专项 PASS（`ok ... 3.851s`）；收尾批 8 项专项 PASS（`ok ... 4.365s`）；`internal/commandcenter` 整包 PASS（63.110s）；`routers` PASS（9.074s）；全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` 退出码 0（commandcenter 57.483s、routers 3.316s）；`go vet ./internal/commandcenter`、`go build ./internal/commandcenter ./controllers ./routers` 通过。`-race` 分两包重跑：`internal/commandcenter` PASS（170.527s），`routers` PASS（7.536s），无 race 报告；此前一次合并命令跑满 11 分钟被 `go test` 默认超时杀掉，随后单独重跑未复现，保留为不稳定记录。复核批：`TestExecutionsPagePaginatesAndValidatesCursor` PASS（4.665s）。m6 信封改造后最终回归：`internal/commandcenter` 整包 PASS（60.245s），`routers` PASS（8.858s），全仓退出码 0（commandcenter 57.487s、routers 3.269s），`go vet`/`go build` 通过；`-race` 分两包重跑（本机需 `CGO_ENABLED=1` 且 PATH 含 `C:\msys64\ucrt64\bin`）：commandcenter PASS（172.249s）、routers PASS（12.954s）。TypeScript SDK 22/22，Python SDK 31/31，前端最终 52/52，`tsc --noEmit` 通过。20 项 Minor 已全部关闭；M9 见 §3.5。
+
+## 3.5 M9 审计保留策略（2026-12-01，schema v21）
+
+- **热/冷分层**：schema v21 新增 `cc_mcp_call_archive`，字段包含原始 `sequence`、`tenant_id`、`token_id`、`token_hint`、`workspace_id`、`actor_id`、`tool`、`project_id`、`outcome`、`error_code`、`created_at` 与 `archived_at`。迁移只建表，不移动或删除已有行。
+- **保留窗口**：`cc_mcp_call` 热表保留 180 天；更早的行按 1000 行一批复制到归档表后再从热表删除。`cc_access_token` 元数据保留 365 天；只有已撤销或过期、且不再被热审计行引用的行才会删除。create/revoke/rotate 路径的 `pruneAccessTokenHistory` 也按 365 天判定，`MaxAccessTokenHistory` 只限制管理列表，不再按条数提前删除。归档行保留 `token_hint`，因此 token 元数据删除后冷证据仍可读。
+- **触发**：`beginMCPCall` 调用 `maybePruneAudit`，24 小时内最多执行一次；失败清空节流标记，下一次 MCP 调用重试。保留任务不在迁移/启动路径执行，不新增 HTTP 删除接口。
+- **测试**：`TestAuditRetentionArchivesOldCallsAndPrunesTokens` 覆盖 180 天归档、热审计 token 保留、无引用 token 删除、`token_hint` 与二次执行幂等；`TestAccessTokenHistoryPruningKeepsCurrentAndAudited` 覆盖 365 天内已撤销 token 不因条数被删；`TestAuditRetentionSchemaMigratesFromVersion20` 覆盖 v20→v21 建表且原有 `cc_mcp_call` 行保留。定向测试 PASS（0.17s / 0.11s / 1.12s）。
+- **最终回归**：全仓 `go test ./... -count=1 -vet=off -tags skipCi -p 1` 退出码 0（commandcenter 59.314s、routers 9.040s），`go vet`/`go build` 通过，`-race` PASS（224.783s / 13.291s），前端 52/52、TypeScript SDK 22/22、Python SDK 31/31。
+- **边界与冷存储迁移**：平台不自动删除 `cc_mcp_call_archive`；新增受控导出与游标确认清理原语（`Store.MCPCallArchive` / `Store.PurgeMCPCallArchive`，owner 专属 HTTP `GET /v1/workspaces/{workspace}/mcp-calls/archive` 与 `POST .../mcp-calls/archive/purge`，以及运维 CLI `ccctl audit-archive-export` / `ccctl audit-archive-purge`）。清理必须先完成只读导出与文件校验，且在事务内校验 `through_sequence`、`expected_count` 与规范 NDJSON SHA-256 `export_digest` 完全一致后才删除对应归档行并写 `audit.archive.purged` 治理事件（`TestMCPCallArchiveExportAndVerifiedPurge`）。
+
+## 3.6 产品/运维口径边界收口（2026-12-02）
+
+- **工作区归档兼容已取消项目**：`nonTerminalProjects` 允许所有项目处于 `archived` 或 `cancelled` 终态时归档工作区；已 `cancelled` 的项目/工作区本身保持终态不可转 `archived`。`TestWorkspaceArchiveAllowsCancelledProjectsWhileKeepingCancelledTerminal` 覆盖。
+- **单任务取消同步停止运行中执行**：`Cancel` 与 `AcknowledgeCancellation(acknowledged=true)` 通过 `cancelTaskExecutions` 在事务内将 `running` execution 置为 `cancelled`，提交后触发 `signalExecution` 终止进程；幂等重放不重复触发。`TestTaskCancelStopsRunningExecution`、`TestCancellationAckStopsRunningExecution` 覆盖。
+- **归档表冷存储搬迁原语**：`MCPCallArchive` 按 `sequence` 升序分页导出并计算确定性 SHA-256 摘要；`PurgeMCPCallArchive` 在事务内校验 `through_sequence + expected_count + export_digest` 全部匹配且写 `audit.archive.purged` 治理事件后再删除，不自动删档；`ccctl audit-archive-export` / `audit-archive-purge --verify-file` 提供离线冷备与防篡改校验闭环。`TestMCPCallArchiveExportAndVerifiedPurge` 覆盖。
+- **M3 启动提示与前端能力位**：`controllers/commandcenter.go` 在 `commandCenterSecretsDir` 未配置时输出 `logs.Warn` 启动提示；新增 `GET /v1/capabilities`（返回 `{"secret_store": bool}`，已挂载 `HostRoutes()`），工作台 `LiveWorkbench` / `WebhookPanel` 在初始化即锁定 HMAC 并展示提示，不必先失败一次。`TestHostCapabilitiesReportsSecretStore` 与前端测试 `capabilities, me, and admin token rotation checks fail closed` 覆盖。
+- **M10 管理员代轮换令牌确认提示**：工作台 `LiveWorkbench` 读取 `GET /v1/me` 后将 `currentActorID` 传入 `TokenPanel`；owner 轮换他人令牌时（`isAdminTokenRotation`），界面显示“将以成员 `<actor_id>` 身份签发并写审计”的警告并要求勾选确认框后才可提交。前端测试 `capabilities, me, and admin token rotation checks fail closed` 覆盖。
+- **2026-12-02 验证**：`gofmt -l internal/commandcenter controllers/commandcenter.go` 无输出；`go vet ./internal/commandcenter ./controllers ./routers` 与 `go build ./internal/commandcenter ./controllers ./routers ./cmd/ccctl` 通过；`go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1` 全部 PASS（`internal/commandcenter` 132.218s、`routers` 9.297s）；前端 `node --experimental-strip-types --test tests/command-center.test.mjs tests/command-center-app.test.mjs` 53/53 PASS、`tsc --noEmit` 与 ESLint 通过。本次未重跑 `-race`、全仓其余包、SDK 套件或真实浏览器渲染。
+
+## 3.7 FR-031 独立验收器（2026-12-02，schema v22）
+
+- **不可变规格与组合门禁**：`NewTask.Verifier` 在创建任务时校验并写入 `cc_task_verifier`（`RequireArtifactContent`、`MinArtifactBytes`、`RequiredEvidenceTerms`、可选 `AdapterCheck` 绑定工作区已启用且白名单登记的程序），任务读取（`GetTask`、`TaskGraphPage`）附带返回。
+- **两阶段执行与脱敏审计**：Human（`RoleReviewer`/`RoleOperator`/`Owner`）通过 `Store.VerifyTask` 或 `POST /v1/projects/{project}/tasks/{task}/verify` 执行验收。第一阶段在短事务内校验权限、幂等回执与规则并申请 adapter 并发槽位；若需运行 `AdapterCheck`，释放事务后通过 `runPlanWithLifecycle(..., durable=false)` 同期运行并走统一输出脱敏；第二阶段在事务内写入不可变 `cc_verification_record`（含检查明细、退出码、脱敏输出、耗时）及 `task.verified` / `task.verification_failed` 事件，并在 `TaskDeliverables.Verifications` 中可读。
+- **强制门禁与版本失效**：对带 `VerifierSpec` 的任务，`Review(approve=true)` 必须在 `cc_verification_record` 中存在绑定当前 `(task_version/artifact_version, artifact_hash)` 且 `passed = 1` 的记录，否则返回 `ErrVerification`（HTTP 409 `verification_failed`）；`RequestRevision` 后新版本的 `artifact_version` 即使内容与哈希完全一致也不继承旧验收结果。Mock 与 `RoleViewer` 调 `VerifyTask` 返回 `ErrDenied`；宿主 `HostRoutes()` 与 Web 工作台（`Backend.verifyTask`、任务详情规格展示、History 校验记录与“执行独立验收”按钮）已打通。
+
+## 3.8 FR-034 显式三层事实模型（2026-12-02）
+
+- **三层隔离模型**：`TaskFactModel`（`internal/commandcenter/facts.go`）在单次只读事务内将同一任务的事实严格划分为三层，互不混用信任等级：
+  1. `agent_claims`（`trust: "untrusted_agent_claim"`）：Agent/Mock 提交的 `cc_artifact_version` 声明及该任务下 `actor_kind = mock_harness` 的协作消息，遵守 `cc_message_redaction` 墓碑语义（已脱敏消息不返回正文与 payload），不包含人类消息。
+  2. `harness_events`（`trust: "platform_harness_event"`）：平台 `cc_event` 状态转移与 `cc_execution` 脱敏执行输出（不含凭证引用）。
+  3. `objective_evidence`（`trust: "verified_objective_evidence"`）：`cc_artifact_content` 读取时重算 SHA-256 并输出 `digest_matches`（字节篡改立即反映为 `false`）、独立验收器 `cc_verification_record` 与人工审批 `cc_review_record`。
+- **只读与边界**：`side_effects: false`，每组列表上限 `MaxTaskFactEntries = 200`（超限时设置 `truncated: true`）；路由 `GET /v1/projects/{project}/tasks/{task}/facts` 已加入 `HostRoutes()` 与 Web 工作台任务详情（`Backend.taskFacts` 与“三层事实验证模型”卡片）。
+
+## 3.9 ROADMAP 近端门禁独立进程互操作验证（2026-12-02）
+
+- **跨进程 Remote Connector（`sdk/adapter/cmd/cc-connector` + `TestOutOfProcessRemoteConnectorInterop`）**：独立 OS 进程监听本地随机端口、生成自签 ECDSA P-256 证书并计算 SPKI SHA-256，校验错误 pin 拒绝、健康协商通过、执行回传凭证脱敏、幂等重放与 FR-031 `VerifyTask` 远程检查闭环。
+- **跨进程 OTLP 接收端（`TestOutOfProcessOTLPCollectorInterop`）**：独立 OS 进程通过真实 TCP HTTP 接收 `ObservabilityForwarder` 导出的 `traces` 与 `metrics` JSON 文档，校验 Bearer 鉴权、结构完整性，且确认不包含执行输出文本。
+
+## 3.10 FR-023 可控重试与人工转派（2026-12-02，schema v23）
+
+- **状态机与预算口径**：`cc_task` 在 schema v23 新增 `attempt_no`（每次 `Claim` 自增）、`max_attempts`（1–5，默认 1）、`idempotent`（默认 false）、`assigned_claimant` 与 `failure_reason`。
+- **失败判定（`FailTask` / `POST .../fail`）**：仅 lease 持有 mock 可上报执行失败并终止运行中 `cc_execution`。只有建任务时声明 `idempotent=true` 且 `attempt_no < max_attempts` 才允许进入 `failed_retryable`，通过 `consumeReservedBudget` 扣除已用额度并沿用剩余预留预算；否则进入终态 `failed_terminal` 并释放全部剩余预留预算。
+- **重试与转派（`RetryTask` / `ReassignTask`）**：Human（owner/operator）可将 `failed_retryable` 重置为 `ready`（不重复预扣预算、同 `trace_id`、`Claim` 推进 `attempt_no`）；`ReassignTask`（`POST .../reassign`）允许对 `ready`/`claimed`/`running`/`failed_retryable` 终止运行中执行并指定同项目已注册且活跃的 `target_actor`，不能绕过 `handoff` 或 `cancel_requested`。`/retry` 与 `/reassign` 已挂载 `HostRoutes()` 与 Web 工作台，并纳入 `Attention` 投影。
+
+## 3.11 v23 阶段工作区复核（2026-12-02，历史快照）
+
+- `go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1`：两个包均 PASS（`internal/commandcenter` 62.943s，`routers` 8.719s）。
+- `node --experimental-strip-types --test web/tests/command-center.test.mjs web/tests/command-center-app.test.mjs`：56/56 PASS；本地 TypeScript 编译器执行 `tsc --noEmit -p web/tsconfig.json`：PASS。
+- `go test ./sdk/... -tags skipCi -count=1 -vet=off -p 1`：`sdk/adapter` PASS，`sdk/adapter/cmd/cc-connector` 无测试文件；这不是完整 Python/TypeScript SDK 套件的本轮复跑。
+- 本轮没有重跑全仓 `go test ./...`、`-race`、ESLint、生产构建、真实浏览器/屏幕阅读器、真实 SSH、外部 connector 部署或生产 OTLP collector；这些仍不能标记为本轮已验证。
+
+## 3.12 本次确认的 CLI Harness 设计与实现（2026-12-02，schema v24 验证快照）
+
+本节记录用户确认的 CLI Harness 边界的当前落地情况（`cli_isolation.go`、`cli_contract.go`、`subscription_quota.go`、`runtime_local.go`、`runtime_store.go`、`cli_adapter_test.go`）：
+
+1. **进程级 Runtime Home 隔离与目录 Denylist**：`LocalAdapterConfig.RuntimeHome`（缺省时每次执行分配临时隔离目录并在结束后清理）通过 `isolatedEnvironment` 将 `HOME`、`USERPROFILE`、`XDG_*`、`APPDATA`、`LOCALAPPDATA`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`GEMINI_CLI_HOME`、`TMPDIR` 全量隔离，不再继承宿主 `HOME`。`validateAdapterSecurityPaths` 与 `validateExecutionArgv` 对工作区 root、program、runtime home、`DirectorySecretResolver` 密钥目录及运行参数施加显式 denylist，拒绝 `.codex`/`.claude`/`.ssh`/`.aws`/`.gnupg`/`.config/gh`/浏览器 profile/`auth.json`/Secret Store 等路径（`TestAdapterCredentialHomeIsolation`、`TestWorkspaceAllowlistExcludesCredentialDirectories`）。独立 OS 用户/容器 UID 隔离仍由部署宿主负责，属发布门禁。
+2. **订阅级并发与可观察用量配额（`cc_subscription_quota`）**：Adapter 可声明 `SubscriptionID` 与 `SubscriptionMaxConcurrency`；人类写角色可通过 `SetSubscriptionQuota` / `POST /v1/workspaces/{workspace}/subscriptions/{subscription}/quota` 配置跨 Adapter 共享的 `max_concurrency`（1–8）、`max_calls_per_day`、`max_rounds_per_task`、`max_duration_ms_per_day` 与 `max_tasks_per_day`。运行时分别持有订阅槽位与 Adapter 槽位，防止多个 Adapter 绕过同一订阅并发上限；每次执行记录结构化或带 `estimated: true` 标记的 `CLIUsage`（`TestSubscriptionConcurrencyLimit`、`TestSubscriptionDailyAndRoundQuotasAndHTTPContract`）。
+3. **非失败的 `auth_required` / `quota_exhausted` 健康状态与人工恢复**：健康检查（`CheckAdapterHealth`）与执行落盘（`finishExecution`）在命中 `quota_exhausted` / `rate_limit` 或 `auth_required` 时将 Adapter 健康置为 `HealthQuotaExhausted`（记录 `health_retry_after` 与 `health_error_class`）或 `HealthAuthRequired` 并阻止后续敏感执行（`ErrQuotaExhausted` / `ErrAuthRequired`），在人工排障或终端重新登录后通过显式健康探测才重新恢复 `healthy`（`TestAdapterHealthAuthRequiredAndQuotaRecovery`、`TestHumanLoginRecoveryDoesNotAutomateLogin`）。新增 `Store.DeferTaskOnQuota`（`POST /v1/projects/{project}/tasks/{task}/defer-quota`）可在不增加 `attempt_no`、不产生失败成果、不扣减预算的前提下把任务退回 `ready`，`Attention` 投影将此类执行标记为 `adapter_quota_exhausted` / `adapter_auth_required` 告警而非 `execution_failed`（`TestQuotaExhaustedIsNotTaskFailure`）。
+4. **CLI 版本锁定与脱敏输出契约夹具**：`CLIAdapterContract`（`cli_name`、`locked_version`、`output_protocol: "cc-cli-v1"`、`require_structured_output`、`version_args`）配合 `testdata/cli_fixtures/` 下的 5 份脱敏夹具，验证正常执行、认证失败、额度限制、版本漂移及启用强制结构化输出时的格式漂移按照契约 fail closed（`TestAdapterCLIVersionContractFixtures`、`TestCLIAdapterMigrationFromVersion23`）。
+
+**补充核验边界（代码与测试）：** 九个 CLI 专项测试于本轮实际执行，9/9 PASS（11.853s，含 v23→v24 迁移）。`runtime_home` 和路径约束不是 OS 强隔离；测试使用合成进程与测试文件，不读取真实用户凭证。额度退回保持现有 `attempt_no`，后续首次 `Claim` 消费 `quota_deferred` 时不再自增 `attempt_no`（`TestQuotaExhaustedIsNotTaskFailure`、`TestQuotaDeferralRequiresEvidenceAndSingleUsePerAttempt`）；该豁免现在要求真实配额失败证据且每个 attempt 只能用一次。日配额是 UTC 窗口下执行准入与结束结算的本地统计，不是实时供应商余额或精确硬限额。订阅共享范围是 workspace 和本进程；订阅管理及告警的完整 Web/SDK 操作体验没有专项端到端验证。
+
+## 3.13 v25 单任务配额与完整重试豁免（2026-12-02，schema v25）
+
+在 schema v24 基础上补齐两项 `FR-054` / `FR-023` 缺口（`schema.go`、`store.go`、`types.go`、`runtime_types.go`、`retry.go`、`subscription_quota.go`、`cli_adapter_test.go`）：
+
+1. **单任务累计调用/耗时配额**：`cc_subscription_quota` 新增 `max_calls_per_task` 与 `max_duration_ms_per_task`；`checkSubscriptionAdmissionInTx` 在准入阶段统计同一任务下该订阅的非 `quota_exhausted`/`auth_required` 历史执行累计调用次数与耗时，超限返回 `ErrQuotaExhausted`（`TestSubscriptionPerTaskCallAndDurationQuotas`、`TestCLIAdapterMigrationFromVersion23` 覆盖 v23→v25 升级）。
+2. **完整重试豁免与冷却转派**：`cc_task` 新增 `quota_deferred` 与 `deferred_until`；`DeferTaskOnQuota` 写入退避标记与冷却截止时间（不改 `attempt_no`），未转派且处于 `deferred_until` 冷却期内的 `Claim` 返回 `ErrQuotaExhausted`，冷却后或经 `ReassignTask` 清除 `deferred_until` 后首次 `Claim` 消费 `quota_deferred` 而不自增 `attempt_no`；`FailTask` 显式拒绝 `quota_exhausted`/`rate_limit`/`auth_required` 错误类别（`TestQuotaExhaustedIsNotTaskFailure`、`TestSubscriptionPerTaskCallAndDurationQuotas`）。
+3. **范围边界**：独立 OS 用户/容器强隔离、真实外部 CLI 二进制联调、后台自动恢复定时调度与跨副本分布式配额仍未实现或未验证，不受 schema 升级替代。
+
+## 3.14 2026-12-02 代码审查修复（schema 仍为 v25）
+
+对照 `CODE_REVIEW_Command_Center_2026-12-02.md` 修复 4 个 Major 与 7 个 Minor，未新增数据库 schema 版本：
+
+1. **M1 验收器配额计费**：`VerifyTask` 的 AdapterCheck 在 Phase 2 事务中调用 `recordSubscriptionUsageInTx`，与执行路径同口径。证据：`TestVerifierAdapterCheckChargesSubscriptionQuota`（`max_calls_per_day=1` 时第二次验收返回 `ErrQuotaExhausted`，`calls_today=1`）。
+2. **M2 槽位等待不占数据库连接**：`adapterSlotLimits` 用短事务读取并发参数，`beginExecution` 与 `VerifyTask` 在事务外获取 Adapter 槽位，并在主事务内校验参数未被并发修改。证据：`TestQueuedAdapterSlotDoesNotBlockDatabase`（排队等待期间 `SELECT 1` 在 1 秒内返回）。
+3. **M3 重试豁免证据与次数限制**：`DeferTaskOnQuota` 要求同任务存在 `ExecutionQuotaExhausted` 且错误类别匹配的终态执行记录，并用治理事件按 `attempt_no` 限制每次 attempt 最多豁免一次；`RetryAfter` 限制在 24 小时内。证据：`TestQuotaDeferralRequiresEvidenceAndSingleUsePerAttempt`。
+4. **M4 Web 工作台**：Task 类型与响应校验新增 `quota_deferred`/`deferred_until`，任务干预区新增“按配额退回就绪”按钮；证据：`tests/command-center.test.mjs` 的 defer 命令测试与 `tsc --noEmit`。
+5. **Minor**：脱敏消息不再占用轮次额度；跨 UTC 日界按准入日结算；CLI 契约支持显式 `Program` 并校验其属于程序白名单；CLI 信封多行扫描跳过非法前缀行；OTLP 转发器按 trace 游标增量导出且空 token 不发送 Authorization 头。
+
+## 3.15 阶段 5 面板无障碍增量（2026-12-02）
+
+- 注意力、回放、可观测性与设备投递面板使用语义化标题及一致的子标题层级，装饰图标从辅助技术朗读中隐藏；注意力和设备加载过程增加 `role="status"` / `aria-live="polite"` 反馈。设备面板在初次加载及失败时不再将空数组误呈现为已确认无设备。
+- 证据：`web/tests/command-center-a11y.test.mjs` 的 `Phase 5 panels expose semantic headings, decorative icons, and announced loading states`（先红后绿）；`npm run test:command-center` 60/60 PASS，`npm run typecheck`、`npm run lint` 与 `npm run build` 退出码 0（Vite 20.78s）。
+- 本轮仅改变 UI 展示与源码契约，不修改权限、API、状态机、数据库或回放语义。源代码级回归不等于真实屏幕阅读器、浏览器渲染或真机验收；门禁 #2 保持开放。
+
+## 3.16 阶段 5 浏览器视口验收工具（2026-12-02）
+
+- 开发专用响应式预览已补齐合成 viewer 身份、注意力、设备指针、分游标回放、OTLP 指标/追踪及事实模型；所有数据仍为本地合成，只允许同源 GET，不连接真实后端。
+- `TestCommandCenterResponsivePanelsInBrowser` 位于独立 `internal/commandcenter/browsertest` 集成包，使用已有 chromedp 依赖构建临时 fixture、启动回环 HTTP 服务及临时浏览器配置，断言 390/768/1280 CSS 像素下的布局、控件尺寸、键盘导航和四面板有数据渲染。该测试不带 `skipCi` 时才运行。
+- 已实际复跑：前端 62/62 PASS（含本轮 `responsive fixture serves populated Phase 5 records through the real client and stays read-only` 与工作树同期新增的 Agent Runtime 客户端契约），`npm run typecheck` PASS。Chromium 集成测试在导航处超时/取消，临时构建、HTTP 预检及浏览器会话初始化成功，但直接 CDP 导航仍超时；现有独立最小渲染测试 `TestChromedpRendersLocalPage` 也超时。不计为浏览器验收通过，详见 `docs/testing.md` §3.8。真实设备及屏幕阅读器均未验证。
+
+## 3.17 FR-010 同一 Agent 身份跨运行时绑定与切换（2026-12-02，schema v26）
+
+- 存储与领域模型：`internal/commandcenter/schema.go` 与 `store.go` 升级至 schema v26（`cc_agent_runtime`，关联 `cc_agent_identity` 与 `cc_workspace`）；`agent_runtime.go` 实现 `AgentRuntime`、`BindAgentRuntime`、`SwitchAgentRuntime` 与 `requireAgentRuntimeMutable`，校验允许列表、工作区适配器、乐观并发 `version` 与 `operation_id` 幂等，并在存在同身份 `ExecutionRunning`（`ErrConflict`）或认领任务处于 `Handoff`（`ErrDenied`）时拒绝绑定或切换。
+- 执行校验与向后兼容：`governance.go` 的 `Agents` 查询左连接 `cc_agent_runtime` 投影运行时字段；`runtime_store.go` 的 `beginExecution` 调用 `checkAgentExecutionRuntimeInTx`，已绑定的身份仅允许在当前 `active_adapter_id`（且位于 `allowed_adapters` 内）执行，越界返回 `ErrDenied`；未绑定的历史/测试夹具身份保持兼容。
+- HTTP 与前端契约：`http.go` 新增 `GET/POST /v1/workspaces/{workspace}/agents/{agent}/runtime` 与 `POST /v1/workspaces/{workspace}/agents/{agent}/runtime/switch`；`host.go` 将两条代理运行时路由纳入 `HostRoutes()`，同时保持 `/adapters` 路由排除在 `HostRoutes()` 之外（由 `TestHostRoutesExcludeExecutionPlane` 保护）。`web/src/lib/command-center.ts`、`web/src/backend/CommandCenterBackend.ts` 与 `web/src/pages/CommandCenterPage.tsx` 提供 fail-closed 校验与工作台切换控件 `AgentRuntimeSwitch`。
+- 证据：见 `docs/testing.md` §3.9（全仓 Go CI 门禁、`web` 62/62 + `typecheck` + `lint` + 生产构建、TypeScript SDK 22/22、Python SDK 31/31）。真实 SSH/CLI 宿主机、真实浏览器渲染矩阵及 Windows `-race` 仍未验证。
+
+## 3.18 TypeScript SDK 本地 npm 打包验收（2026-12-02）
+
+- `sdk/typescript/package.json` 的公开入口从源码 TS 切换为 `dist/index.js` / `dist/index.d.ts`；`tsconfig.build.json` 输出编译 JS 与声明，`prepack` 自动编译并复制仓库 `LICENSE`、`NOTICE`，包文件白名单只容许上述四项与 README/manifest。仍为 ESM、零运行时依赖、`private: true`，未发布任何 registry。
+- `sdk/typescript/tests/package.test.mjs` 的 `npm tarball installs offline and supports native ESM and TypeScript consumers` 首次运行因旧包只有源码和测试文件而失败，修复后实际 `npm pack`、离线安装、普通 Node ESM 导入、合成只读 API 调用、版本匹配、许可证字节一致性及独立 NodeNext TS 消费编译全部通过。SDK 原有 22/22 单测与 `typecheck` 也通过（见 `docs/testing.md` §3.10）。
+- `.github/workflows/sdk-conformance.yml` 已配置该打包验收步骤；真实 Actions 未触发，本轮不验证 Python wheel、外部 Go 模块消费或实际 npm/PyPI 发布，门禁 #6 仍开放。
+
+## 3.19 Python SDK Wheel 本地安装验收（2026-12-02）
+
+- `sdk/python/pyproject.toml` 增加 README 与明确许可证文件清单，目录内随包携带仓库 `LICENSE` / `NOTICE` 的完整副本，零运行时依赖及 Python >=3.9 约束保持不变。未升级声明的 setuptools 最低版本；CI 固定现有已测试的 setuptools 83.0.0 构建工具。
+- `sdk/python/tests/package_test.py` 的 `test_wheel_installs_offline_in_isolated_consumer` 首次因旧 Wheel 缺少 README 元数据失败，修复后实际构建 `py3-none-any` Wheel，核验包内容、README、版本/依赖元数据、许可证及 NOTICE 与根文件一致，在全新临时 venv 离线安装并以 `-I` 导入已安装 SDK，合成只读 API 调用通过（26.797s）。原有 Python SDK 31/31 单测通过，见 `docs/testing.md` §3.11。
+- `.github/workflows/sdk-conformance.yml` 已配置构建验收，未触发真实 Actions、未上传 npm/PyPI、未验证外部 Go 模块安装；门禁 #6 仍开放。
+
+## 3.20 Go Adapter SDK 独立模块消费验收（2026-12-02）
+
+- `sdk/adapter/testdata/external-consumer` 是独立 Go module，使用公开的 `adapter.Config`、`Handler`、`ExecutorFunc`、`ProtocolVersion`，只使用合成配置创建 Handler 并退出，不监听、不调用 executor、不启动运行时。
+- `sdk/adapter/consumer_test.go` 的 `TestExternalGoAdapterConsumerBuildsOffline` 复制夹具至临时目录，使用本地 `replace` 指向当前 checkout，禁用 Go workspace、模块下载/直接 VCS 查找并使用空模块缓存，`-mod=readonly` 验证模块解析和仅标准库的依赖图，实际构建并启动消费程序。专项 PASS（13.64s）；Adapter 8/8 全部 PASS（7.095s 包耗时），详见 `docs/testing.md` §3.12。
+- `.github/workflows/sdk-conformance.yml` 已配置 Go Adapter 完整测试；npm、Python、Go 的本地分发/消费形态均有验收，但没有实际发布 Go module tag、上传 npm/PyPI 或跑目标分支 Actions。门禁 #6 仍开放。
+
+## 3.21 浏览器发布门禁的独立 CI 与验收证据（2026-12-02）
+
+- 新增 `.github/workflows/command-center-browser.yml`，独立于 `skipCi` 的常规 CI 子集；相关文件变更或手动触发时显式探测 Chromium、安装锁定前端依赖，执行 `TestCommandCenterResponsivePanelsInBrowser -count=1 -json` 并保留 JSONL 日志。
+- `web/scripts/check-command-center-browser-evidence.mjs` 要求指定包、父测试与 390/768/1280 三个子测试均有完整 `run` / `pass` 事件，拒绝缺失、跳过、失败、重复、乱序、畸形或其他包的输出；CLI 失败退出非零。`web/tests/command-center-browser-evidence.test.mjs` 五项通过，已加入正常前端测试命令。
+- 证据：前端 68/68 PASS（新增五项证据校验，以及同期工作树新增一项条件门客户端契约），TypeScript、ESLint 及工作流 YAML 解析通过。该工作流尚未在目标分支触发，真实 Chromium 渲染、真实设备及屏幕阅读器仍未验收；未修改治理、权限、运行时或 `skipCi` 行为。
+- 2026-12-03 复验：当前前端 72/72 PASS、TypeScript 退出码 0；独立 Chromium 集成测试两次均在启动浏览器时 FAIL（合成 fixture 构建及 HTTP 预检已成功），没有三视口 DOM 证据；另一次回环预览连接超时，未获得人工渲染证据。详见 `docs/testing.md` §3.8。发布门禁 #2 仍开放，未新增 FR 完成项。
+
+## 3.22 FR-020 任务图条件门与发布前统一回归（2026-12-02，schema v27）
+
+- 存储与领域模型：`internal/commandcenter/schema.go` 与 `store.go` 升级至 schema v27（`cc_dependency.condition`，默认 `on_completed`，`migrate()` 对最小夹具库做 `tableExists("cc_dependency")` 保护）；新增 `dependency_gates.go`，支持 `on_completed`、`on_failed_terminal`、`on_cancelled`、`on_any_terminal` 四类终态条件门，并通过 `NewTask.DependencyGates` 与 `Dependency.Condition` 保持向后兼容。
+- 确定性求值与死分支清理：`CreateTask` 在写入前校验条件枚举、去重、全图 DAG 环检测并拦截已不可满足的死分支（`ErrConflict`，不预留预算）；任务进入终态（`completed`/`failed_terminal`/`cancelled`）时，`resolveDependents` 在同一事务内按队列迭代求值：条件全部满足则解锁 `ready`，任一条件永久不可满足则自动转 `cancelled`、释放预留预算并继续向下游级联传播（`rejected` 非终态，不触发自动取消）。
+- 前端与回归证据：`web/src/lib/command-center.ts`、`CommandCenterBackend.ts` 与 `CommandCenterPage.tsx` 支持 `dependency_gates` 校验、任务图条件标签展示与建任务条件门选择。发布前统一回归证据见 `docs/testing.md` §3.14（全仓 Go CI 门禁退出码 0，`internal/commandcenter` 88.093s、`routers` 3.328s、`sdk/adapter` 5.455s；Web 68/68 PASS + 生产构建 38.29s；TypeScript SDK 22/22；Python SDK 31/31）。后续全局审查遗留项（含派生转移审计主体 M1、CI `-race` 超时 M2、测试墙钟抖动 M3 及 m1–m6）见 `CODE_REVIEW_Command_Center_2026-12-02-global.md`。
+
+## 3.23 组织治理创新调研（2026-12-03，拟定方案）
+
+对应 [创新与模块复用调研](docs/innovation-reuse-study.md)。本轮读取 `store.go`、`agent_runtime.go`、`dependency_gates.go`、`verifier.go`、`facts.go` 等本机源码与命名测试，确认当前 schema v27、现有身份绑定和条件门是可复用基础。并未修改代码或复跑测试，不新增“完成”状态或重新计算 32 条 FR 的完成情况。完整协作契约、跨 Harness 检查点迁移、协作文件/接口冲突诊断、能力画像、组织学习和组织模拟器仍属于方案研究；现有转派、审查失效或 Mock 基准不能作为它们的完成证明。新协议及优先级须按 AGENTS §5、§8 另行确认。
+
+## 3.24 阶段 5 可观测性面板加载与失败反馈（2026-12-03）
+
+- `web/src/pages/CommandCenterPage.tsx` 的 `ObservabilityPanel` 分离指标和追踪读取状态，分别处理 loading / success / error，任一请求未结束时保持全局重新加载禁用，追踪翻页只读取追踪。取消后的请求不更新展示状态。
+- `ObservabilityResult` 将等待、告警、成功空集和成功非空集分开渲染；加载失败不再同时宣称没有数据。
+- 证据：`web/tests/command-center-a11y.test.mjs` 的 `Observability results distinguish loading, failure, empty success, and populated success` 与 `Observability tracks independent requests and keeps reload pending until both settle`；前端 70/70 PASS、TypeScript、ESLint 和生产构建通过，见 `docs/testing.md` §3.15。
+- 不新增 FR 完成项、不改变权限、治理、运行时或 API；真实渲染、屏幕阅读器及实体设备验收仍未完成，发布门禁 #2 保持开放。
+
+## 3.25 阶段 5 回放面板查询结果归属与游标反馈（2026-12-03）
+
+- `web/src/pages/CommandCenterPage.tsx` 的 `ReplayPanel` 使用查询标识绑定成功结果和失败反馈，防止修改范围、游标、分页或刷新时显示旧数据；无效游标不发请求且隐藏旧结果。输入声明安全整数上限、`aria-invalid` 与错误描述，初次加载即显示等待状态。
+- 证据：`web/tests/command-center-a11y.test.mjs` 中 `Replay view only presents settled results belonging to the current query`、`Replay cursor feedback is associated with the input and invalid queries hide stale content`；前端 72/72 PASS、TypeScript、ESLint、生产构建通过（`docs/testing.md` §3.16）。
+- 仅改变 Web 展示与输入反馈，服务端、回放 API 与零副作用约束不变。真实设备、渲染与辅助技术验收仍开放。
+
+## 3.26 2026-12-03 全局代码审查修复第一批（M2、m4、m6 格式）
+
+对应 `CODE_REVIEW_Command_Center_2026-12-02-global.md` 中不涉及 AGENTS §2/§5.3 语义变更的三项修复：
+
+- **m4 接管锁在 `cancel_requested` 下拦截运行时切换**：`internal/commandcenter/agent_runtime.go` 的 `requireAgentRuntimeMutable` 由检查 `t.state='handoff'` 改为校验 `t.control_owner<>'' AND t.control_lease_id<>''`（与 `sessionControlHeld` 一致）。新增 `agent_runtime_test.go: TestAgentRuntimeSwitchBlockedDuringCancelRequestedHandoff`（先复现失败，修复后通过），验证 `TakeControl → RequestCancel` 后切换/重绑运行时返回 `ErrDenied`，`ReleaseControl` 后恢复可切换。
+- **M2 CI `-race` 超时防护**：`.github/workflows/build.yml` 第 45 行改为 `go test -race -timeout 30m -count=1 ./internal/commandcenter`（本机 Windows `-race` 未跑，目标分支 CI 尚未触发）。
+- **m6 `verifier.go` 格式对齐**：已执行 `gofmt -w`，`gofmt -l internal/commandcenter` 无输出。
+- **验证**：`go vet ./internal/commandcenter ./controllers ./routers`、`go build ./internal/commandcenter ./controllers ./routers ./cmd/ccctl` 退出码 0；`TestAgentRuntime*` 5/5 PASS（6.714s）；`go test ./internal/commandcenter ./routers -tags skipCi -count=1 -vet=off -p 1` 全部 PASS（`internal/commandcenter` 105.119s、`routers` 9.883s）。`M1`、`M3`（待用户确认）与 `m1`、`m2`、`m3`、`m5`、`m6`（临时文件清理）仍保持待处理。
+
+## 3.27 五项高优先级治理与模型补齐（2026-12-03，schema v28–v30）
+
+按用户确认的 1–5 顺序完成以下五个小增量：
+
+1. **FR-052 撤销授权后的在途终止**：`lifecycle.go` 抽取共享 `cancelWorkspaceExecutions`/`cancelExecutionTargets`，`DisableAgent` 与 `DisableAdapter` 在同一事务内置 `cancelled` 所有相关 `running` `cc_execution`、写入 `task.execution_cancel_requested` 并在提交后调用 `signalExecution` 终止进程（幂等重放不重复触发）。证据：`cancel_execution_test.go` 的 `TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`。
+2. **M1 依赖派生操作的平台审计归属**：`types.go` 新增内部专用 `platformPrincipal`（`platform:state-machine`，外部 `authorize()` 不可冒充）；`dependency_gates.go` 的 `resolveDependents` 使用 `platform:state-machine` 执行下游预算释放、状态更新、写入 `FailureReason` 与发布 `task.cancelled`/`task.ready`。证据：`dependency_gates_test.go: TestDerivedDependencyTransitionsUsePlatformActor`。
+3. **m1 历史依赖数据迁移对账（schema v28）**：`store.go` 在 `version < 28` 调用 `reconcileBlockedTasksInTx`，对 `active`/`paused` 项目中仍处于 `blocked` 的历史任务按固定点迭代重求值条件门、自动取消不可满足死分支并释放预留预算（归属 `platform:state-machine`），`archived`/`cancelled` 项目保持只读。证据：`dependency_gates_test.go: TestMigrationReconcilesHistoricalBlockedTasks`（全部 17 项迁移测试通过）。
+4. **协作轮数硬限制与无限协作验收（schema v29）**：`cc_task` 新增 `max_rounds`（默认/上限 `100`，可通过 `NewTask.MaxRounds` 在 `1–100` 配置）；`messages.go` 抽出 `countActiveTaskMessagesInTx` 与 `subscription_quota.go` 共用，在 `SendMessage` 事务内强制拦截超限任务消息（含 Mock 无任务项目消息安全上限 `500`），已脱敏消息不占额度。证据：`fixtures_test.go: TestMockHarnessFailureFixtures/unbounded_coordination_requests` 与 `messages_test.go: TestTaskCollaborationRoundLimitBlocksInfiniteRequests`。
+5. **FR-012 Agent 动态角色领域模型（schema v30）**：新增 `cc_role`、`cc_agent_role` 与 `agent_role.go`，实现工作区角色 CRUD、版本化动态绑定/解绑（复用 `requireAgentRuntimeMutable` 拦截运行中与人工接管/取消持锁期变更）、`Claim` 预算与输入契约校验、`beginExecution` 工具白名单校验、`SubmitResult` 输出契约校验、`Agents` 列表角色投影，以及 REST/`HostRoutes()` 四个端点。证据：`agent_role_test.go` 五项测试。
+
+## 3.28 SDK 契约 CI 触发范围（2026-12-03）
+
+- `.github/workflows/sdk-conformance.yml` 的 PR 触发不再按文件过滤；push 会覆盖原 SDK 路径、全部 Go 源码、模块依赖、发包许可证/NOTICE 和 workflow 自身。既有 job 与命令保持不变。
+- 证据：`web/tests/command-center-browser-evidence.test.mjs` 新增 `SDK conformance runs for every PR and backend, dependency, or packaging changes on push`，实现前 FAIL、修复后 PASS；前端 73/73、YAML 配置解析通过（`docs/testing.md` §3.17）。
+- CI 执行配置补强：SDK 增加手动触发及显式 job 超时、Go 版本对齐；Build 的常规 Go 测试增加无缓存、串行与显式超时参数，保留原 race 覆盖。证据：`CI test execution has explicit time limits and fresh serial Go coverage` 与专项文件共 7/7 PASS，另核验 11 项 YAML 配置契约（`docs/testing.md` §3.17）。
+- 仅收口 CI 配置覆盖范围，无 API 或 FR 状态变化；M2 已配置扩展超时，M3 仍待确认，真实目标分支 CI 与发布门禁 #4 保持开放。
+
+## 3.29 角色转派校验、审查 M3/m2/m5/m6 闭环与发布前复验（2026-12-03）
+
+- **人工转派角色约束校验（FR-012 / FR-023）**：`retry.go` 的 `ReassignTask` 在验证目标活跃身份后调用 `checkAgentClaimRoleInTx`，阻止将超预算或违反目标角色输入契约的任务提前转派给受限 Agent。证据：`agent_role_test.go: TestReassignTaskEnforcesTargetAgentRoleConstraints`（先复现 FAIL、修复后 PASS）。
+- **M3 确定性验证闭环**：`cli_adapter_test.go` 的 `TestSubscriptionPerTaskCallAndDurationQuotas` 使用测试注入的合成测量时长验证单任务双上限配额累计，本轮 `-count=5` 5/5 PASS（7.335s）。
+- **m2 多面支持 `dependency_gates` 与 `max_rounds`**：MCP `task.create`（`mcp.go`）、A2A `POST /v1/a2a/tasks`（`a2a.go` / `client.go`）、TypeScript SDK（`sdk/typescript/src/index.ts` `DependencyGate`/`maxRounds` 客户端先验校验）与 Python SDK（`sdk/python/src/openagent_command_center/__init__.py` `dependency_gates`/`max_rounds` 先验校验）均已对齐实现。证据：`mcp_test.go: TestMCPTaskCreateDependencyGates`、`webhook_test.go: TestA2ACreateTaskDependencyGates`、TS SDK 23/23 PASS、Python SDK 32/32 PASS。
+- **m5 Web 级联取消不可逆影响提示**：`web/src/lib/command-center.ts` 新增 `countCascadeCancelDependents`，仅对 `blocked` 下游且条件在取消后永久不可满足（`on_completed`/`on_failed_terminal`）的任务做去重 BFS 计数；`CommandCenterPage.tsx` 的 `TaskIntervention` 在“请求取消”/“强制取消”出现时按影响数展示中英文不可逆预警条。证据：`web/tests/command-center.test.mjs` 新增 `countCascadeCancelDependents counts only blocked downstream tasks whose gates become unsatisfiable`，前端 76/76 PASS。
+- **m6 临时文件清理与 `.gitignore` 收口**：清理根目录历史 `.tmp-*` 临时文件（保留 `docs/testing.md` 引用 SHA-256 的 6 份证据日志），`.gitignore` 新增 `.tmp-*` 忽略规则；`gofmt -l internal/commandcenter` 无输出。`m3`（Web 仅切换运行时、绑定仍经 API，受 `TestHostRoutesExcludeExecutionPlane` 刻意隔离）按既有设计保持 API 闭环；提交阶段按 AGENTS §3 将上游文件修改单独拆分为 `[upstream-touch]` 提交。
+- **发布前本地最终回归**：本机最终全仓回归与真实环境阻塞项见 `docs/testing.md` §3.19（Go CI 门禁 `26 ok / 0 SKIP / 0 FAIL`、Web `77/77 PASS` + 构建通过、TS SDK `23/23 PASS` + 打包验证通过、Python SDK `32/32 PASS`、`routers` 全包 `-race` PASS、新增并发/撤权路径定向 `-race` `3/3 PASS`；仍阻塞/未验收项为本机 Chromium 启动失败导致的 `browsertest`/`TestChromedpRendersLocalPage` FAIL、本机缺少 `setuptools.build_meta` 导致的 Python wheel 打包失败、Windows 全包 `commandcenter -race` TSan 地址映射错误，以及目标分支远程 CI 与真实 SSH/CLI/外部 OTLP 环境）。
+
+## 3.30 创新复用增量 A：只读契约边界与证据映射诊断（2026-12-03）
+
+- **获批范围与合规边界**：按 `docs/innovation-reuse-study.md` §3.4.1 与 §5 增量 A，以 **Apache-2.0 纯 Go 洁净逻辑复用**落地只读诊断层；未引入第三方依赖或 Python 运行时，未导入任何 Multica/CodexHost 源码，未修改数据库 schema（保持 v30）、未新增写面 API、未修改状态机或削弱九条不变量。
+- **团队模板契约边界与只读图投影（`internal/teamtemplate`）**：
+  - `internal/teamtemplate/teamtemplate.go` 与 `internal/teamtemplate/contracts.go` 扩展向后兼容的可选契约字段（`evidence_mode`、`produces`、`consumes` 三态边界区分“未声明 / 显式空数组 `[]` / 显式 `null`”、`acceptance_criteria`），新增 `DiagnoseContractBoundaries`（唯一生产者、传递上游、接口覆盖、fixture 不得要求 live 证据）、`DiagnoseReviewBoundaryConflicts`（结构化审查越界冲突码）、`DiagnoseAcceptance`（显式唯一 ID、非空期望及 `max(12, ceil(total*0.30))` 通用模板化期望检测）与 `ProjectGraph`（只读波次与传递上下游投影，遇环显式失败不回退到 0）。
+  - 证据：`internal/teamtemplate/contracts_test.go`（`TestContractBoundariesValidTemplatePasses`、`TestConsumesBoundaryDistinguishesOmittedEmptyAndNull`、`TestContractBoundariesDetectsViolations`、`TestDiagnoseReviewBoundaryConflicts`、`TestDiagnoseAcceptanceEnforcesSpecificityAndUniqueIDs`、`TestProjectGraphWavesAndTransitiveClosures`），3 份既有 `templates/teams/*.json` 零修改兼容。
+  - 兼容性补强：`Task.Consumes` 使用 Go 的 `omitzero` 保留未声明/空数组/null/具体声明的区别；`templates/team-schema.json` 补齐已实现的四个可选契约字段及嵌套定义，保持 `openagent.team/v1`。新增证据：`TestConsumesJSONPreservesDeclaration`、`TestPortableTeamTemplatesSurviveJSONRoundTrip`、`TestTeamSchemaMatchesContractJSONFields`（本机全模板包 16/16 PASS，3 份原有模板及合成契约往返；模板 CLI 3/3 ok）。第三方 JSON Schema 运行时、远程 CI 仍未复验。
+- **任务证据映射与来源身份只读诊断（`internal/commandcenter`）**：
+  - `internal/commandcenter/evidence_diagnostics.go` 新增 `StrictExitCode`（严格要求 JSON 整数，拒绝 `true`/`false`/字符串/浮点/`null`）、纯函数 `DiagnoseEvidenceBundle`（校验源码/产物版本身份、`openagent.review/v1` 协议与四项审查标志、业务验收项到成功命令下通过测试的映射）以及复用 `TaskFacts` 的只读方法 `(*Store).DiagnoseTaskEvidence`（区分 `ClaimsConsistent` 与 `ObjectiveReady`，强制要求 `ObjectiveEvidence` 具备摘要匹配的产物内容与通过的 `VerificationRecord`，并显式标记修订后过期 review；恒返回 `SideEffects: false` 与 `Authority: "diagnostic_only_non_authoritative"`，不改变任务状态或替代 `VerifierSpec`/`VerifyTask`/`Review`）。
+  - 证据：`internal/commandcenter/evidence_diagnostics_test.go`（`TestStrictExitCodeRejectsBooleansStringsFloatsAndNull`、`TestDiagnoseEvidenceBundleValidatesSourceProtocolFlagsAndCoverage`、`TestDiagnoseTaskEvidenceIsReadOnlyAndRequiresObjectiveVerification`），回归结果见 `docs/testing.md` §3.20。
+
+## 3.31 创新复用增量 C：独立只读 Git 文件范围与版本诊断（2026-12-03）
+
+- **完成（独立源码/测试范围）**：新建 `internal/commandcenter/gitdiagnostics/diagnostics.go`，纯 Go、Apache-2.0、零新增外部依赖；`ParsePorcelainV1Z` 解析 Git 状态 NUL 记录、重命名/复制两端；`NormalizeRepositoryKey` 规范化显式命名空间、路径风格、已提供的绝对 common dir；`NormalizeObjectID` 校验完整 40/64 位非零十六进制形式（不验证对象存在/类型）。`CompareSnapshots` 报告同一提供的仓库身份下的版本 ID 对照、精确及组件级路径父子重叠、两侧未合并路径，明确不同仓库/对象格式的不可比性。拒绝未提供状态、畸形/超限输入，报告非权威且没有通过/合并安全标志。
+- **证据**：`TestParsePorcelainV1ZPreservesRawPaths`、`TestParsePorcelainV1ZRejectsMalformedOrOversizedInput`、`TestRepositoryIdentityNormalizationKeepsNamespacesAndCase`、`TestRepositoryIdentityRejectsUnverifiedPathFallbacks`、`TestNormalizeObjectIDRequiresFullNonzeroHex`、`TestCompareSnapshotsDiagnosesOverlapsVersionsAndUnmergedPaths`、`TestCompareSnapshotsSeparatesUnknownAndDifferentVersions`、`TestCompareSnapshotsRejectsInvalidAndExcessiveOverlap` 共 8/8 PASS（6.018s）；Windows `-race` 通过（7.400s）。`TestCompareRealGitWorktreeFixtures` 真实临时 Git/关联 worktree 通过（2.01s，包 3.554s），诊断前后两份状态及 HEAD/common dir 一致。`go vet`、`go build` 退出码 0；另 3 项既有证据/DAG/回放专项 PASS（3.156s）。详见 `docs/testing.md` §3.21。
+- **边界**：不改变 schema v30、状态机、任务图、权限、预算、回放和任何既有 API；仅比较已有输入，不采集真实工作区、执行 Git 命令、访问文件或持久化。真实 Git 仅在合成测试夹具执行。未来受控采集、Web/API 接入、当前版本/证据可信性校验、已提交 diff、跨 clone/主机身份映射、文件别名和内容/接口语义冲突仍未实现/未验证；没有新增 FR 完成项，没有关闭现有发布门禁或开始 B 的未定交接规则。
+
+## 3.32 创新复用增量 C（Store 侧只读任务图与事实冲突诊断，2026-12-03）
+
+- **获批范围与合规边界**：在 `internal/commandcenter/gitdiagnostics` 独立纯函数包之外，于 `internal/commandcenter/conflict_diagnostics.go` 以 **Apache-2.0 纯 Go 洁净逻辑**补齐与控制平面 `Store` 衔接的只读诊断面；不引入第三方依赖、不调用 `os/exec`、不导入 Orca/Multica/CodexHost 源码，不改数据库 schema（保持 v30）、不新增写面 API 或修改任务图/状态机。
+- **核心能力（`internal/commandcenter/conflict_diagnostics.go`）**：
+  - `ParsePorcelainV1Records` 保留原宽容解析辅助函数及其测试，但不作为完整性判断。`DiagnoseWorkspaceConflicts` 已直接复用 §3.31 的严格 `gitdiagnostics.ParsePorcelainV1Z`；缺失、截断、畸形或超限的状态产生 `conflict-invalid-git-status`，不继续使用部分状态记录，不标记 `Clean`。`porcelain_v1` 序列化区分未知（nil）与明确空观测。
+  - `ReadGitCommonDir` 与 `RepoKeyCache`：取 `rev-parse --path-format=absolute --git-common-dir` 最后非空非 `-` 行并解析相对路径，区分本地与 WSL（`\\wsl.localhost\`/`\\wsl$\`）命名空间；`Verified` 标记代表已提供 common-dir 文本而非平台独立验证来源，路径回退标记 false；512 项有界并发安全 LRU 拒绝缓存未标记或已取消的查询。该项目层兼容身份处理尚不同于 §3.31 的严格显式命名空间入口，不保证宿主/clone/路径别名等价。
+  - `IsFullGitObjectID` / `NormalizeFullGitObjectID`：复用 `gitdiagnostics.NormalizeObjectID`，严格限定完整 40 位 SHA-1 或 64 位 SHA-256 非零十六进制对象 ID，拒绝短哈希、分支名、引用后缀、空白和零哨兵；不验证对象存在或类型。
+  - `DiagnoseWorkspaceConflicts` 与 `(*Store).DiagnoseProjectConflicts`：纯只读诊断跨活跃任务文件范围重叠（含重命名/复制原路径与目录前缀包含）、基线 Commit 漂移、跨仓库命名空间冲突、未声明文件修改/未跟踪文件/合并冲突标记、越界路径穿越，以及绑定过期 Commit 或过期产物版本的 review；复用 `TaskGraph`/`TaskFacts` 继承 Human 权限校验，恒返回 `SideEffects: false` 与 `Authority: "diagnostic_only_non_authoritative"`。`Clean` 仅表示给定输入未触发诊断规则，不是复审批准或合并安全；输入来源和采集范围仍待验证。
+- **证据**：`internal/commandcenter/conflict_diagnostics_test.go`（`TestParsePorcelainV1RecordsHandlesRenamesCopiesUnmergedAndMalformed`、`TestReadGitCommonDirNamespacesAndUnverifiedFallback`、`TestIsFullGitObjectID`、`TestDiagnoseWorkspaceConflictsDetectsOverlapDriftDirtyTreeAndStaleReview`、`TestDiagnoseProjectConflictsIsReadOnlyAndDetectsLiveOverlapsAndStaleReviews`）。严格接线补验：新增 `TestDiagnoseWorkspaceConflictsRequiresCompleteStatusObservation`、`TestTaskWorkspaceSnapshotJSONDistinguishesMissingAndObservedEmpty`、`TestConflictDiagnosticRejectsZeroObjectID`，与既有 5 项合计 8/8 PASS（3.878s），项目包及独立包 `go vet` 退出 0；全包/race 早期证据不代替接线后验证。见 `docs/testing.md` §3.22。
+
+## 3.33 增量 C：审查版本不可比诊断（2026-12-03，完成）
+
+- `conflict_diagnostics.go` 在提供合法 `review_bound_commit` 但缺少/无效 `head_commit` 或二者对象格式（SHA-1 / SHA-256）不同的情况下新增 `conflict-review-commit-unverifiable`；报告不得为 `Clean`，也不得把不可比版本误标为已确认过期。可比较的不同 ID 仍产生原来的过期诊断。
+- 新增命名测试 `TestDiagnoseWorkspaceConflictsReviewRequiresComparableHead`，覆盖未绑定审查、缺失/无效 HEAD、不同对象格式、同一 ID、可比不同 ID 六种输入；维持 `SideEffects: false`、非权威诊断，不修改 schema、真实 review、API、状态机或权限。
+- 验收：此前非本次改动的两处未定义符号曾阻塞测试包构建；最新工作树已恢复构建，版本不可比诊断六个子用例全部 PASS，C 的项目侧 9/9 顶层测试（含 Store 只读集成）PASS（4.164s），独立 Git 诊断包 9/9 顶层测试（含真实临时 Git worktree 夹具）PASS（2.654s），均退出 0、无 SKIP。证据见 `docs/testing.md` §3.23；仅完成此专项，不新增 FR 完成项或关闭发布门禁。
+
+## 3.34 创新复用增量 D 第一增量：客观证据能力统计（2026-12-03）
+
+- **完成（Store 只读源码/专项范围）**：`internal/commandcenter/capability_stats.go` 的 `ProjectCapabilityStats` 使用 Human + project read 权限与同一只读查询事务，聚合终态/执行/历史成果版本/验收/人工审查记录，报告来源、样本数、缺失证据、统计口径 `openagent.capability-stats/v1` 和 DB schema 版本；建议均为 `RequiresHumanApproval`，没有写面、调度或权限变更。
+- **严格证据分类**：`capability_evidence.go` 的 `capabilityObjectiveAccepted` 要求 Completed、当前成果版本与不可变原记录的哈希一致、内容摘要核验、该版最新有客观检查的通过验收及绑定的人工批准；纯 `evidence_terms`、历史同哈希不同版本、篡改或摘要自洽但不匹配原记录、最新失败、缺失审查均不计入客观覆盖。完成率与客观证据覆盖率分开；历史成果摘要与缺完整验收的 completed 数量分开。完成任务按当前原成果提交者归属，旧导入或未知提交者计入未归属样本；披露 `mock_fixture` / `legacy_import` 数量。当前角色/Adapter 不代表历史运行身份。
+- **证据**：`TestCapability*` 8/8 PASS（11.584s），含既有 `TestCapabilityStatsRequiresHumanReadAndRejectsMockAndForeignWorkspace`、`TestCapabilityStatsExcludesUntrustedClaimsAndFlagsMissingEvidence`、`TestCapabilityStatsAggregatesObjectiveVerificationReworkAndTamperedBytes`；新增 `TestCapabilityAcceptanceEvidenceRequiresCurrentObjectiveFacts`（20 个子场景）、`TestCapabilityStatsDoesNotCreditClaimsOnlyVerification`、`TestCapabilityStatsRejectsDigestForDifferentArtifactHash`、`TestCapabilityStatsReadDoesNotMutateTaskBudgetOrEvents`、`TestCapabilityStatsReportsProvenanceAndUnattributedLegacyCompletion`。`go vet -tags skipCi ./internal/commandcenter` 退出 0；见 `docs/testing.md` §3.24。
+- **复验**：同一源码快照 Windows 定向 `-race`（`TestCapability*`）通过（20.869s），既有三层事实、同哈希修订失效与零副作用回放命名测试 3/3 PASS（9.735s）。
+- **未交付**：真实模型能力/尝试级历史角色及成本归因、规模与分页、Web/API/SDK 接入、生产样本与远程 CI。此项没有修改数据库 schema v30、任务状态机或验收门禁，不新增 FR 完成项，不关闭发布门禁，B 的交接规则仍需确认（第二增量合成对照 Benchmark 已见 §3.36）。
+
+## 3.35 阶段 5 注意力面板查询归属及计数反馈（2026-12-03）
+
+- `web/src/pages/CommandCenterPage.tsx` 的注意力面板按组织、项目和刷新版本绑定结果与错误；请求未完成或失败时不显示虚构的零计数，成功后才呈现真实全量计数。查询切换即隐藏旧结果与旧错误；保留现有请求取消守卫、加载宣告及只读分流行为。
+- 新增 `web/tests/command-center-a11y.test.mjs` 中 `Attention counters reflect only successful results from the current query` 与 `Attention panel binds displayed data and errors to the current organization and project`，修复前均 FAIL，修复后 PASS。前端 79/79、类型检查、ESLint 和生产构建通过，证据见 `docs/testing.md` §3.25。
+- 仅改 Web 展示和读取结果归属，不改变 API、任务状态、权限或操作控制；真实浏览器/设备验收仍为开放发布门禁。
+
+## 3.36 增量 D 第二增量：契约/证据质量门合成对照 Benchmark（2026-12-03）
+
+- **范围与约束**：在 `benchmark/` 新增 `quality_bench.go` 与 `quality_bench_test.go`（`benchmark/main.go` 支持 `-suite quality-gate`，保持原 `-suite all` JSON/表格输出完全向后兼容）；零新增外部依赖、零 schema 变更、不调用真实模型/进程。
+- **对照设计**：相同 `SampleSize`、预算与 5 类确定性合成工作负载分布（`valid_delivery`、`missing_artifact_bytes`、`claims_not_mapped_to_tests`、`stale_review_hash_drift`、`unrecoverable_contract_violation`）下，比较 `plain_orchestration` 与挂载 `teamtemplate.DiagnoseContractBoundaries`/`DiagnoseAcceptance` + `VerifierSpec`/`VerifyTask` + `Store.DiagnoseTaskEvidence` + `StrictExitCode` 的 `contract_evidence_gates`，并实测重复认领/重放提交下的 `DuplicateBusinessSideEffects` 与 `Store.ProjectCapabilityStats` 客观统计。
+- **实测对照结果（40 tasks, 4 workers, work-ms=0，见 `docs/testing.md` §3.26）**：
+  - `plain_orchestration`：错误验收率 `60.0%`（24/40）、失效证据检出率 `0.0%`（0/32）、返工 `8` 次、人工介入 `0` 次、重复业务副作用 `0`、消耗预算 `72`、失败样本 `8` 个。
+  - `contract_evidence_gates`：错误验收率 `0.0%`（0/40）、失效证据检出率 `100.0%`（32/32）、返工 `32` 次、人工介入 `32` 次、重复业务副作用 `0`、消耗预算 `120`、失败样本 `8` 个（如实披露不可恢复合约违规样本，并声明 `unmeasurable_metrics`: `model_reasoning_quality`、`live_provider_token_cost`、`real_os_sandbox_isolation`、`production_ssh_latency`）。
+- **证据**：`benchmark/quality_bench_test.go: TestQualityGateBenchmarkComparison` PASS（4.43s / 包 5.660s；`-race` 12.195s），`TestCapability*` 8/8 PASS（`-race` 13.229s），全仓 Go CI 门禁回归通过。真实模型评估、生产历史归因与远程 CI 仍待后续验收。
+
+## 4. 本次发现的文档冲突与处理
+
+| 文档 | 原标注 | 与事实的冲突 | 处理 |
+|---|---|---|---|
+| `01-PRD.md` 文档头 | “未进行 OpenAgents 源码验证” | 上游 commit、许可证与 NOTICE 已在 ADR-032 核验 | 改为“上游已核验；本文只定义需求”并链接本表 |
+| `02-Architecture.md` 文档头 | “源码、模块边界、版本和依赖尚未核验” | 同上；模块映射已写入 `internal/commandcenter/README.md` | 改为“目标方案；上游已核验；实现见本表” |
+| `03-ADR.md` ADR-032 | “已核验” | 只核验了上游基线与许可证，容易被读成实现核验 | 增加范围说明：不代表产品实现已验证 |
+| `05-Security.md` 文档头 | “没有进行依赖漏洞扫描” | 依赖矩阵与漏洞报告已完成 | 更正为“扫描已完成；未做渗透测试与真实目标 SSH 联调” |
+| `06-Testing.md` 文档头 | “本文定义测试方案，不声称已执行” | `docs/testing.md` 已记录 2026-12-01 的全仓执行结果 | 改为“方案在此；执行结果见 docs/testing.md” |
+| `07-Roadmap.md` 文档头 | “当前未对源码、三端或真实 Harness 做验证” | 阶段 0–6 已有代码与测试 | 改为“路线是计划；现状见 ROADMAP 与本表” |
+| `internal/commandcenter/README.md` 第 110 行 | “Output … is not redacted beyond the size bound” | `runPlan` 已统一调用脱敏，且测试断言落库值不含凭证 | 改为“落库前应用固定脱敏规则” |
+| `ROADMAP.md` | 阶段状态基本准确 | 缺少逐条需求证据入口 | 增加指向本表的链接 |
+
+`05-Security.md` 第 7.1 节的已实现能力清单、`06-Testing.md` 第 9 节的执行记录与当前代码/日志一致；问题只出在文档头的总括标注。**旧文档的状态头描述的是写作时点，不是当前代码。**
+
+## 5. 维护规则
+
+1. 任何 FR 状态变化，必须同时改本表和对应文档的状态头；不允许只改一边。
+2. 新增“完成”必须附测试函数名；只有代码没有测试的，写“进行中”。
+3. 提交实现后，在本表“证据”列回填 commit SHA；当前所有证据都是工作区文件，不是可追溯提交。
+4. 每个 release 前重新核验一次；测试被删除或跳过时，对应条目降级。
+5. 设计文档新增“已实现”段落前，先在本表登记证据；否则按设计意图书写。

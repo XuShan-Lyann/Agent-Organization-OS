@@ -1,0 +1,20 @@
+{
+  "schema": "openagent.team/v1",
+  "id": "content-review",
+  "name": "Content review",
+  "description": "A publishing pipeline where drafting, fact-checking and design can run in parallel before human approval.",
+  "roles": [
+    {"id": "editor", "name": "Editor", "kind": "human", "responsibilities": ["brief", "final approval"]},
+    {"id": "writer", "name": "Writer", "kind": "agent", "responsibilities": ["draft copy"]},
+    {"id": "factchecker", "name": "Fact checker", "kind": "agent", "responsibilities": ["verify claims and citations"]},
+    {"id": "designer", "name": "Designer", "kind": "agent", "responsibilities": ["prepare accompanying visuals"]},
+    {"id": "approver", "name": "Publisher", "kind": "human", "responsibilities": ["publish after both checks pass"]}
+  ],
+  "tasks": [
+    {"id": "brief", "title": "Write the brief", "objective": "Define audience, message, tone and constraints.", "acceptance": "Editor approves a brief with explicit exclusions.", "owner_role": "editor", "budget": 5},
+    {"id": "draft", "title": "Draft the content", "objective": "Write copy against the approved brief.", "acceptance": "Draft covers every brief point and cites sources.", "owner_role": "writer", "dependencies": ["brief"], "budget": 15},
+    {"id": "facts", "title": "Check facts", "objective": "Verify every factual claim and citation.", "acceptance": "Fact-check report marks each claim verified or rejected.", "owner_role": "factchecker", "dependencies": ["draft"], "budget": 10},
+    {"id": "visuals", "title": "Prepare visuals", "objective": "Produce visuals that match the brief and draft.", "acceptance": "Visuals include alt text and source attribution.", "owner_role": "designer", "dependencies": ["draft"], "budget": 10},
+    {"id": "approve", "title": "Approve publication", "objective": "Review copy, fact-check and visuals together.", "acceptance": "Publisher records an explicit decision and any conditions.", "owner_role": "approver", "dependencies": ["facts", "visuals"], "budget": 5}
+  ]
+}

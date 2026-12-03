@@ -1,0 +1,1873 @@
+{
+  "schema": "openagent.dependencies/v1",
+  "scope": [
+    "./internal/commandcenter",
+    "./controllers",
+    "./routers",
+    "./sdk/adapter",
+    "./benchmark"
+  ],
+  "modules": [
+    {
+      "path": "cloud.google.com/go",
+      "version": "v0.116.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "cloud.google.com/go/auth",
+      "version": "v0.18.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "cloud.google.com/go/compute/metadata",
+      "version": "v0.9.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "dario.cat/mergo",
+      "version": "v1.0.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/Microsoft/go-winio",
+      "version": "v0.6.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/ProtonMail/go-crypto",
+      "version": "v1.1.6",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/ThinkInAIXYZ/go-mcp",
+      "version": "v0.2.24",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/WqyJh/go-cosyvoice",
+      "version": "v0.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/WqyJh/go-openai-realtime",
+      "version": "v0.5.1-0.20250210083616-024eddd5a481",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aliyun/alibabacloud-oss-go-sdk-v2",
+      "version": "v1.3.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/anthropics/anthropic-sdk-go",
+      "version": "v1.4.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2",
+      "version": "v1.41.5",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt",
+        "NOTICE.txt"
+      ],
+      "notice": true,
+      "direct": true
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream",
+      "version": "v1.7.8",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/config",
+      "version": "v1.27.27",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/credentials",
+      "version": "v1.17.27",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/feature/ec2/imds",
+      "version": "v1.16.11",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/internal/configsources",
+      "version": "v1.4.21",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2",
+      "version": "v2.7.21",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/internal/ini",
+      "version": "v1.8.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+      "version": "v1.50.4",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding",
+      "version": "v1.12.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url",
+      "version": "v1.12.13",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/sso",
+      "version": "v1.22.4",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/ssooidc",
+      "version": "v1.26.4",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/aws-sdk-go-v2/service/sts",
+      "version": "v1.30.3",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/aws/smithy-go",
+      "version": "v1.24.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "github.com/aymanbagabas/go-pty",
+      "version": "v0.2.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/baidubce/bce-qianfan-sdk/go/qianfan",
+      "version": "v0.0.14",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/baidubce/bce-sdk-go",
+      "version": "v0.9.164",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/beego/beego",
+      "version": "v1.12.14",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/beorn7/perks",
+      "version": "v1.0.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/bits-and-blooms/bitset",
+      "version": "v1.20.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/bmatcuk/doublestar/v4",
+      "version": "v4.6.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/casbin/casbin/v2",
+      "version": "v2.135.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/casbin/govaluate",
+      "version": "v1.3.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/casdoor/casdoor-go-sdk",
+      "version": "v1.47.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/casibase/dashscopego",
+      "version": "v0.6.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/casibase/go-openrouter",
+      "version": "v1.0.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/casibase/goppt",
+      "version": "v1.0.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/casibase/pdf",
+      "version": "v1.2.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/cenkalti/backoff/v4",
+      "version": "v4.3.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/cespare/xxhash/v2",
+      "version": "v2.3.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/chromedp/cdproto",
+      "version": "v0.0.0-20240202021202-6d0b6a386732",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/chromedp/chromedp",
+      "version": "v0.9.5",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/chromedp/sysutil",
+      "version": "v1.0.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/cloudflare/circl",
+      "version": "v1.6.3",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/coder/websocket",
+      "version": "v1.8.12",
+      "license": "ISC",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/cohere-ai/cohere-go/v2",
+      "version": "v2.5.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/consensys/gnark-crypto",
+      "version": "v0.18.1",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/crate-crypto/go-eth-kzg",
+      "version": "v1.4.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/cyphar/filepath-securejoin",
+      "version": "v0.6.1",
+      "license": "BSD-3-Clause OR MPL-2.0",
+      "license_files": [
+        "COPYING.md",
+        "LICENSE.BSD",
+        "LICENSE.MPL-2.0"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/deckarep/golang-set/v2",
+      "version": "v2.6.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/decred/dcrd/dcrec/secp256k1/v4",
+      "version": "v4.2.1-0.20230921164230-9754217aff8e",
+      "license": "ISC",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/denisenkom/go-mssqldb",
+      "version": "v0.10.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/dlclark/regexp2",
+      "version": "v1.10.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/emirpasic/gods",
+      "version": "v1.18.1",
+      "license": "BSD-2-Clause OR ISC",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/ethereum/go-ethereum",
+      "version": "v1.17.0",
+      "license": "LGPL-3.0-only",
+      "license_files": [
+        "COPYING",
+        "COPYING.LESSER"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/felixge/httpsnoop",
+      "version": "v1.0.4",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/fsnotify/fsnotify",
+      "version": "v1.7.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/gabriel-vasile/mimetype",
+      "version": "v1.4.3",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/gage-technologies/mistral-go",
+      "version": "v1.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/go-git/gcfg",
+      "version": "v1.5.1-0.20230307220236-3a3c6141e376",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/go-git/go-billy/v5",
+      "version": "v5.9.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/go-git/go-git/v5",
+      "version": "v5.19.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/go-logr/logr",
+      "version": "v1.4.4",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/go-logr/stdr",
+      "version": "v1.2.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/go-ole/go-ole",
+      "version": "v1.3.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/go-sql-driver/mysql",
+      "version": "v1.6.0",
+      "license": "MPL-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/gobwas/httphead",
+      "version": "v0.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/gobwas/ws",
+      "version": "v1.5.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/golang-jwt/jwt/v4",
+      "version": "v4.5.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/golang-sql/civil",
+      "version": "v0.0.0-20190719163853-cb61b32ac6fe",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/golang/groupcache",
+      "version": "v0.0.0-20241129210726-2c02b8208cf8",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/golang/protobuf",
+      "version": "v1.5.4",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/golang/snappy",
+      "version": "v1.0.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/google/go-cmp",
+      "version": "v0.7.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/google/s2a-go",
+      "version": "v0.1.9",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.md"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/google/uuid",
+      "version": "v1.6.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/googleapis/enterprise-certificate-proxy",
+      "version": "v0.3.11",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/googleapis/gax-go/v2",
+      "version": "v2.17.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/gorilla/websocket",
+      "version": "v1.5.4-0.20250319132907-e064f32e3674",
+      "license": "BSD-2-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/hashicorp/golang-lru",
+      "version": "v0.5.4",
+      "license": "MPL-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/hashicorp/hcl",
+      "version": "v1.0.0",
+      "license": "MPL-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/henomis/lingoose",
+      "version": "v0.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/hhrutter/lzw",
+      "version": "v1.0.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/hhrutter/pkcs7",
+      "version": "v0.2.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/hhrutter/tiff",
+      "version": "v1.0.2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/holiman/uint256",
+      "version": "v1.3.2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/hupe1980/go-huggingface",
+      "version": "v0.0.15",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/jbenet/go-context",
+      "version": "v0.0.0-20150711004518-d14ea06fba99",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/jmespath/go-jmespath",
+      "version": "v0.4.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/josharian/intern",
+      "version": "v1.0.0",
+      "license": "MIT",
+      "license_files": [
+        "license.md"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/kevinburke/ssh_config",
+      "version": "v1.2.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/klauspost/cpuid/v2",
+      "version": "v2.3.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/lib/pq",
+      "version": "v1.10.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE.md",
+        "notice.go",
+        "notice_example_test.go",
+        "notice_test.go"
+      ],
+      "notice": true,
+      "direct": true
+    },
+    {
+      "path": "github.com/lithammer/shortuuid",
+      "version": "v3.0.0+incompatible",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/magiconair/properties",
+      "version": "v1.8.7",
+      "license": "BSD-2-Clause",
+      "license_files": [
+        "LICENSE.md"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/mailru/easyjson",
+      "version": "v0.7.7",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/mattn/go-isatty",
+      "version": "v0.0.20",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/mattn/go-runewidth",
+      "version": "v0.0.16",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/matttproud/golang_protobuf_extensions",
+      "version": "v1.0.4",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "github.com/mitchellh/mapstructure",
+      "version": "v1.5.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/openai/openai-go/v2",
+      "version": "v2.1.1",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/orcaman/concurrent-map/v2",
+      "version": "v2.0.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/oschwald/geoip2-golang",
+      "version": "v1.11.0",
+      "license": "ISC",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/oschwald/maxminddb-golang",
+      "version": "v1.13.0",
+      "license": "ISC",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/pdfcpu/pdfcpu",
+      "version": "v0.11.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/pelletier/go-toml/v2",
+      "version": "v2.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/pjbgf/sha1cd",
+      "version": "v0.6.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/pkg/errors",
+      "version": "v0.9.1",
+      "license": "BSD-2-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/pkoukk/tiktoken-go",
+      "version": "v0.1.7",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/prometheus/client_golang",
+      "version": "v1.15.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": true
+    },
+    {
+      "path": "github.com/prometheus/client_model",
+      "version": "v0.3.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": true
+    },
+    {
+      "path": "github.com/prometheus/common",
+      "version": "v0.42.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "github.com/qiangmzsx/string-adapter/v2",
+      "version": "v2.2.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/remyoudompheng/bigfft",
+      "version": "v0.0.0-20200410134404-eec4a21b6bb0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/richardlehane/mscfb",
+      "version": "v1.0.8",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/richardlehane/msoleps",
+      "version": "v1.0.6",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/rivo/uniseg",
+      "version": "v0.4.7",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/robfig/cron/v3",
+      "version": "v3.0.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/sagikazarmark/slog-shim",
+      "version": "v0.1.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/sashabaranov/go-openai",
+      "version": "v1.32.0 =\u003e github.com/casibase/go-openai@v1.39.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/sergi/go-diff",
+      "version": "v1.3.2-0.20230802210424-5b0b94c5c0d3",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/shiena/ansicolor",
+      "version": "v0.0.0-20151119151921-a422bbe96644",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/shirou/gopsutil",
+      "version": "v3.21.11+incompatible",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/shirou/gopsutil/v3",
+      "version": "v3.24.5",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/sirupsen/logrus",
+      "version": "v1.9.3",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/skeema/knownhosts",
+      "version": "v1.3.1",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "github.com/spf13/afero",
+      "version": "v1.11.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/spf13/cast",
+      "version": "v1.6.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/spf13/pflag",
+      "version": "v1.0.6",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/spf13/viper",
+      "version": "v1.18.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/subosito/gotenv",
+      "version": "v1.6.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/syndtr/goleveldb",
+      "version": "v1.0.1-0.20210819022825-2ae1ddf74ef7",
+      "license": "BSD-2-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common",
+      "version": "v1.0.1116",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/hunyuan",
+      "version": "v1.0.1074",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/tbaas",
+      "version": "v1.0.1115",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/the-open-agent/dashscope-go-sdk",
+      "version": "v1.1.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/the-open-agent/office-tool-use",
+      "version": "v0.1.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/tidwall/gjson",
+      "version": "v1.18.0",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tidwall/match",
+      "version": "v1.1.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tidwall/pretty",
+      "version": "v1.2.1",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tidwall/sjson",
+      "version": "v1.2.5",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tiendc/go-deepcopy",
+      "version": "v1.7.2",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/ua-parser/uap-go",
+      "version": "v0.0.0-20230823213814-f77b3e91e9dc",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/uandersonricardo/uiautomation",
+      "version": "v0.0.0-20250610195738-b54cd4b8ddde",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/volcengine/volc-sdk-golang",
+      "version": "v1.0.260",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/volcengine/volcengine-go-sdk",
+      "version": "v1.2.32",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt",
+        "NOTICE.txt"
+      ],
+      "notice": true,
+      "direct": true
+    },
+    {
+      "path": "github.com/xanzy/ssh-agent",
+      "version": "v0.3.3",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/xuri/efp",
+      "version": "v0.0.2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/xuri/excelize/v2",
+      "version": "v2.11.1-0.20261003002531-6258dcebc4e2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "github.com/xuri/nfp",
+      "version": "v0.0.2-0.20250530014748-2ddeb826f9a9",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/yosida95/uritemplate/v3",
+      "version": "v3.0.2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/yusufpapurcu/wmi",
+      "version": "v1.2.4",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/auto/sdk",
+      "version": "v1.2.1",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+      "version": "v0.61.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/otel",
+      "version": "v1.47.0",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/otel/log",
+      "version": "v1.47.0",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/otel/metric",
+      "version": "v1.47.0",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.opentelemetry.io/otel/trace",
+      "version": "v1.47.0",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "go.uber.org/mock",
+      "version": "v0.4.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "golang.org/x/crypto",
+      "version": "v0.58.1-0.20261009181718-2f1f834330b2",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/image",
+      "version": "v0.45.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/net",
+      "version": "v0.62.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/oauth2",
+      "version": "v0.36.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/sync",
+      "version": "v0.24.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/sys",
+      "version": "v0.49.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/text",
+      "version": "v0.43.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "golang.org/x/time",
+      "version": "v0.14.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "google.golang.org/genai",
+      "version": "v1.10.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "google.golang.org/genproto/googleapis/rpc",
+      "version": "v0.0.0-20260526163538-3dc84a4a5aaa",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "google.golang.org/grpc",
+      "version": "v1.83.2",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE.txt"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "google.golang.org/protobuf",
+      "version": "v1.36.11",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "gopkg.in/ini.v1",
+      "version": "v1.67.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "gopkg.in/warnings.v0",
+      "version": "v0.1.2",
+      "license": "BSD-2-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "gopkg.in/yaml.v2",
+      "version": "v2.4.0",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSE",
+        "LICENSE.libyaml",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "gopkg.in/yaml.v3",
+      "version": "v3.0.1",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
+      "path": "modernc.org/libc",
+      "version": "v1.17.1",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE",
+        "LICENSE-GO"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "modernc.org/mathutil",
+      "version": "v1.5.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "modernc.org/memory",
+      "version": "v1.2.1",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE",
+        "LICENSE-GO",
+        "LICENSE-MMAP-GO"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "modernc.org/sqlite",
+      "version": "v1.18.1",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "xorm.io/builder",
+      "version": "v0.3.9",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "xorm.io/core",
+      "version": "v0.7.3",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    },
+    {
+      "path": "xorm.io/xorm",
+      "version": "v1.2.5",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": true
+    }
+  ]
+}

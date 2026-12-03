@@ -1,0 +1,233 @@
+// Copyright 2025 The OpenAgent Authors. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package commandcenter
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// dialSSH opens one TCP connection and performs the SSH handshake against the
+// fingerprint pinned in the adapter configuration. Credentials are resolved at
+// dial time and are never written to the database or to an event.
+func (s *Store) dialSSH(ctx context.Context, scope SecretScope, cfg *SSHAdapterConfig, reference string) (*ssh.Client, error) {
+	if s.secrets == nil {
+		return nil, errors.New("adapter credential resolver is not configured")
+	}
+	if cfg == nil {
+		return nil, ErrUnsupported
+	}
+	secret, err := s.secrets.Resolve(ctx, scope, reference)
+	if err != nil {
+		return nil, fmt.Errorf("resolve credential reference: %w", err)
+	}
+	methods, err := sshAuthMethods(secret)
+	if err != nil {
+		return nil, err
+	}
+	address := net.JoinHostPort(strings.Trim(cfg.Host, "[]"), strconv.Itoa(cfg.Port))
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	// Dialer.Timeout bounds only the TCP connect. A peer that accepts the socket
+	// and then stalls mid-handshake would otherwise block forever, because
+	// ssh.ClientConfig.Timeout is not consulted by ssh.NewClientConn.
+	deadline := time.Now().Add(5 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	clientConfig := &ssh.ClientConfig{
+		User:            cfg.User,
+		Auth:            methods,
+		HostKeyCallback: pinnedHostKey(cfg.HostKeySHA256),
+		Timeout:         5 * time.Second,
+	}
+	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, clientConfig)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("SSH handshake: %w", err)
+	}
+	// The handshake is over; execution lifetime is governed by the run context
+	// and the per-session timeout instead of the connection deadline.
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = clientConn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(clientConn, channels, requests), nil
+}
+
+func sshAuthMethods(secret Secret) ([]ssh.AuthMethod, error) {
+	var methods []ssh.AuthMethod
+	if len(secret.Password) > 0 {
+		methods = append(methods, ssh.Password(string(secret.Password)))
+	}
+	if len(secret.PrivateKey) > 0 {
+		var (
+			signer ssh.Signer
+			err    error
+		)
+		if len(secret.Passphrase) > 0 {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(secret.PrivateKey, secret.Passphrase)
+		} else {
+			signer, err = ssh.ParsePrivateKey(secret.PrivateKey)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parse SSH private key: %w", err)
+		}
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+	if len(methods) == 0 {
+		return nil, errors.New("credential reference has no usable secret")
+	}
+	return methods, nil
+}
+
+// pinnedHostKey never learns trust on first use: a mismatch fails the handshake.
+func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		actual := ssh.FingerprintSHA256(key)
+		if subtle.ConstantTimeCompare([]byte(actual), []byte(fingerprint)) != 1 {
+			return fmt.Errorf("pinned host key mismatch, presented %s", actual)
+		}
+		return nil
+	}
+}
+
+// runSSH starts one remote command in a fresh session, collects bounded output
+// and closes the session. No agent forwarding, subsystem or PTY is requested.
+func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *SSHAdapterConfig, reference string, argv []string, maxOutput int64) executionOutcome {
+	client, err := s.dialSSH(ctx, scope, cfg, reference)
+	if err != nil {
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+	}
+	defer client.Close()
+	session, err := client.NewSession()
+	if err != nil {
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+	}
+	defer session.Close()
+	output := &boundedBuffer{limit: int(maxOutput)}
+	session.Stdout, session.Stderr = output, output
+	pidfile := path.Join(cfg.RemoteDir, ".cc-exec-"+id+".pid")
+	nonceFile := path.Join(cfg.RemoteDir, ".cc-exec-"+id+".nonce")
+	defer s.cleanupSSHProcessGroup(client, pidfile, nonceFile)
+	if err := session.Start(sshCommand(cfg.RemoteDir, argv, pidfile, nonceFile)); err != nil {
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(err)}
+	}
+	done := make(chan error, 1)
+	go func() { done <- session.Wait() }()
+	select {
+	case waitErr := <-done:
+		outcome := executionOutcome{Output: output.String(), Truncated: output.Truncated()}
+		if waitErr == nil {
+			outcome.State = ExecutionSucceeded
+			return outcome
+		}
+		var exitErr *ssh.ExitError
+		if errors.As(waitErr, &exitErr) {
+			outcome.State = ExecutionFailed
+			outcome.ExitCode = exitErr.ExitStatus()
+			outcome.Error = "remote process exited with code " + strconv.Itoa(outcome.ExitCode)
+			return outcome
+		}
+		outcome.State = ExecutionFailed
+		outcome.ExitCode = -1
+		outcome.Error = boundedError(waitErr)
+		return outcome
+	case <-ctx.Done():
+		// Signal the whole remote process group before the session itself. The
+		// wrapper records its session leader PID in a server-generated pidfile;
+		// a negative PID in kill addresses every descendant, not just the exec
+		// target. The session signal remains as a bounded fallback.
+		s.terminateSSHProcessGroup(client, pidfile, nonceFile)
+		_ = session.Signal(ssh.SIGKILL)
+		_ = session.Close()
+		_ = client.Close()
+		<-done
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(ctx.Err())}
+	}
+}
+
+// terminateSSHProcessGroup sends TERM to the remote session leader's process
+// group and removes the pidfile. It uses a separate SSH session so it still
+// works when the original command session is unresponsive. Every value in the
+// command is either fixed or server-generated; no caller text is interpolated.
+func (s *Store) terminateSSHProcessGroup(client *ssh.Client, pidfile, nonceFile string) {
+	if client == nil || pidfile == "" {
+		return
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return
+	}
+	defer session.Close()
+	_ = session.Run("kill -TERM -$(cat " + posixQuote(pidfile) + ") 2>/dev/null; rm -f " + posixQuote(pidfile) + " " + posixQuote(nonceFile))
+}
+
+// cleanupSSHProcessGroup removes a completed execution's pidfile and nonce
+// marker. It runs in a separate session and never affects the recorded
+// command outcome.
+func (s *Store) cleanupSSHProcessGroup(client *ssh.Client, pidfile, nonceFile string) {
+	if client == nil || pidfile == "" {
+		return
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return
+	}
+	defer session.Close()
+	_ = session.Run("rm -f " + posixQuote(pidfile) + " " + posixQuote(nonceFile))
+}
+
+// sshCommand is a fixed wrapper: change to the declared directory, start the
+// command in its own session/process group via setsid, refuse a replayed
+// execution through a one-time nonce marker, record the group leader PID, then
+// exec the argv array. Every segment is POSIX single-quoted, so no
+// user-controlled text can introduce shell syntax. The inner script uses
+// positional parameters only; argv is never concatenated into shell source.
+// The nonce file is created server-side and removed on completion or
+// cancellation, so the exact command cannot be re-run by a client that
+// replays it against the same remote account.
+func sshCommand(remoteDir string, argv []string, pidfile, nonceFile string) string {
+	quoted := make([]string, len(argv))
+	for i, arg := range argv {
+		quoted[i] = posixQuote(arg)
+	}
+	return "cd -- " + posixQuote(remoteDir) +
+		" && setsid sh -c 'if [ -e \"$2\" ]; then exit 77; fi; echo $$ > \"$1\"; : > \"$2\"; shift 2; exec \"$@\"' sh " +
+		posixQuote(pidfile) + " " + posixQuote(nonceFile) + " " + strings.Join(quoted, " ")
+}
+
+func posixQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}

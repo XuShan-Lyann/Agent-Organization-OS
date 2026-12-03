@@ -1,0 +1,20 @@
+{
+  "schema": "openagent.team/v1",
+  "id": "research-delivery",
+  "name": "Research and delivery",
+  "description": "A human-led research pipeline with separate research, writing and review roles.",
+  "roles": [
+    {"id": "lead", "name": "Lead", "kind": "human", "responsibilities": ["scope the question", "accept the final artifact"]},
+    {"id": "researcher", "name": "Researcher", "kind": "agent", "responsibilities": ["collect sources", "record evidence"]},
+    {"id": "writer", "name": "Writer", "kind": "agent", "responsibilities": ["outline", "draft"]},
+    {"id": "reviewer", "name": "Reviewer", "kind": "human", "responsibilities": ["independent verification"]}
+  ],
+  "tasks": [
+    {"id": "scope", "title": "Scope the question", "objective": "Define the question, audience and exclusions.", "acceptance": "Lead approves a bounded brief with explicit non-goals.", "owner_role": "lead", "budget": 5},
+    {"id": "research", "title": "Collect evidence", "objective": "Collect primary sources with citations and unresolved questions.", "acceptance": "Every claim has a source or is marked unresolved.", "owner_role": "researcher", "dependencies": ["scope"], "budget": 15},
+    {"id": "outline", "title": "Produce an outline", "objective": "Turn the evidence into a reviewable structure.", "acceptance": "Outline maps every section to evidence and states open risks.", "owner_role": "writer", "dependencies": ["research"], "budget": 8},
+    {"id": "draft", "title": "Write the draft", "objective": "Write the deliverable against the approved outline.", "acceptance": "Draft is complete, cites evidence and marks uncertainty.", "owner_role": "writer", "dependencies": ["outline"], "budget": 20},
+    {"id": "verify", "title": "Verify claims", "objective": "Check citations, calculations and contradictions.", "acceptance": "Verification report lists each checked claim and any rejection.", "owner_role": "reviewer", "dependencies": ["draft"], "budget": 8},
+    {"id": "review", "title": "Final review", "objective": "Accept or reject the verified artifact.", "acceptance": "Lead records an explicit accept/reject decision with a reason.", "owner_role": "lead", "dependencies": ["verify"], "budget": 5}
+  ]
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#182c48">
+  <link rel="manifest" href="/workbench.webmanifest">
+  <link rel="icon" type="image/png" href="/command-center-icon-192.png">
+  <link rel="apple-touch-icon" href="/command-center-icon-192.png">
+  <link rel="stylesheet" href="/workbench.css">
+  <script defer src="/install.js"></script>
+  <title>OpenAgent · 本地人工作台</title>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/command-center-icon-192.png" alt=""><div><strong>OpenAgent</strong><div>本地人工作台</div></div></div>
+    <span class="badge">仅本机 · SQLite</span>
+  </header>
+  <main>
+    <section class="welcome">
+      <div><h1>独立本地工作台</h1><p>用于个人记录与人工任务管理。此环境独立于完整 Command Center，不连接 Agent、外部服务或生产数据。</p></div>
+      <button type="button" id="install" hidden>安装应用</button>
+      <p id="install-hint" class="hint" role="status">在支持的浏览器中，可从应用安装菜单安装至桌面。</p>
+    </section>
+    <section>
+      <h2>新增人工记录</h2>
+      <form action="/records" method="post">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label for="title">标题</label>
+        <input id="title" name="title" required maxlength="120" placeholder="例如：整理项目文档">
+        <label for="notes">备注（可选）</label>
+        <textarea id="notes" name="notes" maxlength="2000" rows="3" placeholder="记录进度、待办或结果"></textarea>
+        <button type="submit">保存记录</button>
+      </form>
+    </section>
+    <section>
+      <div class="section-heading"><h2>我的记录</h2><span class="badge">{{len .Records}} 条</span></div>
+      {{range .Records}}
+      <article>
+        <div><h3>{{.Title}}</h3>{{if .Notes}}<p class="notes">{{.Notes}}</p>{{end}}<p class="hint">{{.CreatedAt}} · {{if .Completed}}已完成{{else}}待完成{{end}}</p></div>
+        {{if not .Completed}}<form method="post" action="/records/complete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary" type="submit">标记完成</button></form>{{end}}
+      </article>
+      {{else}}
+      <p class="hint">暂无记录。新增一条人工记录即可开始使用。</p>
+      {{end}}
+    </section>
+    <footer>独立本地安装环境 · 记录保存在 SQLite 中。关闭本地服务后，需要重新启动才能访问。</footer>
+  </main>
+</body>
+</html>

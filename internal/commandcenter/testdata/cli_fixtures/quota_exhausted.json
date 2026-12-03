@@ -1,0 +1,1 @@
+{"protocol_version":"cc-cli-v1","cli_version":"1.4.2","status":"quota_exhausted","error_class":"rate_limit","retry_after_seconds":120,"usage":{"calls":1,"rounds":1,"duration_ms":38,"estimated":true},"summary":"subscription rate limit reached"}
