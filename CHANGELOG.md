@@ -103,6 +103,16 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
     and read-only `(*Store).DiagnoseProjectConflicts` with `SideEffects: false`.
 - Global code review recorded in `CODE_REVIEW_Command_Center_2026-12-02-global.md`
   (no Critical findings; resolved Major and Minor items updated inline with test evidence).
+- Release-gate Go-Linter closure (`08-Implementation-Status.md` §3.43): gofumpt
+  formatting across 13 Command Center files (`6a726e8a` for 10 files plus
+  `b88b934a` for the remaining 3; 48 insertions / 27 deletions), verified with
+  the CI-pinned golangci-lint v2.11.4 on a Linux LF checkout
+  (`--max-same-issues=0 ./...` → 0 issues). With this push the target `main`
+  Build run `47291310649` went fully green for the first time (Linux `-race`
+  tests, Windows smoke, Back-end, Front-end, Go-Linter), alongside success for
+  `dependency-audit` `47291310691` and `sdk-conformance` `47291310698`. The
+  browser acceptance workflow was not re-triggered for this SHA (path filter);
+  its latest run `47283958098` on `92771bb5` is still green.
 
 ## Unreleased — 2026-12-02
 

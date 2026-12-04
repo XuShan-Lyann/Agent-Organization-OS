@@ -482,10 +482,11 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 ## 3.43 目标分支 Go-Linter 格式门禁修复（2026-12-04）
 
-- **远程失败定位**：目标 `main` 提交 `67587a5524…` 的 Build 运行中，Windows smoke、Running Go tests、Front-end、Back-end 均 success，仅 Go-Linter failure。Check run annotations 给出 10 处 `File is not properly formatted (gofumpt)`，全部位于 Command Center 新增/改动文件（`internal/commandcenter/` 八个文件、`controllers/commandcenter.go`、`cmd/cc-local-workbench/main.go`）。另一条 annotation 为 `actions/setup-go@v4` 的 Node.js 20 弃用告警，不是失败原因。
-- **修复**：按 `.golangci.yml` 的 gofumpt-only 配置，用缓存构建的 gofumpt v0.9.1 对 10 个文件应用确定性格式修改：八进制字面量改为 `0o` 前缀、相邻 const/var 声明分组、复合字面量切分逐行、`var status = 500` 改为 `status := 500`。v0.9.1 与 v0.12.0 对失败文件的输出逐字一致；修复后 10 个文件均无剩余差异。无语义、schema、权限或依赖变化。
-- **证据**：`go test ./internal/commandcenter ./controllers ./cmd/cc-local-workbench -tags skipCi -count=1` PASS（`internal/commandcenter` 123.812s）；`go build ./...` 退出 0；`go vet ./internal/commandcenter ./controllers ./cmd/cc-local-workbench` 退出 0。见 `docs/testing.md` §3.34。
-- **未验证**：修复后的远程 Go-Linter 重跑待推送后确认；Target 分支完整 Build 全绿与真实 Chromium 三视口验收仍未完成。
+- **远程失败定位**：目标 `main` 提交 `67587a5524…` 的 Build 运行中，Windows smoke、Running Go tests、Front-end、Back-end 均 success，仅 Go-Linter failure。Check run annotations 列出 10 条 `File is not properly formatted (gofumpt)`；在 Linux（LF）检出上用 CI 同版本 golangci-lint v2.11.4 加 `--max-same-issues=0` 全量复跑得到 **13 个文件**，annotation 不是全集，另 3 个为 `internal/commandcenter/subscriptions.go`、`internal/commandcenter/types.go`、`routers/commandcenter_app_test.go`。另一条 annotation 为 `actions/setup-go@v4` 的 Node.js 20 弃用告警，不是失败原因。
+- **修复**：分两批提交，`6a726e8a` 修 10 个文件，`b88b934a` 补 3 个文件；合并 diff 为 13 files changed, 48 insertions(+), 27 deletions(-)。改动仅为格式：八进制字面量 `0700`/`0600` → `0o700`/`0o600`、相邻 const/var 声明分组、长复合字面量按元素逐行、`var status = 500` → `status := 500`。在同一 Linux 检出上以 `golangci-lint run --config .golangci.yml --max-same-issues=0 --timeout 5m ./...` 复跑为 **0 issues**。无语义、schema、权限或依赖变化。
+- **证据**：`go build ./...` 退出 0；`go test ./internal/commandcenter/... -count=1 -vet=off -tags skipCi` PASS（162.497s）。见 `docs/testing.md` §3.34。
+- **远程复跑（已确认）**：`b88b934a` 推送后 Build `47291310649` **success**，Running Go tests（Linux `-race`）、Windows smoke、Back-end、Front-end、Go-Linter 五个 Job 全部 success；`dependency-audit` `47291310691` success；`sdk-conformance` `47291310698` success。这是目标 `main` 上 Build 首次全绿。Command Center browser acceptance 因路径过滤未在该 SHA 触发，其最近一次 `47283958098`（`92771bb5`）为 success。
+- **未验证**：真实 Chromium 三视口验收未在 `b88b934a` 上重跑（路径未触发；最近通过记录不在同一 SHA）；真实目标 SSH/设备联调仍未完成。
 
 ## 4. 本次发现的文档冲突与处理
 

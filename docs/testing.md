@@ -582,19 +582,19 @@ go test -vet=off ./... -tags skipCi -count=1 -p 1
 
 ## 3.34 目标分支 Go-Linter gofumpt 格式回归（2026-12-04）
 
-目标 `main` 提交 `67587a5524…` 的 Build 中 Go-Linter failure，annotations 为 10 处 gofumpt 格式问题；其余四个验证 Job 均 success。按 `.golangci.yml`（version 2，仅启用 gofumpt formatter）执行确定性格式修复。
+目标 `main` 提交 `67587a5524…` 的 Build 中 Go-Linter failure，annotations 列出 10 条 gofumpt 格式问题；其余四个验证 Job 均 success。按 `.golangci.yml`（version 2，仅启用 gofumpt formatter）执行确定性格式修复。在 Linux（LF）检出上用 CI 同版本 v2.11.4 全量复跑，实际命中 13 个文件（annotation 非全集）：`cmd/cc-local-workbench/main.go`、`controllers/commandcenter.go`、`internal/commandcenter/{a2a,audit_retention_test,client,host,messages,observability_forwarder_test,replay_test,secrets_test,subscriptions,types}.go`、`routers/commandcenter_app_test.go`。
 
 ```bash
-gofumpt -w <10 files>          # CI 等价：golangci-lint v2.11.4 --config .golangci.yml
-gofumpt -d <10 files>          # 修复后无差异
-go test ./internal/commandcenter ./controllers ./cmd/cc-local-workbench -tags skipCi -count=1
+golangci-lint fmt --config .golangci.yml ./...   # v2.11.4，等价于 CI 的 gofumpt formatter
+golangci-lint run --config .golangci.yml --max-same-issues=0 --timeout 5m ./...
+go test ./internal/commandcenter/... -count=1 -vet=off -tags skipCi
 go build ./...
-go vet ./internal/commandcenter ./controllers ./cmd/cc-local-workbench
 ```
 
-- 修复内容仅为格式：八进制字面量 `0700`/`0600` → `0o700`/`0o600`，相邻 const/var 声明合并为分组，长复合字面量按元素逐行，`var status = 500` → `status := 500`。gofumpt v0.9.1 与 v0.12.0 输出逐字一致。
-- 实测：10 个文件 `gofumpt -d` 无剩余差异；受影响包测试 PASS（`internal/commandcenter` 123.812s，`cmd/cc-local-workbench` 0.386s，`controllers` 无测试文件）；`go build ./...` 与 `go vet` 均退出 0。
-- 未验证：修复后远程 Go-Linter 重跑待推送确认；真实 Chromium 三视口与 Linux `-race` 远程证据仍开放。
+- 修复内容仅为格式：八进制字面量 `0700`/`0600` → `0o700`/`0o600`，相邻 const/var 声明合并为分组，长复合字面量按元素逐行，`var status = 500` → `status := 500`。合并 diff：13 files changed, 48 insertions(+), 27 deletions(-)。
+- 实测：全量 `golangci-lint run` 为 0 issues；`go build ./...` 退出 0；`go test ./internal/commandcenter/...` PASS（162.497s）。
+- 远程复跑（已确认）：`b88b934a` 的 Build `47291310649` success——Running Go tests（Linux `-race`）、Windows smoke、Back-end、Front-end、Go-Linter 五个 Job 全 success；`dependency-audit` `47291310691` 与 `sdk-conformance` `47291310698` 亦 success。browser acceptance 因路径过滤未在该 SHA 触发，最近一次 `47283958098`（`92771bb5`）为 success。
+- 未验证：真实 Chromium 三视口未在 `b88b934a` 上重跑；真实目标 SSH/设备联调仍开放。
 
 ## 4. 仍属集成层的测试
 
