@@ -6,17 +6,10 @@ name: sdk-conformance
 
 on:
   workflow_dispatch:
+  # Release acceptance needs evidence for the triggering revision, not just
+  # for the latest commit that changed an SDK or its Go backend. Retain
+  # feature-branch and manual coverage, and include Web/docs-only candidates.
   push:
-    paths:
-      - "sdk/**"
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - "LICENSE"
-      - "NOTICE"
-      - ".github/workflows/sdk-conformance.yml"
-  # A backend or shared dependency change can break a client contract without
-  # modifying SDK source. Keep the PR gate unconditional.
   pull_request:
 
 jobs:

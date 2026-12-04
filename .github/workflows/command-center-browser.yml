@@ -2,22 +2,11 @@ name: Command Center browser acceptance
 
 on:
   workflow_dispatch:
+  # Keep the rendered evidence on the same candidate revision as Build and
+  # SDK conformance, including changes outside web/ and documentation-only
+  # pushes. Unfiltered events also preserve pre-PR feature-branch coverage.
   pull_request:
-    paths:
-      - 'web/**'
-      - 'internal/commandcenter/browsertest/**'
-      - 'internal/testenv/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/command-center-browser.yml'
   push:
-    paths:
-      - 'web/**'
-      - 'internal/commandcenter/browsertest/**'
-      - 'internal/testenv/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/command-center-browser.yml'
 
 permissions:
   contents: read
