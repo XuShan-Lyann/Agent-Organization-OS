@@ -959,3 +959,248 @@ export function countCascadeCancelDependents(taskId: string, graph: Graph): numb
   }
   return cascadeCancelled.size;
 }
+
+export type DiagnosticAuthority = "diagnostic_only_non_authoritative";
+
+export interface CapabilityAdvisory {
+  code: string;
+  severity: string;
+  subject_id: string;
+  message: string;
+  requires_human_approval: boolean;
+}
+
+export interface AgentCapabilityStats {
+  agent_id: string;
+  workspace_id: string;
+  active: boolean;
+  active_role_id?: string;
+  active_role_version?: number;
+  active_adapter_id?: string;
+  runtime_version?: number;
+  sample_tasks: number;
+  completed_tasks: number;
+  failed_terminal_tasks: number;
+  cancelled_tasks: number;
+  in_flight_or_waiting_tasks: number;
+  submitted_artifacts: number;
+  digest_verified_artifacts: number;
+  digest_mismatched_or_absent: number;
+  missing_objective_records: number;
+  verifier_passed: number;
+  verifier_failed: number;
+  approved_reviews: number;
+  rejected_reviews: number;
+  rework_cycles: number;
+  executions: number;
+  succeeded_executions: number;
+  failed_executions: number;
+  execution_total_ms: number;
+  execution_avg_ms?: number;
+  total_budget_used: number;
+  task_completion_rate?: number;
+  objective_verified_rate?: number;
+  insufficient_sample: boolean;
+}
+
+export interface ProjectCapabilitySummary {
+  total_tasks: number;
+  sampled_terminal_tasks: number;
+  unattributed_terminal_tasks: number;
+  completed_tasks: number;
+  failed_terminal_tasks: number;
+  cancelled_tasks: number;
+  in_flight_or_waiting_tasks: number;
+  digest_verified_artifacts: number;
+  mock_fixture_artifact_versions: number;
+  legacy_imported_artifact_versions: number;
+  missing_objective_records: number;
+  verifier_passed: number;
+  verifier_failed: number;
+  approved_reviews: number;
+  rejected_reviews: number;
+  rework_cycles: number;
+  executions: number;
+  succeeded_executions: number;
+  failed_executions: number;
+  execution_total_ms: number;
+  total_budget_used: number;
+  task_completion_rate?: number;
+  objective_verified_rate?: number;
+  insufficient_sample: boolean;
+}
+
+export interface ProjectCapabilityReport {
+  schema_version: number;
+  statistics_version: string;
+  project_id: string;
+  workspace_id: string;
+  generated_at: number;
+  min_recommended_samples: number;
+  untrusted_claims_excluded: true;
+  side_effects: false;
+  authority: DiagnosticAuthority;
+  summary: ProjectCapabilitySummary;
+  agents: AgentCapabilityStats[];
+  advisories: CapabilityAdvisory[];
+}
+
+export interface RecoveryVerificationRef {
+  artifact_version: number;
+  artifact_hash: string;
+  passed: boolean;
+}
+
+export interface RecoveryReviewRef {
+  artifact_version: number;
+  artifact_hash: string;
+  approved: boolean;
+}
+
+export interface RecoveryEvidencePoint {
+  schema_version: string;
+  task_id?: string;
+  task_state: TaskState;
+  task_version: number;
+  artifact_version: number;
+  artifact_hash?: string;
+  verified: boolean;
+  verification?: RecoveryVerificationRef;
+  review?: RecoveryReviewRef;
+  control_held: boolean;
+  control_owner?: string;
+  quota_deferred: boolean;
+  audit_refs: string[];
+}
+
+export interface RecoveryFinding {
+  code: string;
+  message: string;
+}
+
+export interface RecoveryEvidenceReport {
+  schema: string;
+  passed: boolean;
+  comparable: boolean;
+  objective_ready: boolean;
+  side_effects: false;
+  authority: DiagnosticAuthority;
+  findings: RecoveryFinding[];
+}
+
+export interface RecoveryCompareRequest {
+  before: RecoveryEvidencePoint;
+  after?: RecoveryEvidencePoint;
+}
+
+export interface SourceIdentity {
+  artifact_version?: number;
+  artifact_hash?: string;
+  commit_sha?: string;
+  pull_request_url?: string;
+}
+
+export interface AcceptanceCheckItem {
+  id: string;
+  description?: string;
+}
+
+export interface CommandEvidence {
+  command: string;
+  exit_code: number | null;
+}
+
+export interface TestCaseEvidence {
+  name: string;
+  command_index: number;
+  passed: boolean;
+}
+
+export interface WorkerEvidenceReport {
+  source: SourceIdentity;
+  commands: CommandEvidence[];
+  test_cases: TestCaseEvidence[];
+  acceptance_mapping: Record<string, string[]>;
+}
+
+export interface ReviewEvidenceReport {
+  protocol: string;
+  source: SourceIdentity;
+  review_goals: boolean;
+  diff_reviewed: boolean;
+  tests_rerun: boolean;
+  coverage_checked: boolean;
+  acceptance_mapping: Record<string, string[]>;
+}
+
+export interface TaskEvidenceDiagnosticRequest {
+  expected_source?: SourceIdentity;
+  acceptance_items: AcceptanceCheckItem[];
+  worker_report: WorkerEvidenceReport | null;
+  review_report?: ReviewEvidenceReport;
+}
+
+export interface EvidenceFinding {
+  code: string;
+  field?: string;
+  message: string;
+}
+
+export interface EvidenceDiagnosticReport {
+  passed: boolean;
+  claims_consistent: boolean;
+  objective_ready: boolean;
+  side_effects: false;
+  authority: DiagnosticAuthority;
+  expected_source: SourceIdentity;
+  covered_acceptance: string[];
+  uncovered_acceptance: string[];
+  stale_review_versions?: number[];
+  findings: EvidenceFinding[];
+}
+
+export interface CanonicalRepoIdentity {
+  verified: boolean;
+  namespace?: string;
+  common_dir?: string;
+  canonical_key?: string;
+  fallback_path?: string;
+}
+
+export interface TaskWorkspaceSnapshot {
+  task_id: string;
+  active: boolean;
+  repo_identity: CanonicalRepoIdentity;
+  base_commit: string;
+  head_commit?: string;
+  review_bound_commit?: string;
+  declared_paths?: string[];
+  porcelain_v1?: string;
+}
+
+export interface ProjectConflictDiagnosticRequest {
+  snapshots: TaskWorkspaceSnapshot[];
+  require_clean_untracked?: boolean;
+}
+
+export interface PathOverlap {
+  path: string;
+  task_ids: string[];
+}
+
+export interface ConflictFinding {
+  code: string;
+  task_id?: string;
+  other_task_id?: string;
+  path?: string;
+  message: string;
+}
+
+export interface ConflictDiagnosticReport {
+  clean: boolean;
+  side_effects: false;
+  authority: DiagnosticAuthority;
+  overlapping_paths: PathOverlap[];
+  stale_review_tasks?: string[];
+  findings: ConflictFinding[];
+}

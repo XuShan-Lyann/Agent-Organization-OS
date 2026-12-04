@@ -73,7 +73,7 @@
 | FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（7 个用例） | 13 个工具；写工具要求幂等键；每令牌 60 请求/分钟 |
 | FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20 | 实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
 | FR-044 | 整个团队可作为复合 Agent 被外部调用 | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`TestA2ACreateTaskIsIdempotentAcrossActors` | — |
-| FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/` | Web 与跨设备投递指针已实现；无桌面/移动原生壳 |
+| FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/`、设备面板查询/反馈回归（§3.46） | Web 与跨设备投递指针已实现；设备与投递结果分离查询代次；无桌面/移动原生壳 |
 
 ### 1.6 安全与治理
 
@@ -94,7 +94,7 @@
 | 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
 | 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
 | 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
-| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16）；`TestCommandCenterResponsivePanelsInBrowser` 已建立真实渲染矩阵，独立 CI 与无跳过结果校验见 §3.21，但本机尚未通过；屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 真实渲染矩阵、独立 CI 与无跳过结果校验见 §3.21。本轮本机矩阵仍在导航阶段失败，但目标分支 `92771bb5` 的较早浏览器运行已记录 success；新候选同 SHA 验收、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2（§3.43–3.46） |
 
 ## 3. 五个争议点的核验结果
 
@@ -487,6 +487,36 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **证据**：`go build ./...` 退出 0；`go test ./internal/commandcenter/... -count=1 -vet=off -tags skipCi` PASS（162.497s）。见 `docs/testing.md` §3.34。
 - **远程复跑（已确认）**：`b88b934a` 推送后 Build `47291310649` **success**，Running Go tests（Linux `-race`）、Windows smoke、Back-end、Front-end、Go-Linter 五个 Job 全部 success；`dependency-audit` `47291310691` success；`sdk-conformance` `47291310698` success。这是目标 `main` 上 Build 首次全绿。Command Center browser acceptance 因路径过滤未在该 SHA 触发，其最近一次 `47283958098`（`92771bb5`）为 success。
 - **未验证**：真实 Chromium 三视口验收未在 `b88b934a` 上重跑（路径未触发；最近通过记录不在同一 SHA）；真实目标 SSH/设备联调仍未完成。
+
+## 3.44 同一发布候选提交的 CI 触发收口（2026-12-04）
+
+- **问题**：§3.43 记录的 Build/SDK 绿灯与 Chromium 绿灯来自不同提交。`command-center-browser.yml` 原有路径过滤不覆盖普通 Go 源码；SDK push 过滤也不覆盖仅 Web/文档改动。独立 Job 通过不等于同一候选提交的完整发布证据。
+- **实现**：SDK 和浏览器工作流均保留 `workflow_dispatch`，将 `push`、`pull_request` 改为不带路径或分支过滤的事件；覆盖目标 `main`/`master`、发布 tag 和此前的 feature branch，保留相同提交的默认 checkout。Build 的目标分支/tag 触发、依赖审计的触发、发布 Job 限制、权限、超时及所有真实测试命令不变。
+- **证据**：`sdk-conformance.yml validates every candidate push and PR without path filters`、`command-center-browser.yml validates every candidate push and PR without path filters` 在修改工作流前各自 FAIL，修改后通过；`browser acceptance renders all viewports and verifies their retained evidence without conditional skips` 锁定真实浏览器命令、三视口校验和失败日志保留；checkout 回归同时禁止改取其他 ref。专项 14/14 PASS，全前端 86/86 PASS（0 FAIL、0 SKIP），TypeScript typecheck、ESLint 均退出 0，YAML 结构化解析验证两工作流的三个无过滤事件及原 Build 触发。见 `docs/testing.md` §3.35。
+- **未验证/范围**：本轮仅改 CI 配置、回归和文档，不改变业务代码、schema、权限或任一治理不变量；未重新执行 Linux `-race`/SDK/真实 Chromium 或远程 GitHub Actions。新的触发配置仍待推送后的同 SHA 远程复验；真实设备、屏幕阅读器、OS/CLI 隔离及外部联调门禁不变。没有新增已完成 FR。
+
+## 3.45 增量 B MockHarness 恢复闭环与 A/B/C/D 只读诊断 API / Web 接入（2026-12-04）
+
+- **增量 B MockHarness 中断注入与跨运行时恢复 E2E 闭环**：在 `internal/commandcenter/recovery_evidence_test.go` 新增 `TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences` 与 `TestMockHarnessQuotaDeferralAndCancellationRecoveryBoundaries`。真实走通 `BindAgentRuntime` → `Execute` → `AttachArtifactContent` → `VerifyTask` → `Review` → `SwitchAgentRuntime` 跨适配器切换时可移植客观引用保持（`Passed=true, Comparable=true, ObjectiveReady=true`）、`TakeControl` 人工单写者租约持锁期间拦截运行时切换及释放恢复、返工后 `v2` 成果变更触发 `recovery-artifact-changed`/`recovery-no-objective-verification`/`recovery-stale-review` 漂移诊断，以及 `cli-quota` 触发 `DeferTaskOnQuota` 后经 `SwitchAgentRuntime` 重认领与 `AcknowledgeCancellation(acknowledged=false)`（`cancellation_unknown`）保留单写者与审计引用的完整链路。
+- **A/B/C/D 只读 HTTP 与 `HostRoutes()` 接入（零写面、零 schema 变更）**：
+  - `internal/commandcenter/http.go` 与 `internal/commandcenter/host.go` 新增五个仅面向已认证 `Human` 的只读路由并加入 `HostRoutes()` 合法人类操作面（继续保持 `/adapters` 与执行面排除，由 `TestHostRoutesExcludeExecutionPlane` 守卫）：
+    - `GET /v1/projects/{project}/capability-stats`（`Store.ProjectCapabilityStats`，增量 D）
+    - `GET /v1/projects/{project}/tasks/{task}/recovery-evidence`（`Store.TaskRecoveryEvidence`，增量 B）
+    - `POST /v1/projects/{project}/tasks/{task}/recovery-evidence/compare`（`RecoveryCompareRequest` + `DiagnoseRecoveryEvidence`，支持比对传入 `before` 与实时客观证据或显式 `after`，含空载荷 400 fail-closed，增量 B）
+    - `POST /v1/projects/{project}/tasks/{task}/diagnostics/evidence`（`Store.DiagnoseTaskEvidence`，增量 A）
+    - `POST /v1/projects/{project}/diagnostics/conflicts`（`Store.DiagnoseProjectConflicts`，增量 C）
+  - 所有诊断报告均保持 `side_effects: false` 与 `authority: "diagnostic_only_non_authoritative"`，不写数据库事件、不扣预算、不改变任务状态/租约/角色。`diagnostics_http_test.go`（`TestDiagnosticsAndCapabilityHTTPRoutesAndHostAllowlist`）验证 Viewer/Reviewer 读取、Mock/跨租户/越界 JSON 拒绝（403/400/404）及零数据库副作用。
+- **Web 只读客户端与工作台展示**：`web/src/lib/command-center.ts`、`web/src/backend/CommandCenterBackend.ts` 新增五个 fail-closed 只读方法（校验 `side_effects === false`、`authority === "diagnostic_only_non_authoritative"`、`untrusted_claims_excluded === true`，并显式拒绝 `recovery-evidence` 返回中混入 `context_text`/`file_snapshot`/`agent_claim_in_objective`/`execution_lease_id` 且不发送 `Idempotency-Key`）；`web/src/pages/CommandCenterPage.tsx` 在任务详情挂载“恢复客观证据快照”，在可观测性分区下挂载 `CapabilityDiagnosticsPanel` 仅做只读展示，无任何自动改写操作；并同步更新 `web/tests/command-center-responsive-fixture.ts`、`web/tests/command-center-a11y.test.mjs` 与 `internal/commandcenter/browsertest/responsive_test.go` 以保证响应式夹具与 `observability` 视图渲染对齐。
+- **实测证据**：专项 13/13 Go 测试 PASS（7.584s）；`go test -c ./internal/commandcenter/browsertest` 与 `go vet ./internal/commandcenter/browsertest` 退出 0；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全绿退出 0（`internal/commandcenter` 94.680s、`routers` 3.249s）；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出 0；`gofmt -l` 对改动 Go 文件零差异；`web` `npm.cmd run test:command-center` **91/91 PASS**（0 FAIL、0 SKIP，5.550s）、`typecheck`/`lint`/`build`（18.43s）退出 0；`sdk/typescript` **23/23 PASS**（188.4118ms）+ `tsc --noEmit` 退出 0；`sdk/python` **36/36 OK**（1.377s）。见 `docs/testing.md` §3.36。
+- **未验证/不做**：尚未推送至目标分支复跑远程 GitHub Actions（Linux `-race`/SDK/Chromium 三视口，且受限于本地 Chromium 启动/导航环境，仅验证 `browsertest` 编译与夹具契约，未跑通本机 Chromium 渲染）；未安装本地 `golangci-lint` 对整仓重扫 `gofumpt`；未做真实设备/屏幕阅读器、低权限 OS/CLI/SSH 隔离及外部 OTLP/Connector 部署；仍不接入任何未获准写面或 §8 未定规则。
+
+## 3.46 阶段 5 设备与投递面板的查询归属与独立反馈（2026-12-04）
+
+- **问题**：旧 `DevicePanel` 以共享的 loading/error 表示设备清单与投递读取。后返回的读取可能覆盖另一读取的加载/错误状态，切换设备或重新读取时暂留上一设备的投递内容及计数。
+- **实现**：`deviceViewsForQuery` 将清单结果绑定到组织、工作区及清单代次；仅当前成功清单中的未撤销设备可以形成投递查询，投递另以设备 ID 和投递代次绑定，切换 A→B→A 或重试不会复用先前的结果。两类请求独立记录 success/error 并在清理时 abort，旧代次的内容和错误均不显示；加载及失败不被表示为零记录。撤销记录仍显示但不可选中；现有确认按钮只读取当前成功结果，变更完成后按清单或投递分别刷新，不改变注册/撤销/确认 API、幂等键或服务端权限。
+- **验收**：`Device read views bind inventory and delivery results to the active query generation`、`Device inventory and delivery feedback distinguish pending, error, empty and populated results`、`Device panel consumes only query-scoped read states and refreshes the appropriate read` 三个新增测试，强化原四面板无障碍断言、真实客户端合成夹具测试；前端当前工作树 **91/91 PASS**（含同期新增的两项只读诊断测试），typecheck、ESLint 退出 0。三视口浏览器夹具扩为有指针的 phone、空投递 tablet，真实浏览器测试增加双向切换、选中态、确认按钮与布局断言。
+- **本机浏览器未通过**：临时 fixture 构建、HTTP 预检与 Chromium 启动成功，但 390px 在现有 `page.Navigate` 超时，768px 导航被取消，1280px 视口初始化被取消，三项均未到达 DOM/新切换断言（实际运行包耗时 76.982s，退出 1；见 `docs/testing.md` §3.37）。不能将源码回归替代渲染验收。
+- **范围**：本轮设备面板及测试只涉及展示、读取状态和现有 UI 控件，无新增 schema、服务端业务、权限、凭证或治理规则；同 SHA 远程 Chromium、辅助技术、真机及其他发布门禁仍开放。
 
 ## 4. 本次发现的文档冲突与处理
 

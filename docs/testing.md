@@ -596,6 +596,64 @@ go build ./...
 - 远程复跑（已确认）：`b88b934a` 的 Build `47291310649` success——Running Go tests（Linux `-race`）、Windows smoke、Back-end、Front-end、Go-Linter 五个 Job 全 success；`dependency-audit` `47291310691` 与 `sdk-conformance` `47291310698` 亦 success。browser acceptance 因路径过滤未在该 SHA 触发，最近一次 `47283958098`（`92771bb5`）为 success。
 - 未验证：真实 Chromium 三视口未在 `b88b934a` 上重跑；真实目标 SSH/设备联调仍开放。
 
+## 3.35 同一发布候选提交的 CI 触发回归（2026-12-04）
+
+§3.34 的目标分支 Build 与 SDK 已记录首次同提交绿灯，浏览器则是另一个 SHA。为避免 Go-only、Web-only 或文档-only 改动使同一候选缺少某项验收，`sdk-conformance.yml` 和 `command-center-browser.yml` 的 `push`/`pull_request` 不再设路径或分支过滤，继续支持手动触发和原 feature branch 覆盖。Build 的目标分支/tag 条件、依赖审计和上游专属发布 Job 不变。候选验收包含同一事件默认 checkout，而非复用较早提交的绿灯。
+
+```powershell
+node --test web/tests/command-center-browser-evidence.test.mjs
+Set-Location web
+npm.cmd run test:command-center
+npm.cmd run typecheck
+npm.cmd run lint
+```
+
+- **红绿回归**：新增两个候选触发测试在旧工作流上均 FAIL，另外 12 项 PASS；更新工作流后 14/14 PASS（0 FAIL、0 SKIP，0.341s）。既有 checkout 固定版本测试增加禁止覆盖 `ref` 的断言；新增浏览器 Job 检查保留 15 分钟时限、真实浏览器测试命令、结构化证据校验和始终保留日志，拒绝条件跳过或 `continue-on-error`。
+- **全前端回归**：`npm.cmd run test:command-center` 86/86 PASS（0 FAIL、0 SKIP，5.107s）；SSR 的 i18next 实例提示与历史同类测试一致。TypeScript typecheck、ESLint 均退出 0。使用现有 `js-yaml` 结构化解析验证两个工作流均只包含三个值为 null 的事件、Build 仍覆盖 `main`/`master`/`v*` 与无过滤 PR。
+- **远程关闭口径**：记录选定目标分支候选的完整 SHA，并核对三次 workflow run 的 checkout revision 一致（PR 合并测试提交不能替代目标分支提交）。Build 五个普通验证 Job 均须成功，且 `command-center-race-evidence` 满足具名测试清单；SDK 三个 Job 均须成功，包含 Python 最低版本/现代构建 Wheel 与两语言真实 loopback；浏览器 Job 须成功，且 `command-center-browser-evidence` 包含全部三个视口的实际 run/pass。记录对应 run ID 与结果，不把不同 SHA 的成功记录拼成一次验收；不改变 branch protection 或上游发布 Job 权限。
+- **未验证**：修改前的远程 run ID、SHA 与结果仍按 §3.34 记录，本轮没有新的 GitHub Actions 运行；未重跑 Linux `-race`、SDK 实际打包、真实 Chromium、实体设备、外部运行时。必须在新的目标候选提交上取得三个验收工作流同 SHA 的 success 与规定的测试证据，才能关闭此远程门禁。未改业务源码、依赖、权限、schema 或治理约束。
+
+## 3.36 增量 B MockHarness 恢复闭环与只读诊断 HTTP / Web 回归（2026-12-04）
+
+完成增量 B MockHarness 中断注入与跨运行时恢复 E2E 闭环测试，并将增量 A/B/C/D 五个只读诊断与统计端点接入已认证 Human HTTP / `HostRoutes()` 与 Web 工作台（零 schema 变更、零写面、`side_effects: false`、`authority: "diagnostic_only_non_authoritative"`）。
+
+```powershell
+go test ./internal/commandcenter -tags skipCi -count=1 -vet=off -run '^(TestDiagnoseRecovery|TestTaskRecovery|TestMockHarnessCrossHarnessRecovery|TestMockHarnessQuotaDeferral|TestDiagnosticsAndCapabilityHTTPRoutesAndHostAllowlist|TestHostRoutesExcludeExecutionPlane)' -v
+go build ./...
+go vet ./...
+go vet -unsafeptr ./tool/windows_uia
+go test -vet=off ./... -tags skipCi -count=1 -p 1
+npm.cmd --prefix web run test:command-center
+npm.cmd --prefix web run typecheck
+npm.cmd --prefix web run lint
+npm.cmd --prefix web run build
+npm.cmd --prefix sdk/typescript test
+.\web\node_modules\.bin\tsc.cmd -p sdk/typescript/tsconfig.json --noEmit
+C:\Users\15073\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s sdk/python/tests
+```
+
+- **Go 专项与全仓回归**：`recovery_evidence_test.go`（11 项，含 `TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences` `2.10s`、`TestMockHarnessQuotaDeferralAndCancellationRecoveryBoundaries` `3.16s`）、`TestDiagnosticsAndCapabilityHTTPRoutesAndHostAllowlist`（`0.23s`）与 `TestHostRoutesExcludeExecutionPlane`（`0.00s`）共 **13/13 PASS**（`7.584s`）。`go vet ./internal/commandcenter/browsertest` 与 `go test -c ./internal/commandcenter/browsertest` 退出 0。全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包通过（`internal/commandcenter` `94.680s`、`routers` `3.249s`、`sdk/adapter` `5.378s`、`sdk/conformance/runner` `1.022s`、`benchmark` `4.925s` 等）；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 与 `gofmt -l` 均通过。
+- **Web / SDK 回归**：新增 `read-only diagnostics and capability endpoints fail closed on authority, side effects, and leaked context` 与 `CapabilityDiagnosticsPanel exposes semantic headings, decorative icon, and announced loading state`，并补齐 `command-center-responsive-fixture.ts` 对 `/capability-stats` 与 `/recovery-evidence` 的只读合成夹具支持及 `browsertest/responsive_test.go` 对 `Capability & read-only diagnostics` 的视口文本断言；`npm.cmd --prefix web run test:command-center` **91/91 PASS**（0 FAIL、0 SKIP、`5.550s`）；`typecheck`、`lint`、`build`（`18.43s`）均退出 0。TS SDK **23/23 PASS**（`188.4118ms`）且 `tsc --noEmit` 退出 0；Python SDK `unittest` **36/36 OK**（`1.377s`）。
+- **未验证**：本轮尚未推送到远程执行同候选 SHA 的 Linux `-race` / Go-Linter（gofumpt v2.11.4）/ SDK Wheel / Chromium 三视口渲染矩阵，本机未成功拉起真实 Chromium 渲染断言（§3.37），亦未做实体设备、屏幕阅读器、低权限 OS/CLI/SSH 隔离及外部 OTLP/Connector 部署验收。
+
+## 3.37 阶段 5 设备与投递面板查询归属回归（2026-12-04）
+
+在 `web/src/pages/CommandCenterPage.tsx` 将设备清单与投递读取绑定独立查询代次，细分 loading/error/empty/populated（投递无有效选中设备时为 idle）。每次选择、刷新与失败重试只显示当前查询内容；清单中无有效设备时不得使用旧投递。UI 变更期间显示状态并禁用相关控件，确认成功后仅重读指针，注册/撤销成功后刷新清单；不修改既有 API、幂等键、服务端治理或授权。
+
+```powershell
+Set-Location web
+npm.cmd run test:command-center
+npm.cmd run typecheck
+npm.cmd run lint
+Set-Location ..
+go test -json -timeout 5m ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v
+```
+
+- **回归**：新增三项具名测试（查询代次、独立反馈渲染、真实组件接线）及强化原四面板无障碍检查，旧组件上四项 FAIL；两设备真实客户端合成夹具校验在缺少 tablet 的旧夹具上也 FAIL。修复后全前端 91/91 PASS（0 FAIL、0 SKIP，6.836s，包含同期只读诊断新增的两项测试；源级/SSR 无障碍测试 14/14），TypeScript 与 ESLint 均退出 0。`gofmt -l internal/commandcenter/browsertest/responsive_test.go` 无输出。
+- **新增验证场景**：当前组织/工作区和设备 A→B→A 的代次隔离、重试与错误隐藏、清单空/失败/仅撤销时无有效投递、清单与投递各自反馈、零计数/非零但截断空页区分、加载或错误以及空页时确认按钮禁用等均有命名回归。合成 fixture 通过真实客户端读取 phone 的 `Editorial review` 与 tablet 的真实空集合；Go 三视口测试增加双向切换、选中态和按钮可用性断言，无人为延时或新的真实数据访问。
+- **本机浏览器实测**（Go 1.27.4 windows/amd64，Node v24.20.0）：临时 fixture 构建、回环 HTTP 预检和独立 Chromium 启动已到达三视口。390px 在 `responsive_test.go:125` 直接导航时 `context deadline exceeded`（35.01s）；768px 同位置 `context canceled`（31.43s）；1280px 在视口初始化（122 行）`context canceled`（0.00s）。父测试 74.61s、包 76.982s，Go JSON 记录三个子测试均 FAIL、退出码 1；未执行 DOM、布局或新设备切换断言，不将其记为渲染通过。失败点与 §3.8 的导航/环境问题同类，具体原因未确认。未修改浏览器超时、启动选项、证据门禁或原有断言。
+- **未验证**：新的同 SHA 远程 Chromium/Build/SDK 验收、实体设备和屏幕阅读器；未复跑 Go/SDK 全仓及真实 CLI/SSH/外部联调。此节仅登记本批设备面板增量。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

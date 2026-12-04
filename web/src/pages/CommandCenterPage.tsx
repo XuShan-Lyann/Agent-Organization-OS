@@ -10,6 +10,7 @@ import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import * as Backend from "@/backend/CommandCenterBackend";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "@/lib/command-center";
 import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
 
@@ -462,9 +463,9 @@ function AgentRoleControl({organization, workspace, agent, roles, onDone, l}: {
   </div>;
 }
 
-function Dashboard({project, workspace, snapshot, selected, onSelect, history, historyError, facts, factsError, controls, connectionControls, taskControls, agentRuntimeControls, agentRoleControls, messagesPanel, taskForm, governancePanel, webhooksPanel, replayPanel, observabilityPanel, attentionPanel, lifecyclePanel, l}: {
+function Dashboard({project, workspace, snapshot, selected, onSelect, history, historyError, facts, factsError, recoveryEvidence, recoveryError, controls, connectionControls, taskControls, agentRuntimeControls, agentRoleControls, messagesPanel, taskForm, governancePanel, webhooksPanel, replayPanel, observabilityPanel, attentionPanel, lifecyclePanel, l}: {
   project: Project; workspace: Workspace; snapshot: ProjectSnapshot; selected: string; onSelect: (id: string) => void;
-  history?: Deliverables; historyError?: unknown; facts?: TaskFactModel; factsError?: unknown; controls?: React.ReactNode; connectionControls?: React.ReactNode; taskControls?: (task: Task) => React.ReactNode; agentRuntimeControls?: (agent: AgentIdentity) => React.ReactNode; agentRoleControls?: (agent: AgentIdentity) => React.ReactNode; messagesPanel?: React.ReactNode; taskForm?: React.ReactNode; governancePanel?: React.ReactNode; webhooksPanel?: React.ReactNode; replayPanel?: React.ReactNode; observabilityPanel?: React.ReactNode; attentionPanel?: React.ReactNode; lifecyclePanel?: React.ReactNode; l: Labels;
+  history?: Deliverables; historyError?: unknown; facts?: TaskFactModel; factsError?: unknown; recoveryEvidence?: RecoveryEvidencePoint; recoveryError?: unknown; controls?: React.ReactNode; connectionControls?: React.ReactNode; taskControls?: (task: Task) => React.ReactNode; agentRuntimeControls?: (agent: AgentIdentity) => React.ReactNode; agentRoleControls?: (agent: AgentIdentity) => React.ReactNode; messagesPanel?: React.ReactNode; taskForm?: React.ReactNode; governancePanel?: React.ReactNode; webhooksPanel?: React.ReactNode; replayPanel?: React.ReactNode; observabilityPanel?: React.ReactNode; attentionPanel?: React.ReactNode; lifecyclePanel?: React.ReactNode; l: Labels;
 }) {
   const [section, setSection] = React.useState<"attention" | "tasks" | "activity" | "messages" | "replay" | "observability" | "overview">("tasks");
   const [query, setQuery] = React.useState("");
@@ -529,6 +530,7 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
               {taskControls?.(activeTask)}
               <div className="border-t pt-3"><h4 className="mb-2 text-xs font-semibold">{l("Artifact & review history", "成果与审批历史")}</h4>{historyError ? <ErrorNotice error={historyError} l={l} /> : !history ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading history…", "加载历史记录…")}</p> : history.artifacts.length === 0 ? <p className="text-xs text-muted-foreground">{l("No submitted artifacts.", "暂无已提交成果。")}</p> : <div className="space-y-2">{history.artifacts.map((artifact) => {const review = history.reviews.find((item) => item.artifact_version === artifact.version); const verifications = (history.verifications || []).filter((item) => item.artifact_version === artifact.version); const latestVerification = verifications.at(-1); return <div key={artifact.version} className="rounded-md border p-2.5"><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-medium">v{artifact.version}</span><div className="flex flex-wrap items-center gap-1">{latestVerification && <Badge variant="outline">{latestVerification.passed ? l("Verified", "已验收") : l("Verification failed", "验收未通过")}</Badge>}<Badge variant="outline">{review ? review.approved ? l("Approved", "通过") : l("Rejected", "拒绝") : l("Pending", "待验收")}</Badge></div></div><p className="mt-1 break-all font-mono text-[10px] text-muted-foreground" title={artifact.hash}>{artifact.hash}</p>{artifact.content_stored && <p className="mt-1 text-[11px] text-muted-foreground">{l("Verified content stored", "已保存校验内容")} · {formatNumber(artifact.content_size || 0)} {l("bytes", "字节")}</p>}<p className="mt-2 whitespace-pre-wrap break-words text-xs">{artifact.evidence}</p>{latestVerification && <div className="mt-2 space-y-1 border-t pt-2 text-[11px] text-muted-foreground"><p className="font-medium text-foreground">{latestVerification.summary} ({verifications.length})</p>{latestVerification.checks.map((check) => <p key={check.name} className="break-words">{check.passed ? "✓" : "✗"} {check.name}: {check.detail}</p>)}{latestVerification.output && <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-muted/60 p-1.5 font-mono text-[10px]">{latestVerification.output}</pre>}</div>}{review && <p className="mt-2 break-words border-t pt-2 text-xs text-muted-foreground">{review.reason}</p>}</div>;})}</div>}{history && history.revisions.length > 0 && <p className="mt-3 text-[11px] text-muted-foreground">{history.revisions.length} {l("recorded revision requests", "条修订请求")}</p>}</div>
               {(facts || factsError) && <div className="border-t pt-3 space-y-2"><h4 className="text-xs font-semibold">{l("Three-tier fact model", "三层事实验证模型")}</h4>{factsError ? <ErrorNotice error={factsError} l={l} /> : facts && <div className="space-y-2 text-[11px]"><div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("1. Agent self-claims (untrusted)", "1. Agent 自述（未验证）")}</span><Badge variant="outline">{facts.agent_claims.artifact_claims.length + facts.agent_claims.message_claims.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.agent_claims.artifact_claims.length} {l("artifact claims", "条成果自述")} · {facts.agent_claims.message_claims.length} {l("agent messages", "条 Agent 消息")}</p></div><div className="rounded-md border p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("2. Harness & platform events", "2. Harness 与平台事件")}</span><Badge variant="outline">{facts.harness_events.events.length + facts.harness_events.executions.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.harness_events.events.length} {l("events", "条平台事件")} · {facts.harness_events.executions.length} {l("executions", "次执行记录")}</p></div><div className="rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("3. Objective verified evidence", "3. 客观验证证据")}</span><Badge variant="outline">{facts.objective_evidence.verified_artifacts.length + facts.objective_evidence.verifications.length + facts.objective_evidence.reviews.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.objective_evidence.verified_artifacts.filter((item) => item.digest_matches).length}/{facts.objective_evidence.verified_artifacts.length} {l("digest-verified blobs", "个 SHA-256 实测一致内容")} · {facts.objective_evidence.verifications.filter((item) => item.passed).length}/{facts.objective_evidence.verifications.length} {l("passed verifier checks", "次独立验收通过")} · {facts.objective_evidence.reviews.length} {l("human reviews", "条人工审批")}</p></div></div>}</div>}
+              {(recoveryEvidence || recoveryError) && <div className="border-t pt-3 space-y-2"><h4 className="text-xs font-semibold">{l("Objective recovery snapshot", "恢复客观证据快照")}</h4>{recoveryError ? <ErrorNotice error={recoveryError} l={l} /> : recoveryEvidence && <div className="space-y-1.5 rounded-md border p-2.5 text-[11px]"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-[10px] text-muted-foreground">{recoveryEvidence.schema_version}</span><Badge variant="outline">{recoveryEvidence.verified ? l("Verified", "已验证") : l("Unverified", "未验证")}</Badge></div><p className="text-muted-foreground">{l("Artifact", "成果")} v{recoveryEvidence.artifact_version}{recoveryEvidence.artifact_hash ? ` · ${recoveryEvidence.artifact_hash.slice(0, 12)}…` : ""} · {l("Audit refs", "审计引用")}: {recoveryEvidence.audit_refs.length}</p>{recoveryEvidence.control_held && <p className="text-violet-700 dark:text-violet-300">{l("Single-writer control held by", "单写者控制权持有者")}: {recoveryEvidence.control_owner || l("unknown", "未知")}</p>}{recoveryEvidence.quota_deferred && <p className="text-amber-700 dark:text-amber-300">{l("Quota deferral flag active", "配额退回标志生效")}</p>}</div>}</div>}
             </div> : <p className="text-xs text-muted-foreground">{l("Select a task to inspect its records.", "选择任务以查看详细记录。")}</p>}
           </CardContent></Card>
         </div>
@@ -795,98 +797,161 @@ function AttentionPanel({organization, project, onSelect, l}: {organization: str
   </Card>;
 }
 
+type DeviceSettledResult<T> =
+  | {queryKey: string; status: "success"; data: T}
+  | {queryKey: string; status: "error"; error: unknown};
+
+type DeviceReadView<T> = DeviceSettledResult<T> | {status: "loading"} | {status: "idle"};
+
+function deviceReadViewForQuery<T>(queryKey: string | undefined, result?: DeviceSettledResult<T>): DeviceReadView<T> {
+  if (queryKey === undefined) {return {status: "idle"};}
+  if (result?.queryKey !== queryKey) {return {status: "loading"};}
+  return result;
+}
+
+function activeDeviceID(devices: Device[], preferred: string): string {
+  return devices.find((device) => !device.revoked_at && device.id === preferred)?.id || devices.find((device) => !device.revoked_at)?.id || "";
+}
+
+export function deviceViewsForQuery(organization: string, workspace: string, preferred: string, revision: number, deliveryRevision: number, inventory?: DeviceSettledResult<Device[]>, delivery?: DeviceSettledResult<DeviceDeliveries>) {
+  const inventoryKey = JSON.stringify([organization, workspace, revision]);
+  const inventoryView = deviceReadViewForQuery(inventoryKey, inventory);
+  const devices = inventoryView.status === "success" ? inventoryView.data : [];
+  // Only a device from the current successful inventory can own a delivery
+  // read. The independent delivery generation also distinguishes A -> B -> A.
+  const selected = activeDeviceID(devices, preferred);
+  const deliveryKey = selected ? JSON.stringify([organization, workspace, selected, revision, deliveryRevision]) : undefined;
+  const deliveryView = deviceReadViewForQuery(deliveryKey, delivery);
+  return {inventoryKey, inventoryView, selected, deliveryKey, deliveryView};
+}
+
 // Devices are routing targets, not credentials. This panel registers the
 // current browser, shows only the caller's own devices, and renders delivery
 // pointers that always route back into the project task controls.
 function DevicePanel({organization, workspace, l}: {organization: string; workspace: Workspace; l: Labels}) {
-  const [devices, setDevices] = React.useState<Device[]>([]);
-  const [selected, setSelected] = React.useState("");
+  const [inventoryResult, setInventoryResult] = React.useState<DeviceSettledResult<Device[]>>();
+  const [deliveryResult, setDeliveryResult] = React.useState<DeviceSettledResult<DeviceDeliveries>>();
+  const [preferred, setPreferred] = React.useState("");
   const [label, setLabel] = React.useState("");
-  const [deliveries, setDeliveries] = React.useState<DeviceDeliveries>();
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
   const [revision, refresh] = React.useState(0);
+  const [deliveryRevision, refreshDelivery] = React.useState(0);
+  const [busy, setBusy] = React.useState(false);
+  const [mutationError, setMutationError] = React.useState<unknown>(null);
+  const {inventoryKey, inventoryView, selected, deliveryKey, deliveryView} = deviceViewsForQuery(organization, workspace.id, preferred, revision, deliveryRevision, inventoryResult, deliveryResult);
+  const active = inventoryView.status === "success" ? inventoryView.data.filter((device) => !device.revoked_at) : [];
   const deviceID = React.useRef("");
   const platform = React.useMemo<Device["platform"]>(() => /Mobi|Android|iPhone/i.test(globalThis.navigator?.userAgent || "") ? "mobile" : "web", []);
   const key = (kind: string) => `workbench-device:${workspace.id}:${kind}:${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
   React.useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError(null);
+    setInventoryResult(undefined);
     Backend.devices(organization, workspace.id, controller.signal).then((items) => {
-      if (controller.signal.aborted) {return;}
-      setDevices(items);
-      setSelected((current) => items.some((item) => item.id === current && !item.revoked_at) ? current : items.find((item) => !item.revoked_at)?.id || "");
-    }).catch((reason) => {if (!controller.signal.aborted) {setError(reason);}}).finally(() => {if (!controller.signal.aborted) {setLoading(false);}});
+      if (!controller.signal.aborted) {
+        setInventoryResult({queryKey: inventoryKey, status: "success", data: items});
+        setPreferred((current) => activeDeviceID(items, current));
+      }
+    }).catch((reason) => {if (!controller.signal.aborted) {setInventoryResult({queryKey: inventoryKey, status: "error", error: reason});}});
     return () => controller.abort();
-  }, [organization, workspace.id, revision]);
+  }, [organization, workspace.id, inventoryKey]);
   React.useEffect(() => {
-    if (!selected) {setDeliveries(undefined); return;}
+    if (!selected || !deliveryKey) {setDeliveryResult(undefined); return;}
     const controller = new AbortController();
-    setLoading(true); setError(null);
+    setDeliveryResult(undefined);
     Backend.deliveries(organization, workspace.id, selected, 50, controller.signal).then((value) => {
-      if (!controller.signal.aborted) {setDeliveries(value);}
-    }).catch((reason) => {if (!controller.signal.aborted) {setDeliveries(undefined); setError(reason);}}).finally(() => {if (!controller.signal.aborted) {setLoading(false);}});
+      if (!controller.signal.aborted) {setDeliveryResult({queryKey: deliveryKey, status: "success", data: value});}
+    }).catch((reason) => {if (!controller.signal.aborted) {setDeliveryResult({queryKey: deliveryKey, status: "error", error: reason});}});
     return () => controller.abort();
-  }, [organization, workspace.id, selected, revision]);
+  }, [organization, workspace.id, selected, deliveryKey]);
+  const selectDevice = (id: string) => {
+    if (busy || !active.some((device) => device.id === id)) {return;}
+    if (selected !== id) {refreshDelivery((value) => value + 1);}
+    setPreferred(id);
+    deviceID.current = id;
+    setMutationError(null);
+  };
+  const reloadInventory = () => {setMutationError(null); refresh((value) => value + 1);};
+  const reloadDelivery = () => refreshDelivery((value) => value + 1);
   const register = async () => {
-    setError(null);
+    if (busy || inventoryView.status !== "success" || active.length >= 20) {return;}
+    setMutationError(null); setBusy(true);
     try {
       if (!deviceID.current) {deviceID.current = `dev-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;}
       const device = await Backend.registerDevice(organization, workspace.id, {id: deviceID.current, label: label.trim() || `${platform} browser`, platform}, key("register"));
-      setDevices((items) => [...items.filter((item) => item.id !== device.id), device]);
-      setSelected(device.id);
+      setPreferred(device.id);
       setLabel("");
-    } catch (reason) {setError(reason);}
+      reloadInventory();
+    } catch (reason) {setMutationError(reason);}
+    finally {setBusy(false);}
   };
   const revoke = async () => {
-    if (!selected) {return;}
-    setError(null);
+    if (!selected || busy) {return;}
+    setMutationError(null); setBusy(true);
     try {
-      const device = await Backend.revokeDevice(organization, workspace.id, selected, key("revoke"));
-      setDevices((items) => items.map((item) => item.id === device.id ? device : item));
-      setSelected("");
-      setDeliveries(undefined);
-    } catch (reason) {setError(reason);}
+      await Backend.revokeDevice(organization, workspace.id, selected, key("revoke"));
+      setPreferred("");
+      reloadInventory();
+    } catch (reason) {setMutationError(reason);}
+    finally {setBusy(false);}
   };
   const acknowledge = async () => {
-    if (!selected || !deliveries?.items.length) {return;}
-    setError(null);
+    if (!selected || busy || deliveryView.status !== "success" || !deliveryView.data.items.length) {return;}
+    setMutationError(null); setBusy(true);
     try {
-      await Backend.acknowledgeDeliveries(organization, workspace.id, selected, deliveries.items.map((item) => item.id), key("ack"));
-      refresh((value) => value + 1);
-    } catch (reason) {setError(reason);}
+      await Backend.acknowledgeDeliveries(organization, workspace.id, selected, deliveryView.data.items.map((item) => item.id), key("ack"));
+      reloadDelivery();
+    } catch (reason) {setMutationError(reason);}
+    finally {setBusy(false);}
   };
-  const active = devices.filter((item) => !item.revoked_at);
   return <Card className="min-w-0">
     <CardHeader className="pb-3">
       <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-none tracking-tight"><Radio aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />{l("Devices and delivery", "设备与投递")}<Badge variant="outline" className="ml-auto">{l("Pointers only", "仅指针")}</Badge></h2>
       <p className="text-xs text-muted-foreground">{l("A device receives attention pointers, never message text, acceptance criteria or artifact bytes. Acknowledging hides a repeated pointer; it does not approve or take over anything.", "设备只接收待办指针，不包含消息正文、验收文本或 artifact 字节。确认只会隐藏重复指针，不会审批或接管。")}</p>
     </CardHeader>
     <CardContent className="min-w-0 space-y-3 px-3 sm:px-6">
-      {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => refresh((value) => value + 1)} />}
-      {loading && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading devices and delivery…", "正在加载设备与投递…")}</p>}
+      {Boolean(mutationError) && <ErrorNotice error={mutationError} l={l} retry={reloadInventory} />}
+      {busy && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Saving device change…", "正在保存设备变更…")}</p>}
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground">{l("This browser label", "本浏览器标签")}
           <input className={selectClass + " w-full"} value={label} maxLength={80} placeholder={l("e.g. Work laptop", "例如：工作笔记本")} onChange={(event) => setLabel(event.target.value)} />
         </label>
-        <Button type="button" size="sm" disabled={loading || active.length >= 20} onClick={register}>{l("Register this browser", "注册本浏览器")}</Button>
+        <Button type="button" size="sm" disabled={busy || inventoryView.status !== "success" || active.length >= 20} onClick={register}>{l("Register this browser", "注册本浏览器")}</Button>
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {!loading && !error && devices.length === 0 ? <span className="text-xs text-muted-foreground">{l("No registered devices.", "尚无已注册设备。")}</span> : devices.map((device) => <button key={device.id} type="button" aria-pressed={selected === device.id} onClick={() => {setSelected(device.id); deviceID.current = device.id;}} className={`min-h-11 rounded-md border px-2.5 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9 ${selected === device.id ? "border-primary bg-primary/5" : ""} ${device.revoked_at ? "opacity-50" : ""}`}>
-          <span className="font-medium">{device.label}</span><span className="ml-1 text-muted-foreground">{device.platform}</span>{device.revoked_at ? <span className="ml-1 text-muted-foreground">{l("revoked", "已撤销")}</span> : null}
-        </button>)}
-        {selected && <Button type="button" size="sm" variant="outline" className="ml-auto" onClick={revoke}>{l("Revoke selected", "撤销所选")}</Button>}
-      </div>
-      {selected && <div className="space-y-2 rounded-md border p-3">
-        <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">{l("Pending pointers", "待处理指针")}</h3>{deliveries && <Badge variant="outline">{deliveries.counts.total}</Badge>}<Button type="button" size="sm" variant="outline" className="ml-auto" disabled={loading || !deliveries?.items.length} onClick={acknowledge}>{l("Acknowledge shown", "确认已显示")}</Button></div>
-        {deliveries?.truncated && <p className="text-[11px] text-muted-foreground">{l("List truncated; counts cover the whole pending set.", "列表已截断，计数覆盖全部待处理项。")}</p>}
-        {deliveries && deliveries.items.length === 0 ? <p className="py-4 text-center text-xs text-muted-foreground">{l("Nothing pending for this device.", "此设备当前没有待处理项。")}</p> : deliveries?.items.map((item) => <div key={item.id} className="min-w-0 rounded border p-2">
-          <div className="flex flex-wrap items-center gap-2"><Badge variant={item.kind === "alert" ? "outline" : "default"}>{l(...attentionKindLabels[item.kind])}</Badge><span className="text-xs font-medium">{item.title}</span><span className="ml-auto font-mono text-[10px] text-muted-foreground">v{item.version}</span></div>
-          <p className="mt-1 break-words text-[11px] text-muted-foreground">{attentionReasonLabels[item.reason] ? l(...attentionReasonLabels[item.reason]) : item.reason} · <span className="font-mono">{item.project_id}/{item.task_id}</span></p>
-        </div>)}
-      </div>}
+      <DeviceInventoryResult view={inventoryView} selected={selected} busy={busy} onSelect={selectDevice} onRevoke={revoke} retry={reloadInventory} l={l} />
+      <DeviceDeliveryResult view={deliveryView} busy={busy} onAcknowledge={acknowledge} retry={reloadDelivery} l={l} />
     </CardContent>
   </Card>;
+}
+
+export function DeviceInventoryResult({view, selected, busy, onSelect, onRevoke, retry, l}: {
+  view: DeviceReadView<Device[]>; selected: string; busy: boolean; onSelect: (id: string) => void; onRevoke: () => void; retry: () => void; l: Labels;
+}) {
+  if (view.status === "idle") {return null;}
+  if (view.status === "loading") {return <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading devices…", "正在加载设备…")}</p>;}
+  if (view.status === "error") {return <ErrorNotice error={view.error} l={l} retry={busy ? undefined : retry} />;}
+  const devices = view.data;
+  return <div className="flex flex-wrap gap-1.5">
+    {devices.length === 0 ? <span className="text-xs text-muted-foreground">{l("No registered devices.", "尚无已注册设备。")}</span> : devices.map((device) => <button key={device.id} type="button" aria-pressed={selected === device.id} disabled={busy || Boolean(device.revoked_at)} onClick={() => onSelect(device.id)} className={`min-h-11 rounded-md border px-2.5 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9 ${selected === device.id ? "border-primary bg-primary/5" : ""} ${device.revoked_at ? "opacity-50" : ""}`}>
+      <span className="font-medium">{device.label}</span><span className="ml-1 text-muted-foreground">{device.platform}</span>{device.revoked_at ? <span className="ml-1 text-muted-foreground">{l("revoked", "已撤销")}</span> : null}
+    </button>)}
+    {selected && <Button type="button" size="sm" variant="outline" className="ml-auto" disabled={busy} onClick={onRevoke}>{l("Revoke selected", "撤销所选")}</Button>}
+  </div>;
+}
+
+export function DeviceDeliveryResult({view, busy, onAcknowledge, retry, l}: {
+  view: DeviceReadView<DeviceDeliveries>; busy: boolean; onAcknowledge: () => void; retry: () => void; l: Labels;
+}) {
+  if (view.status === "idle") {return null;}
+  const deliveries = view.status === "success" ? view.data : undefined;
+  return <div className="space-y-2 rounded-md border p-3">
+    <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">{l("Pending pointers", "待处理指针")}</h3>{deliveries && <Badge variant="outline">{deliveries.counts.total}</Badge>}<Button type="button" size="sm" variant="outline" className="ml-auto" disabled={busy || !deliveries?.items.length} onClick={onAcknowledge}>{l("Acknowledge shown", "确认已显示")}</Button></div>
+    {view.status === "loading" && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading delivery pointers…", "正在加载投递指针…")}</p>}
+    {view.status === "error" && <ErrorNotice error={view.error} l={l} retry={busy ? undefined : retry} />}
+    {deliveries?.truncated && <p className="text-[11px] text-muted-foreground">{l("List truncated; counts cover the whole pending set.", "列表已截断，计数覆盖全部待处理项。")}</p>}
+    {deliveries && deliveries.items.length === 0 ? <p className="py-4 text-center text-xs text-muted-foreground">{deliveries.counts.total === 0 ? l("Nothing pending for this device.", "此设备当前没有待处理项。") : l("No pointers in this page.", "本页没有投递指针。")}</p> : deliveries?.items.map((item) => <div key={item.id} className="min-w-0 rounded border p-2">
+      <div className="flex flex-wrap items-center gap-2"><Badge variant={item.kind === "alert" ? "outline" : "default"}>{l(...attentionKindLabels[item.kind])}</Badge><span className="text-xs font-medium">{item.title}</span><span className="ml-auto font-mono text-[10px] text-muted-foreground">v{item.version}</span></div>
+      <p className="mt-1 break-words text-[11px] text-muted-foreground">{attentionReasonLabels[item.reason] ? l(...attentionReasonLabels[item.reason]) : item.reason} · <span className="font-mono">{item.project_id}/{item.task_id}</span></p>
+    </div>)}
+  </div>;
 }
 
 type ReplaySettledResult =
@@ -1083,6 +1148,8 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   const [historyError, setHistoryError] = React.useState<{taskID: string; reason: unknown}>();
   const [facts, setFacts] = React.useState<{taskID: string; data: TaskFactModel}>();
   const [factsError, setFactsError] = React.useState<{taskID: string; reason: unknown}>();
+  const [recoveryEvidence, setRecoveryEvidence] = React.useState<{taskID: string; data: RecoveryEvidencePoint}>();
+  const [recoveryError, setRecoveryError] = React.useState<{taskID: string; reason: unknown}>();
   const [messages, setMessages] = React.useState<ProjectMessage[]>([]);
   const [governanceRevision, refreshGovernance] = React.useState(0);
   const [messageError, setMessageError] = React.useState<unknown>(null);
@@ -1108,7 +1175,7 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
     if (reason instanceof Backend.CommandCenterError && (reason.status === 401 || reason.status === 403 || reason.code === "host_denied")) {
       reloadScheduler.current?.stop();
       messageEpoch.current += 1; messageCursorRef.current = 0;
-      setMessages([]); setReadState(undefined); setHistory(undefined); setFacts(undefined); setSnapshot(null);
+      setMessages([]); setReadState(undefined); setHistory(undefined); setFacts(undefined); setRecoveryEvidence(undefined); setSnapshot(null);
       setLive(false); setLiveStatus("closed"); setError(reason);
     }
   }, []);
@@ -1183,9 +1250,11 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
     const controller = new AbortController();
     setHistory(undefined); setHistoryError(undefined);
     setFacts(undefined); setFactsError(undefined);
+    setRecoveryEvidence(undefined); setRecoveryError(undefined);
     if (selected) {
       Backend.deliverables(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setHistory({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setHistoryError({taskID: selected, reason}); clearIfDenied(reason);}});
       Backend.taskFacts(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setFacts({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setFactsError({taskID: selected, reason}); clearIfDenied(reason);}});
+      Backend.taskRecoveryEvidence(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setRecoveryEvidence({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setRecoveryError({taskID: selected, reason}); clearIfDenied(reason);}});
     }
     return () => controller.abort();
   }, [organization, project.id, selected, revision, clearIfDenied]);
@@ -1361,7 +1430,75 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   const webhooksPanel = <WebhookPanel organization={organization} project={project} canManage={canAdmitNewWork} secretStoreAvailable={secretStoreAvailable} activityRevision={revision} l={l} />;
   const replayPanel = <ReplayPanel organization={organization} project={project} tasks={snapshot.graph.tasks} l={l} />;
   const attentionPanel = <AttentionPanel organization={organization} project={project} onSelect={(id) => {setSelected(id); refresh((value) => value + 1);}} l={l} />;
-  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={setSelected} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<ObservabilityPanel organization={organization} project={project} l={l} />} attentionPanel={attentionPanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} taskControls={(task) => <TaskIntervention key={task.id} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh((value) => value + 1)} disabled={!canWriteExisting} l={l} />} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
+  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={setSelected} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} recoveryEvidence={recoveryEvidence?.taskID === selected ? recoveryEvidence.data : undefined} recoveryError={recoveryError?.taskID === selected ? recoveryError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<div className="space-y-4"><ObservabilityPanel organization={organization} project={project} l={l} /><CapabilityDiagnosticsPanel organization={organization} project={project} l={l} /></div>} attentionPanel={attentionPanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} taskControls={(task) => <TaskIntervention key={task.id} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh((value) => value + 1)} disabled={!canWriteExisting} l={l} />} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
+}
+
+function CapabilityDiagnosticsPanel({organization, project, l}: {organization: string; project: Project; l: Labels}) {
+  const [capState, setCapState] = React.useState<ObservabilityReadState<ProjectCapabilityReport>>({status: "loading"});
+  const [conflictReport, setConflictReport] = React.useState<ConflictDiagnosticReport | undefined>(undefined);
+  const [conflictError, setConflictError] = React.useState<unknown>(null);
+  const [checkingConflicts, setCheckingConflicts] = React.useState(false);
+  const [revision, refresh] = React.useState(0);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setCapState({status: "loading"});
+    Backend.capabilityStats(organization, project.id, controller.signal).then((value) => {
+      if (!controller.signal.aborted) {setCapState({status: "success", data: value});}
+    }).catch((reason) => {
+      if (!controller.signal.aborted) {setCapState({status: "error", error: reason});}
+    });
+    return () => controller.abort();
+  }, [organization, project.id, revision]);
+  const runConflictCheck = async () => {
+    if (checkingConflicts) {return;}
+    setCheckingConflicts(true);
+    setConflictError(null);
+    try {
+      const report = await Backend.diagnoseProjectConflicts(organization, project.id, {snapshots: []});
+      setConflictReport(report);
+    } catch (reason) {
+      setConflictError(reason);
+    } finally {
+      setCheckingConflicts(false);
+    }
+  };
+  const report = capState.status === "success" ? capState.data : undefined;
+  return <Card className="min-w-0">
+    <CardHeader className="pb-3">
+      <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-none tracking-tight"><ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />{l("Capability & read-only diagnostics", "能力统计与只读诊断")}<Badge variant="outline" className="ml-auto border-emerald-500/30 text-emerald-700 dark:text-emerald-300">{l("Read-only · diagnostic only", "只读 · 仅作诊断参考")}</Badge></h3>
+      <p className="text-xs text-muted-foreground">{l("Objective-only project statistics and conflict checks. Agent self-claims are excluded and results never mutate policies, budgets, roles, or task states.", "仅基于客观落库证据的能力统计与冲突检查，排除 Agent 未验证自述，且不会自动修改策略、预算、角色或任务状态。")}</p>
+    </CardHeader>
+    <CardContent className="min-w-0 space-y-4 px-3 sm:px-6">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" variant="outline" disabled={capState.status === "loading"} onClick={() => refresh((value) => value + 1)}><RefreshCw aria-hidden="true" className="mr-2 h-3.5 w-3.5" />{l("Reload stats", "重新加载统计")}</Button>
+        {report && <span className="text-[11px] text-muted-foreground">{report.statistics_version} · {formatTime(report.generated_at)}</span>}
+      </div>
+      <div className="min-w-0">
+        <h4 className="mb-2 text-xs font-semibold">{l("Objective capability summary", "客观能力统计汇总")}</h4>
+        <ObservabilityResult state={capState} empty={report !== undefined && report.summary.total_tasks === 0} loadingMessage={l("Loading capability stats…", "正在加载能力统计…")} emptyMessage={l("No tasks recorded in capability statistics yet.", "暂未统计到项目任务样本。")} l={l} retry={() => refresh((value) => value + 1)}>
+          {report && <div className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-md border px-3 py-2"><div className="text-[11px] text-muted-foreground">{l("Completed / sampled", "完成 / 终态样本")}</div><div className="font-mono text-sm tabular-nums">{report.summary.completed_tasks} / {report.summary.sampled_terminal_tasks}</div></div>
+              <div className="rounded-md border px-3 py-2"><div className="text-[11px] text-muted-foreground">{l("Digest-verified blobs", "摘要校验成果")}</div><div className="font-mono text-sm tabular-nums">{report.summary.digest_verified_artifacts}</div></div>
+              <div className="rounded-md border px-3 py-2"><div className="text-[11px] text-muted-foreground">{l("Verifier pass / fail", "验收通过 / 失败")}</div><div className="font-mono text-sm tabular-nums">{report.summary.verifier_passed} / {report.summary.verifier_failed}</div></div>
+              <div className="rounded-md border px-3 py-2"><div className="text-[11px] text-muted-foreground">{l("Rework cycles", "返工次数")}</div><div className="font-mono text-sm tabular-nums">{report.summary.rework_cycles}</div></div>
+            </div>
+            {report.summary.insufficient_sample && <p className="text-[11px] text-amber-700 dark:text-amber-300">{l(`Small sample (< ${report.min_recommended_samples}): treat rates as preliminary only.`, `当前样本不足（少于 ${report.min_recommended_samples} 项）：统计指标仅供参考。`)}</p>}
+            {report.advisories.length > 0 && <div className="space-y-1.5">{report.advisories.map((adv, idx) => <div key={`${adv.code}:${adv.subject_id}:${idx}`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"><span className="font-medium">{adv.code}</span> · <span className="text-muted-foreground">{adv.message}</span></div>)}</div>}
+            {report.agents.length > 0 && <div className="space-y-1.5">{report.agents.map((agent) => <div key={agent.agent_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"><span className="font-mono">{agent.agent_id}</span><span className="text-muted-foreground">{l("Samples", "样本")}: {agent.sample_tasks} · {l("Verified", "已验")}: {agent.digest_verified_artifacts} · {l("Passed", "验收")}: {agent.verifier_passed}</span></div>)}</div>}
+          </div>}
+        </ObservabilityResult>
+      </div>
+      <div className="min-w-0 border-t pt-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold">{l("Read-only conflict check", "只读冲突检查")}</h4>
+          <Button type="button" size="sm" variant="outline" disabled={checkingConflicts} onClick={() => void runConflictCheck()}>{checkingConflicts ? l("Checking…", "正在检查…") : l("Run diagnostic check", "运行只读检查")}</Button>
+        </div>
+        {conflictError ? <ErrorNotice error={conflictError} l={l} /> : null}
+        {conflictReport && <p className="text-xs text-muted-foreground">{conflictReport.clean ? l("Clean (no findings reported; non-authoritative).", "未发现冲突（仅作非权威只读参考）。") : `${conflictReport.findings.length} ${l("finding(s) reported.", "条冲突发现。")}`}</p>}
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 const webhookActionLabels: Record<WebhookAction, [string, string]> = {

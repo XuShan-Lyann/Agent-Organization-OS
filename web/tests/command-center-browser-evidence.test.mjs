@@ -79,21 +79,17 @@ test("browser evidence CLI exits nonzero even when a skipped test leaves a green
   assert.match(rejected.stderr, /skip/);
 });
 
-test("SDK conformance runs for every PR and backend, dependency, or packaging changes on push", () => {
-  const workflow = readFileSync(new URL("../../.github/workflows/sdk-conformance.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const triggers = workflow.match(/^on:\n([\s\S]*?)^jobs:/m)?.[1];
-  assert.ok(triggers, "workflow must define its triggers");
-  assert.match(triggers, /^  workflow_dispatch:[ \t]*$/m, "SDK checks must support manual CI verification");
-  const push = triggers.match(/^  push:\n([\s\S]*?)(?=^  pull_request:)/m)?.[1];
-  assert.ok(push, "workflow must run on relevant pushes");
-  const paths = [...push.matchAll(/^      - "([^"]+)"$/gm)].map((entry) => entry[1]);
-  for (const required of ["sdk/**", "**/*.go", "go.mod", "go.sum", "LICENSE", "NOTICE", ".github/workflows/sdk-conformance.yml"]) {
-    assert.ok(paths.includes(required), `missing push trigger for ${required}`);
-  }
-  const pullRequest = triggers.match(/^  pull_request:[ \t]*\n([\s\S]*)$/m)?.[1];
-  assert.notEqual(pullRequest, undefined, "workflow must run on pull requests");
-  assert.equal(pullRequest.trim(), "", "no path or branch filter may suppress the PR SDK gate");
-});
+for (const file of ["sdk-conformance.yml", "command-center-browser.yml"]) {
+  test(`${file} validates every candidate push and PR without path filters`, () => {
+    const triggers = readCIWorkflow(file).match(/^on:\n([\s\S]*?)(?=^[\w-]+:)/m)?.[1];
+    assert.ok(triggers, "workflow must define its triggers");
+    // Requiring the bare events preserves coverage of existing feature
+    // branches, includes release tags, and prevents a docs-, Go-, or
+    // Web-only candidate from receiving only part of the release evidence.
+    const configured = triggers.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#")).sort();
+    assert.deepEqual(configured, ["  pull_request:", "  push:", "  workflow_dispatch:"]);
+  });
+}
 
 test("CI test execution has explicit time limits and fresh serial Go coverage", () => {
   const sdk = readFileSync(new URL("../../.github/workflows/sdk-conformance.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -133,8 +129,10 @@ test("CI validation jobs use the pinned checkout release with SHA-256 repository
   ]) {
     const workflow = readCIWorkflow(file);
     for (const job of jobs) {
-      const uses = [...ciJobBlock(workflow, job).matchAll(/uses: actions\/checkout@([^\s#]+)/g)].map((match) => match[1]);
+      const block = ciJobBlock(workflow, job);
+      const uses = [...block.matchAll(/uses: actions\/checkout@([^\s#]+)/g)].map((match) => match[1]);
       assert.deepEqual(uses, [checkout], `${file}/${job}: use the reviewed checkout pin`);
+      assert.doesNotMatch(block, /^\s+ref:/m, `${file}/${job}: keep the triggering revision`);
     }
   }
 });
@@ -174,6 +172,15 @@ test("Linux race CI requires complete named test evidence and keeps the JSON log
   assert.match(go, /^      - name: Command Center concurrency tests\n        shell: bash\n        run: \|\n          set -euo pipefail\n          go test -race -timeout 30m -count=1 -json \.\/internal\/commandcenter \| tee "\$RUNNER_TEMP\/command-center-race\.jsonl"\n          go run \.\/tools\/ccrace-evidence "\$RUNNER_TEMP\/command-center-race\.jsonl"$/m);
   assert.match(go, /^      - name: Retain Command Center race evidence\n        if: always\(\)\n        uses: actions\/upload-artifact@v4\n        with:\n          name: command-center-race-evidence\n          path: \$\{\{ runner\.temp \}\}\/command-center-race\.jsonl\n          if-no-files-found: warn$/m);
   assert.doesNotMatch(go, /continue-on-error:|if: false/);
+});
+
+test("browser acceptance renders all viewports and verifies their retained evidence without conditional skips", () => {
+  const browser = ciJobBlock(readCIWorkflow("command-center-browser.yml"), "rendered-viewports");
+  assert.match(browser, /^    runs-on: ubuntu-latest\n    timeout-minutes: 15$/m);
+  assert.match(browser, /^      - name: Render all three browser viewports \(integration layer\)\n        shell: bash\n        run: \|\n          set -euo pipefail\n          go test -json \.\/internal\/commandcenter\/browsertest -run '\^TestCommandCenterResponsivePanelsInBrowser\$' -count=1 -v \| tee "\$RUNNER_TEMP\/command-center-browser\.jsonl"\n          node web\/scripts\/check-command-center-browser-evidence\.mjs "\$RUNNER_TEMP\/command-center-browser\.jsonl"$/m);
+  assert.match(browser, /^      - name: Retain browser test evidence\n        if: always\(\)\n        uses: actions\/upload-artifact@v4\n        with:\n          name: command-center-browser-evidence\n          path: \$\{\{ runner\.temp \}\}\/command-center-browser\.jsonl\n          if-no-files-found: warn$/m);
+  assert.deepEqual([...browser.matchAll(/^\s+if:\s*(.+)$/gm)].map((match) => match[1]), ["always()"]);
+  assert.doesNotMatch(browser, /continue-on-error:/);
 });
 
 test("SDK CI runs both language clients against the isolated Go loopback fixture", () => {

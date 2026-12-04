@@ -5,7 +5,7 @@
 // production build. All data comes from local synthetic records; it must not
 // contact a configured backend, issue mutations, or open a runtime stream.
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "../src/lib/command-center-demo";
-import type {Attention, Device, DeviceDeliveries, MetricExport, Replay, ReplayState, TraceExport} from "../src/lib/command-center";
+import type {Attention, Device, DeviceDeliveries, MetricExport, ProjectCapabilityReport, RecoveryEvidencePoint, Replay, ReplayState, TraceExport} from "../src/lib/command-center";
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json"}});
 const prefix = "/api/command-center/v1";
@@ -14,6 +14,7 @@ const workspacePath = `/workspaces/${demoWorkspace.id}`;
 const generatedAt = demoProject.created_at;
 const actorID = "sample-viewer";
 const device: Device = {id: "fixture-phone", workspace_id: demoWorkspace.id, actor_id: actorID, label: "Fixture phone", platform: "mobile", created_at: generatedAt, last_seen_at: generatedAt};
+const tablet: Device = {id: "fixture-tablet", workspace_id: demoWorkspace.id, actor_id: actorID, label: "Fixture tablet", platform: "mobile", created_at: generatedAt, last_seen_at: generatedAt};
 const attention: Attention = {
   project_id: demoProject.id, protocol_version: "1.0", generated_at: generatedAt, side_effects: false, truncated: false,
   counts: {approval: 1, takeover: 0, alert: 0, total: 1},
@@ -23,11 +24,54 @@ const deliveries: DeviceDeliveries = {
   workspace_id: demoWorkspace.id, device_id: device.id, generated_at: generatedAt, side_effects: false, truncated: false, counts: attention.counts,
   items: attention.items.map((item) => ({...item, id: `${item.kind}:${demoProject.id}:${item.task_id}:${item.version}`, project_id: demoProject.id, path: `/command-center?project=${demoProject.id}&task=${item.task_id}`})),
 };
+const emptyTabletDeliveries: DeviceDeliveries = {
+  workspace_id: demoWorkspace.id, device_id: tablet.id, generated_at: generatedAt, side_effects: false,
+  truncated: false, counts: {approval: 0, takeover: 0, alert: 0, total: 0}, items: [],
+};
 const metrics: MetricExport = {project_id: demoProject.id, protocol_version: "1.0", generated_at: generatedAt, side_effects: false,
   otlp: {resourceMetrics: [{scopeMetrics: [{metrics: [{name: "fixture.cost", gauge: {data_points: [{as_int: 150}]}}]}]}]},
 };
 const traces: TraceExport = {project_id: demoProject.id, protocol_version: "1.0", after: 0, side_effects: false, truncated: false,
   otlp: {resourceSpans: [{scopeSpans: [{spans: [{name: "fixture.execution", status: {code: "OK"}, attributes: [{key: "cc.task.id", value: {as_string: "review"}}]}]}]}]},
+};
+const capabilityReport: ProjectCapabilityReport = {
+  schema_version: 30,
+  statistics_version: "openagent.capability-stats/v1",
+  project_id: demoProject.id,
+  workspace_id: demoWorkspace.id,
+  generated_at: generatedAt,
+  min_recommended_samples: 5,
+  untrusted_claims_excluded: true,
+  side_effects: false,
+  authority: "diagnostic_only_non_authoritative",
+  summary: {
+    total_tasks: demoSnapshot.graph.tasks.length,
+    sampled_terminal_tasks: 1,
+    unattributed_terminal_tasks: 0,
+    completed_tasks: 1,
+    failed_terminal_tasks: 0,
+    cancelled_tasks: 0,
+    in_flight_or_waiting_tasks: demoSnapshot.graph.tasks.length - 1,
+    digest_verified_artifacts: 1,
+    mock_fixture_artifact_versions: 0,
+    legacy_imported_artifact_versions: 0,
+    missing_objective_records: 0,
+    verifier_passed: 1,
+    verifier_failed: 0,
+    approved_reviews: 1,
+    rejected_reviews: 0,
+    rework_cycles: 0,
+    executions: 1,
+    succeeded_executions: 1,
+    failed_executions: 0,
+    execution_total_ms: 42,
+    total_budget_used: demoSnapshot.budget.spent,
+    task_completion_rate: 1,
+    objective_verified_rate: 1,
+    insufficient_sample: true,
+  },
+  agents: [],
+  advisories: [{code: "insufficient_sample", severity: "info", subject_id: demoProject.id, message: "Only 1 terminal task recorded in fixture", requires_human_approval: true}],
 };
 
 function fixtureReplay(query: URLSearchParams): Replay {
@@ -71,14 +115,16 @@ export function createReadOnlyFixtureFetch(origin: string): typeof fetch {
     if (path === `${workspacePath}/budget`) {return response(demoSnapshot.budget);}
     if (path === `${workspacePath}/agents`) {return response(demoSnapshot.agents);}
     if ([`${workspacePath}/tokens`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
-    if (path === `${workspacePath}/devices`) {return response({workspace_id: demoWorkspace.id, items: [device]});}
+    if (path === `${workspacePath}/devices`) {return response({workspace_id: demoWorkspace.id, items: [device, tablet]});}
     if (path === `${workspacePath}/devices/${device.id}/deliveries`) {return response(deliveries);}
+    if (path === `${workspacePath}/devices/${tablet.id}/deliveries`) {return response(emptyTabletDeliveries);}
     if (path === `${workspacePath}/notifications`) {return response({workspace_id: demoWorkspace.id, items: [{project_id: demoProject.id, project_name: demoProject.name, mode: "all", version: 0, updated_at: 0, unread_count: demoMessages.length, notification_count: demoMessages.length}]});}
     const after = Number(url.searchParams.get("after") ?? 0);
     if (path === `${projectPath}/attention`) {return response(attention);}
     if (path === `${projectPath}/replay`) {return response(fixtureReplay(url.searchParams));}
     if (path === `${projectPath}/metrics`) {return response(metrics);}
     if (path === `${projectPath}/traces`) {return response({...traces, after});}
+    if (path === `${projectPath}/capability-stats`) {return response(capabilityReport);}
     if (path === `${projectPath}/events`) {return response(demoSnapshot.events.filter((event) => event.sequence > after));}
     if (path === `${projectPath}/messages`) {return response(demoMessages.filter((message) => message.sequence > after));}
     if (path === `${projectPath}/messages/read-state`) {return response({project_id: demoProject.id, cursor: 0, version: 0, updated_at: 0, latest_sequence: demoMessages.at(-1)?.sequence ?? 0, unread_count: demoMessages.length});}
@@ -89,6 +135,23 @@ export function createReadOnlyFixtureFetch(origin: string): typeof fetch {
     if (path.startsWith(`${projectPath}/tasks/`) && path.endsWith("/facts")) {
       const task = demoSnapshot.graph.tasks.find((item) => item.id === path.split("/").at(-2));
       if (task) {return response({project_id: demoProject.id, task_id: task.id, task_state: task.state, task_version: task.version, generated_at: generatedAt, side_effects: false, agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []}, harness_events: {trust: "platform_harness_event", events: demoSnapshot.events.filter((event) => event.task_id === task.id), executions: []}, objective_evidence: {trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: []}});}
+    }
+    if (path.startsWith(`${projectPath}/tasks/`) && path.endsWith("/recovery-evidence")) {
+      const task = demoSnapshot.graph.tasks.find((item) => item.id === path.split("/").at(-2));
+      if (task) {
+        const snapshot: RecoveryEvidencePoint = {
+          schema_version: "openagent.recovery-evidence/v1",
+          task_id: task.id,
+          task_state: task.state,
+          task_version: task.version,
+          artifact_version: task.state === "completed" || task.state === "awaiting_review" ? 1 : 0,
+          verified: task.state === "completed",
+          control_held: task.state === "handoff",
+          quota_deferred: Boolean(task.quota_deferred),
+          audit_refs: demoSnapshot.events.filter((event) => event.task_id === task.id).map((event) => event.event_id),
+        };
+        return response(snapshot);
+      }
     }
     return response({error: "fixture_not_available"}, 404);
   };

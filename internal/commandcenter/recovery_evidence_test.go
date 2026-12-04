@@ -18,6 +18,8 @@ package commandcenter
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -271,4 +273,273 @@ func hasRecoveryFinding(report RecoveryEvidenceReport, code string) bool {
 		}
 	}
 	return false
+}
+
+func TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences(t *testing.T) {
+	s := setup(t)
+	localA, progA := registerNamedLocalAdapter(t, s, "rec-a")
+	localB, progB := registerNamedLocalAdapter(t, s, "rec-b")
+
+	bound := okVal[AgentRuntimeBinding](t)(s.BindAgentRuntime(ctx, operator, "bind-rec", DefaultWorkspace, mock.ActorID, BindAgentRuntimeInput{
+		AllowedAdapters: []string{localA.ID, localB.ID},
+		ActiveAdapterID: localA.ID,
+		Version:         0,
+		Reason:          "cross-harness recovery test",
+	}))
+
+	created := mustTask(t)(s.CreateTask(ctx, operator, "cross-harness-rec", "demo", NewTask{
+		ID:         "cross-harness-rec",
+		Title:      "Cross-harness recovery task",
+		Objective:  "Verify portable objective evidence across runtime switches",
+		Acceptance: "Artifact hash, verification, and handoff lease remain consistent",
+		Budget:     10,
+		Verifier: &VerifierSpec{
+			RequireArtifactContent: true,
+			MinArtifactBytes:       8,
+			RequiredEvidenceTerms:  []string{"checks:green"},
+		},
+	}))
+
+	runningA := start(t, s, created)
+	execA, err := s.Execute(ctx, mock, "exec-rec-a", "demo", runningA.ID, executionRequest(runningA, localA, progA, "echo", "run-a"))
+	execA = must(t, execA, err)
+	if execA.State != ExecutionSucceeded {
+		t.Fatalf("execA = %+v", execA)
+	}
+	payloadV1 := []byte("verified-v1-artifact-body")
+	submittedV1 := submitCustomResult(t, s, "sub-rec-v1", runningA, payloadV1, "checks:green")
+	_ = mustReceipt(t)(s.AttachArtifactContent(ctx, mock, "att-rec-v1", "demo", submittedV1.ID, submittedV1.ArtifactVersion, ArtifactContentUpload{
+		Hash:    submittedV1.ArtifactHash,
+		Content: payloadV1,
+	}))
+	verV1, err := s.VerifyTask(ctx, operator, "ver-rec-v1", "demo", submittedV1.ID, VerifyTaskInput{
+		Version:         submittedV1.Version,
+		ArtifactVersion: submittedV1.ArtifactVersion,
+		ArtifactHash:    submittedV1.ArtifactHash,
+	})
+	if err != nil || !verV1.Passed {
+		t.Fatalf("VerifyTask v1 = %+v, err=%v", verV1, err)
+	}
+	reviewer := secondHuman(t, s, "rec-e2e-reviewer", RoleReviewer)
+	approvedV1 := mustTask(t)(s.Review(ctx, reviewer, "app-rec-v1", "demo", submittedV1.ID, Review{
+		Version:         submittedV1.Version,
+		ArtifactVersion: submittedV1.ArtifactVersion,
+		ArtifactHash:    submittedV1.ArtifactHash,
+		Approve:         true,
+		Reason:          "verified objective deliverable before harness switch",
+	}))
+
+	// Capture objective recovery point at a verified + reviewed checkpoint, switch runtime adapter,
+	// and verify objective artifact/verification/review references remain intact without side effects.
+	viewer := secondHuman(t, s, "rec-e2e-viewer", RoleViewer)
+	beforeSwitch, err := s.TaskRecoveryEvidence(ctx, viewer, "demo", approvedV1.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(beforeSwitch) = %v", err)
+	}
+
+	switched := okVal[AgentRuntimeBinding](t)(s.SwitchAgentRuntime(ctx, operator, "switch-rec-ok", DefaultWorkspace, mock.ActorID, SwitchAgentRuntimeInput{
+		AdapterID: localB.ID,
+		Version:   bound.Version,
+		Reason:    "move agent identity to secondary adapter",
+	}))
+	if switched.ActiveAdapterID != localB.ID {
+		t.Fatalf("switched = %+v", switched)
+	}
+
+	afterSwitch, err := s.TaskRecoveryEvidence(ctx, viewer, "demo", approvedV1.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(afterSwitch) = %v", err)
+	}
+	stableReport := DiagnoseRecoveryEvidence(RecoveryEvidenceInput{Before: beforeSwitch, After: afterSwitch})
+	if !stableReport.Passed || !stableReport.Comparable || !stableReport.ObjectiveReady {
+		t.Fatalf("stable cross-harness report = %+v", stableReport)
+	}
+	if stableReport.SideEffects || stableReport.Authority != DiagnosticAuthorityNonAuthoritative {
+		t.Fatalf("stable report side effects/authority = %v/%q", stableReport.SideEffects, stableReport.Authority)
+	}
+
+	// Simulate handoff lease blocking runtime switching during active rework, followed by v2 artifact drift.
+	driftTask := mustTask(t)(s.CreateTask(ctx, operator, "cross-harness-drift", "demo", NewTask{
+		ID:         "cross-harness-drift",
+		Title:      "Cross-harness drift task",
+		Objective:  "Detect artifact drift and stale review after cross-harness rework",
+		Acceptance: "Artifact hash change invalidates prior review and verification",
+		Budget:     10,
+		Verifier: &VerifierSpec{
+			RequireArtifactContent: true,
+			MinArtifactBytes:       4,
+		},
+	}))
+	runningDriftA := start(t, s, driftTask)
+	payloadDriftV1 := []byte("drift-v1-body")
+	submittedDriftV1 := submitCustomResult(t, s, "sub-drift-v1", runningDriftA, payloadDriftV1, "checks:green")
+	_ = mustReceipt(t)(s.AttachArtifactContent(ctx, mock, "att-drift-v1", "demo", submittedDriftV1.ID, submittedDriftV1.ArtifactVersion, ArtifactContentUpload{
+		Hash:    submittedDriftV1.ArtifactHash,
+		Content: payloadDriftV1,
+	}))
+	_ = mustVerification(t)(s.VerifyTask(ctx, operator, "ver-drift-v1", "demo", submittedDriftV1.ID, VerifyTaskInput{
+		Version:         submittedDriftV1.Version,
+		ArtifactVersion: submittedDriftV1.ArtifactVersion,
+		ArtifactHash:    submittedDriftV1.ArtifactHash,
+	}))
+	beforeDrift, err := s.TaskRecoveryEvidence(ctx, viewer, "demo", submittedDriftV1.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(beforeDrift) = %v", err)
+	}
+	rejected := mustTask(t)(s.Review(ctx, reviewer, "rej-drift", "demo", submittedDriftV1.ID, Review{
+		Version:         submittedDriftV1.Version,
+		ArtifactVersion: submittedDriftV1.ArtifactVersion,
+		ArtifactHash:    submittedDriftV1.ArtifactHash,
+		Approve:         false,
+		Reason:          "rework on secondary runtime",
+	}))
+	revised := mustTask(t)(s.RequestRevision(ctx, operator, "rev-drift", "demo", rejected.ID, Revision{
+		Version: rejected.Version,
+		Reason:  "continue rework on secondary runtime",
+	}))
+	claimedB, err := s.Claim(ctx, mock, "claim-b-"+revised.ID, "demo", revised.ID, Claim{Version: revised.Version, LeaseSeconds: 60})
+	claimedB = must(t, claimedB, err)
+	runningB, err := s.Start(ctx, mock, "start-b-"+revised.ID, "demo", revised.ID, LeaseCommand{Version: claimedB.Version, LeaseID: claimedB.LeaseID})
+	runningB = must(t, runningB, err)
+
+	handoff := mustTask(t)(s.TakeControl(ctx, operator, "handoff-rec", "demo", runningB.ID, HandoffRequest{
+		Version: runningB.Version,
+		Reason:  "inspect running task before runtime switch back",
+	}))
+	_, switchBlockedErr := s.SwitchAgentRuntime(ctx, operator, "switch-blocked-rec", DefaultWorkspace, mock.ActorID, SwitchAgentRuntimeInput{
+		AdapterID: localA.ID,
+		Version:   switched.Version,
+		Reason:    "must fail while handoff is held",
+	})
+	requireError(t, switchBlockedErr, ErrDenied)
+
+	releasedB := mustTask(t)(s.ReleaseControl(ctx, operator, "release-rec", "demo", handoff.ID, HandoffRelease{
+		Version: handoff.Version,
+		LeaseID: handoff.ControlLeaseID,
+		Reason:  "handoff inspection completed",
+	}))
+	execB, err := s.Execute(ctx, mock, "exec-rec-b", "demo", releasedB.ID, executionRequest(releasedB, localB, progB, "echo", "run-b"))
+	execB = must(t, execB, err)
+	if execB.State != ExecutionSucceeded {
+		t.Fatalf("execB = %+v", execB)
+	}
+	submittedV2 := submitCustomResult(t, s, "sub-rec-v2", releasedB, []byte("unverified-v2-artifact-body"), "checks:green")
+	afterRework, err := s.TaskRecoveryEvidence(ctx, viewer, "demo", submittedV2.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(afterRework) = %v", err)
+	}
+	driftReport := DiagnoseRecoveryEvidence(RecoveryEvidenceInput{Before: beforeDrift, After: afterRework})
+	if driftReport.Passed {
+		t.Fatalf("driftReport unexpectedly passed: %+v", driftReport)
+	}
+	for _, code := range []string{FindingRecoveryArtifactChanged, FindingRecoveryNoVerification, FindingRecoveryStaleReview} {
+		if !hasRecoveryFinding(driftReport, code) {
+			t.Fatalf("expected finding %q in %+v", code, driftReport.Findings)
+		}
+	}
+}
+
+func TestMockHarnessQuotaDeferralAndCancellationRecoveryBoundaries(t *testing.T) {
+	s := setup(t)
+	root := filepath.Join(t.TempDir(), "work")
+	runtimeHome := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runtimeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	quotaFixture := filepath.Join(root, "quota.json")
+	copyFile(t, filepath.Join("testdata", "cli_fixtures", "quota_exhausted.json"), quotaFixture)
+
+	cliQuotaA, progQuotaA := registerAndProbeLocalCLI(t, s, "quota-rec-a", root, runtimeHome, "sub-quota-rec", 2, &CLIAdapterContract{
+		CLIName:                 "codex-cli",
+		LockedVersion:           "1.4.2",
+		OutputProtocol:          CLIOutputProtocolV1,
+		RequireStructuredOutput: true,
+	})
+	localB, _ := registerNamedLocalAdapter(t, s, "quota-rec-b")
+
+	bound := okVal[AgentRuntimeBinding](t)(s.BindAgentRuntime(ctx, operator, "bind-quota-rec", DefaultWorkspace, mock.ActorID, BindAgentRuntimeInput{
+		AllowedAdapters: []string{cliQuotaA.ID, localB.ID},
+		ActiveAdapterID: cliQuotaA.ID,
+		Version:         0,
+		Reason:          "quota deferral and cancellation recovery test",
+	}))
+
+	created := mustTask(t)(s.CreateTask(ctx, operator, "quota-rec-task", "demo", NewTask{
+		ID:         "quota-rec-task",
+		Title:      "Quota deferral recovery task",
+		Objective:  "Verify quota deferral and unknown cancellation boundaries",
+		Acceptance: "No auto state transition or context snapshot leakage",
+		Budget:     10,
+	}))
+
+	running := start(t, s, created)
+	execQuota, err := s.Execute(ctx, mock, "exec-quota-a", "demo", running.ID, ExecutionRequest{
+		Version:   running.Version,
+		LeaseID:   running.LeaseID,
+		AdapterID: cliQuotaA.ID,
+		Argv:      []string{progQuotaA, "emit-file", quotaFixture},
+	})
+	execQuota = must(t, execQuota, err)
+	if execQuota.State != ExecutionQuotaExhausted {
+		t.Fatalf("execQuota = %+v, want quota_exhausted", execQuota)
+	}
+
+	beforeDefer, err := s.TaskRecoveryEvidence(ctx, operator, "demo", running.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(beforeDefer) = %v", err)
+	}
+
+	deferred := mustTask(t)(s.DeferTaskOnQuota(ctx, mock, "defer-quota-rec", "demo", running.ID, QuotaDeferral{
+		LeaseCommand: LeaseCommand{Version: running.Version, LeaseID: running.LeaseID},
+		AdapterID:    cliQuotaA.ID,
+		ErrorClass:   execQuota.ErrorClass,
+	}))
+	if deferred.State != Ready {
+		t.Fatalf("deferred.State = %s, want ready", deferred.State)
+	}
+
+	afterDefer, err := s.TaskRecoveryEvidence(ctx, operator, "demo", deferred.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(afterDefer) = %v", err)
+	}
+	if !afterDefer.QuotaDeferred {
+		t.Fatalf("expected QuotaDeferred=true after DeferTaskOnQuota: %+v", afterDefer)
+	}
+	quotaReport := DiagnoseRecoveryEvidence(RecoveryEvidenceInput{Before: beforeDefer, After: afterDefer})
+	if quotaReport.Passed || !hasRecoveryFinding(quotaReport, FindingRecoveryQuotaStateChanged) {
+		t.Fatalf("quotaReport = %+v, want %s", quotaReport, FindingRecoveryQuotaStateChanged)
+	}
+
+	// Switch runtime cleanly while task returned to Ready, re-claim, and test cancellation_unknown interruption.
+	_ = okVal[AgentRuntimeBinding](t)(s.SwitchAgentRuntime(ctx, operator, "switch-quota-b", DefaultWorkspace, mock.ActorID, SwitchAgentRuntimeInput{
+		AdapterID: localB.ID,
+		Version:   bound.Version,
+		Reason:    "failover after quota deferral",
+	}))
+	reclaimedClaim, err := s.Claim(ctx, mock, "claim-after-quota-"+deferred.ID, "demo", deferred.ID, Claim{Version: deferred.Version, LeaseSeconds: 60})
+	reclaimedClaim = must(t, reclaimedClaim, err)
+	reclaimed, err := s.Start(ctx, mock, "start-after-quota-"+deferred.ID, "demo", deferred.ID, LeaseCommand{Version: reclaimedClaim.Version, LeaseID: reclaimedClaim.LeaseID})
+	reclaimed = must(t, reclaimed, err)
+	cancelReq := mustTask(t)(s.RequestCancel(ctx, operator, "req-cancel-quota", "demo", reclaimed.ID, Versioned{
+		Version: reclaimed.Version,
+	}))
+	cancelUnknown := mustTask(t)(s.AcknowledgeCancellation(ctx, mock, "ack-unknown-quota", "demo", cancelReq.ID, CancellationAck{
+		LeaseCommand: LeaseCommand{Version: cancelReq.Version, LeaseID: cancelReq.LeaseID},
+		Acknowledged: false,
+		Reason:       "harness process exited before ack",
+	}))
+	if cancelUnknown.State != CancelRequested {
+		t.Fatalf("cancelUnknown.State = %s, want cancel_requested", cancelUnknown.State)
+	}
+
+	afterCancel, err := s.TaskRecoveryEvidence(ctx, operator, "demo", cancelUnknown.ID)
+	if err != nil {
+		t.Fatalf("TaskRecoveryEvidence(afterCancel) = %v", err)
+	}
+	if afterCancel.TaskState != CancelRequested || len(afterCancel.AuditRefs) <= len(afterDefer.AuditRefs) {
+		t.Fatalf("unexpected recovery point after cancellation_unknown: %+v", afterCancel)
+	}
 }

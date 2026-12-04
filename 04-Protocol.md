@@ -104,3 +104,5 @@ WebSocket 订阅按 tenant/workspace/project/task 过滤；服务端必须再次
 ## 9. 兼容性与契约测试
 
 每个 Adapter 提供 capability manifest、schema fixtures、模拟异常脚本和版本兼容矩阵。协议变更先新增版本或可选字段，禁止无公告改变状态语义。契约测试见 [06-Testing.md](06-Testing.md)。
+
+人类控制面另暴露五个只读非权威诊断端点（均已纳入 `HostRoutes()` 且返回 `side_effects: false` / `authority: "diagnostic_only_non_authoritative"`）：`GET /v1/projects/{project}/capability-stats`、`GET /v1/projects/{project}/tasks/{task}/recovery-evidence`、`POST /v1/projects/{project}/tasks/{task}/recovery-evidence/compare`、`POST /v1/projects/{project}/tasks/{task}/diagnostics/evidence`、`POST /v1/projects/{project}/diagnostics/conflicts`。上述端点不写入事件、不推进状态机，也不替代 `VerifyTask` 或人工审批。

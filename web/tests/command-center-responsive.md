@@ -26,6 +26,9 @@ independent temporary browser profile. It checks the 390/768/1280 CSS-pixel
 viewports, task layer orientation, page overflow, mobile control sizing, and
 keyboard focus/pressed state. In connected synthetic mode it requires actual
 attention, replay, metrics/trace and device delivery records to be rendered.
+It switches between a populated fixture phone and an empty fixture tablet
+and back, checking the pressed device button, current pointer content,
+acknowledgement availability and layout at each viewport.
 No application database, provider account or agent runtime is involved. The
 `skipCi` build tag excludes this external-browser test; a missing dependency is
 a named skip, not evidence of a successful browser run.
@@ -37,9 +40,12 @@ denial of mutations or off-origin reads independently of browser availability.
 ### Required rendered acceptance job
 
 `.github/workflows/command-center-browser.yml` is a separate integration job,
-not part of the dependency-free `skipCi` subset. It runs on relevant Web,
-test environment and Go dependency changes and can be started manually. It
-requires a detected Chromium-family browser, installs the locked frontend
+not part of the dependency-free `skipCi` subset. It runs on every push and
+pull request (no path filter, including documentation/Go-only changes) and
+can be started manually. The SDK workflow has the same three triggers so
+target-branch and release-tag Build candidates can gather both acceptance
+results at the triggering revision. The browser job requires a detected
+Chromium-family browser, installs the locked frontend
 dependencies, and invokes the same Go browser test with `-count=1 -json`.
 The job retains the structured test log, including on failure.
 
@@ -58,9 +64,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Rendered browser test failed' }
 node web/scripts/check-command-center-browser-evidence.mjs $evidenceLog
 ```
 
-The workflow is configured, not yet executed on the target branch. Its Linux
-emulated viewport evidence will not substitute for real devices or assistive
-technology tests.
+The recorded target-branch browser run `47283958098` on `92771bb5` was
+successful. The first entirely green Build/SDK commit `b88b934a` did not
+re-trigger the browser job under the previous path filters. The new trigger
+contract passes local regression, but all three workflows still need green
+evidence on the same new target revision (see `docs/testing.md` §3.34–3.35).
+Linux emulated viewport evidence cannot substitute for real devices or
+assistive technology tests.
 
 ## Checklist
 
@@ -74,7 +84,7 @@ technology tests.
 | Compact task detail | At phone width, selecting a task moves focus and scrolls to Task details; Back to tasks returns to the list. |
 | Project sections | Tasks, Messages, Activity and Overview show one section at a time; hidden sections preserve their local component state. With **Connect records**, Needs me, Replay and Observability contain the synthetic review, history and OTLP records. |
 | Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. Open project from the notification list returns to the project section, including the currently selected project. |
-| Devices | Settings renders `Fixture phone` and the `Editorial review` pointer. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |
+| Devices | Settings initially renders `Fixture phone` and the `Editorial review` pointer. Select `Fixture tablet`: its loading state must not display the phone's content; on success the zero-count/empty result appears and acknowledgement is disabled. Select the phone again to restore its pointer and available acknowledgement. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |
 | Keyboard | Tab reaches mode and section buttons, search and status controls. Each pressed button exposes its state and controlled section. |
 | Isolation | No real account or project data is loaded; fixture mutations are rejected. |
 

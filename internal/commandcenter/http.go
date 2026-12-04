@@ -407,6 +407,34 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/facts", a.route(func(r *http.Request, p Principal) (any, error) {
 		return store.TaskFacts(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
 	}))
+	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/recovery-evidence", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.TaskRecoveryEvidence(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/recovery-evidence/compare", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in RecoveryCompareRequest
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Before.TaskState == "" && in.Before.TaskVersion == 0 && len(in.Before.AuditRefs) == 0 {
+			return nil, ErrInvalid
+		}
+		live, err := store.TaskRecoveryEvidence(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
+		if err != nil {
+			return nil, err
+		}
+		after := live
+		if in.After != nil {
+			after = *in.After
+		}
+		return DiagnoseRecoveryEvidence(RecoveryEvidenceInput{Before: in.Before, After: after}), nil
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/diagnostics/evidence", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in TaskEvidenceDiagnosticRequest
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DiagnoseTaskEvidence(r.Context(), p, r.PathValue("project"), r.PathValue("task"), in)
+	}))
 	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/artifacts/{version}/content", a.route(func(r *http.Request, p Principal) (any, error) {
 		version, err := artifactVersion(r)
 		if err != nil {
@@ -455,6 +483,16 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 			return nil, err
 		}
 		return store.Attention(r.Context(), p, r.PathValue("project"), in)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/capability-stats", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.ProjectCapabilityStats(r.Context(), p, r.PathValue("project"))
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/diagnostics/conflicts", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in ProjectConflictDiagnosticRequest
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DiagnoseProjectConflicts(r.Context(), p, r.PathValue("project"), in)
 	}))
 	mux.HandleFunc("GET /v1/projects/{project}/messages", a.route(func(r *http.Request, p Principal) (any, error) {
 		after, limit, err := page(r)
@@ -912,6 +950,13 @@ func artifactVersion(r *http.Request) (int64, error) {
 		return 0, ErrInvalid
 	}
 	return version, nil
+}
+
+// RecoveryCompareRequest compares a supplied baseline recovery snapshot
+// against either a supplied second point or the task's live persisted objective evidence.
+type RecoveryCompareRequest struct {
+	Before RecoveryEvidencePoint  `json:"before"`
+	After  *RecoveryEvidencePoint `json:"after,omitempty"`
 }
 
 func decode(r *http.Request, target any) error {

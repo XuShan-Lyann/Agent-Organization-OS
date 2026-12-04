@@ -56,16 +56,20 @@
 
 2026-12-02 增量：注意力、设备投递、回放与可观测性面板补齐语义标题层级、装饰图标隐藏及无障碍加载反馈，并避免设备初次加载/失败时误显示空列表。`web/tests/command-center-a11y.test.mjs` 新增命名回归，前端 60/60 PASS、TypeScript、ESLint 与生产构建通过。这是源码契约证据，尚未完成真实浏览器/屏幕阅读器或真机验收；见 `docs/testing.md` §3.7。
 
+2026-12-04 门禁更新：目标分支的 Chromium 三视口任务已有成功记录（`92771bb5`，run `47283958098`）；Linux `-race` 与 SDK 的首次全绿在另一提交 `b88b934a`。两独立验收工作流现取消 push/PR 路径过滤，保留手动执行，专项 14/14、全前端 86/86 通过（`docs/testing.md` §3.34–3.35）。未取得新候选同 SHA 的远程证据，未完成真机及辅助技术验收。
+
+2026-12-04 设备面板增量：设备与投递读取按工作区、有效设备和独立代次隔离，加载、失败、成功空集合和非空集合分别反馈，当前工作树前端 91/91 通过（包含同期只读诊断改动）。双设备切换、确认控件和布局已纳入 390/768/1280 Chromium 真实渲染测试；本机 fixture 与预检完成并启动浏览器，但三个视口在导航/初始化阶段 FAIL，未取得新的 DOM 渲染证据（`docs/testing.md` §3.37）。
+
 ## 4. 未覆盖与风险
 
 | 项 | 状态 | 影响 | 处置 |
 | --- | --- | --- | --- |
 | 桌面原生壳 | 未交付 | 无法声明桌面安装包兼容 | 接入面已稳定；壳层需单独做签名、自动更新与代理配置验收 |
 | 移动原生壳/PWA 安装 | 未交付 | 无真机通知、后台唤醒证据 | 当前投递为拉取式指针；推送通道需另行评估 |
-| 真机响应式渲染 | 已建立 `TestCommandCenterResponsivePanelsInBrowser` 390/768/1280 CSS 像素矩阵，前端合成 API 契约已通过；本机 Chromium 导航尚未完成 | 无真实渲染、屏幕阅读器及实体设备证据 | 在可正常运行 Chromium 的环境复跑，再做实体设备与辅助技术验收 |
+| 真机响应式渲染 | 已建立 `TestCommandCenterResponsivePanelsInBrowser` 390/768/1280 CSS 像素矩阵，前端合成 API 契约已通过；本机 Chromium 导航尚未完成，目标分支早先 Chromium 渲染运行已记录成功（见 §3.3 更新） | 缺少新候选同 SHA、屏幕阅读器及实体设备验收证据 | 在新候选提交核对完整 CI 证据，再做实体设备与辅助技术验收 |
 | 远程连接器跨进程互操作 | 已补 `sdk/adapter/cmd/cc-connector` 与 `TestOutOfProcessRemoteConnectorInterop` | 覆盖真实 OS 进程 TLS/SPKI pin、HMAC 与脱敏回传 | 生产上线前仍需对真实第三方环境做一次联调 |
 | SSH 真实主机 | 单测/契约覆盖，未连真实跳板 | 环境差异风险 | 发布前在目标发行版做一次握手与命令回读 |
-| 并发/竞态 | CI `.github/workflows/build.yml` 已配置 `go test -race ./internal/commandcenter` | 潜在数据竞争（本机 Windows 全包受 TSan 地址映射限制，定向与 `routers` 通过） | 以 CI Linux `-race` 门禁通过为准 |
+| 并发/竞态 | CI `.github/workflows/build.yml` 已配置 `go test -race ./internal/commandcenter`，目标分支首次全绿见 §3.3 更新 | 本机 Windows 全包曾受 TSan 地址映射限制，定向与 `routers` 通过 | 新候选仍需 Linux `-race` 门禁通过 |
 
 ## 5. 发布建议
 

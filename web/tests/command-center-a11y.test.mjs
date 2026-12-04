@@ -86,7 +86,7 @@ test("Phase 5 panels expose semantic headings, decorative icons, and announced l
   const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
   const panels = [
     ["AttentionPanel", "DevicePanel", 3, "Bell", "Loading attention"],
-    ["DevicePanel", "ReplayPanel", 2, "Radio", "Loading devices and delivery"],
+    ["DevicePanel", "ReplayPanel", 2, "Radio", "Loading devices"],
     ["ReplayPanel", "ObservabilityPanel", 3, "History", "Loading replay"],
     ["ObservabilityPanel", "LiveProject", 3, "Gauge", "Loading gauges"],
   ];
@@ -106,8 +106,7 @@ test("Phase 5 panels expose semantic headings, decorative icons, and announced l
       assert.match(panel, new RegExp(`<p\\b[^>]*role="status"\\s+aria-live="polite"[^>]*>[^<]*${loadingText}`), `${name}: announce loading to assistive technology`);
     }
     if (name === "DevicePanel") {
-      assert.match(panel, /const \[loading, setLoading\] = React\.useState\(true\)/, "start the device panel in its loading state");
-      assert.match(panel, /!loading && !error && devices\.length === 0 \? [^\n]*No registered devices/, "only announce an empty device set after loading succeeds");
+      assert.match(panel, /<p\b[^>]*role="status"\s+aria-live="polite"[^>]*>[^<]*Loading delivery pointers/, "deliveries announce their own pending state");
     }
   }
 });
@@ -155,6 +154,174 @@ test("Attention panel binds displayed data and errors to the current organizatio
   assert.match(panel, /<AttentionCountBadges view=\{view\} l=\{l\}/);
   assert.match(panel, /\{view\.status === "error" && <ErrorNotice error=\{view\.error\}/);
   assert.match(panel, /disabled=\{loading\}/);
+});
+
+const fixtureDevice = (id, label, revoked = false) => ({
+  id, label, workspace_id: "synthetic-workspace", actor_id: "synthetic-human", platform: "web",
+  created_at: 1, last_seen_at: 1, ...(revoked ? {revoked_at: 2} : {}),
+});
+
+const fixtureDelivery = (device, title) => ({
+  workspace_id: "synthetic-workspace", device_id: device.id, generated_at: 1, side_effects: false,
+  truncated: false, counts: {approval: title ? 1 : 0, takeover: 0, alert: 0, total: title ? 1 : 0},
+  items: title ? [{
+    id: "approval:synthetic-project:synthetic-review:1", project_id: "synthetic-project",
+    kind: "approval", reason: "awaiting_review", task_id: "synthetic-review", title,
+    state: "awaiting_review", version: 1, updated_at: 1, actions: ["approve"],
+    path: "/command-center?project=synthetic-project&task=synthetic-review",
+  }] : [],
+});
+
+test("Device read views bind inventory and delivery results to the active query generation", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {deviceViewsForQuery} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const phone = fixtureDevice("synthetic-phone", "Fixture phone");
+    const tablet = fixtureDevice("synthetic-tablet", "Fixture tablet");
+    const retired = fixtureDevice("synthetic-retired", "Fixture retired", true);
+    const view = (preferred, revision, deliveryRevision, inventory, delivery, organization = "synthetic-org", workspace = "synthetic-workspace") =>
+      deviceViewsForQuery(organization, workspace, preferred, revision, deliveryRevision, inventory, delivery);
+    const initial = view(phone.id, 0, 0);
+    assert.deepEqual(initial.inventoryView, {status: "loading"});
+    assert.deepEqual(initial.deliveryView, {status: "idle"});
+    assert.equal(initial.selected, "");
+    assert.equal(initial.deliveryKey, undefined);
+
+    const listed = {queryKey: initial.inventoryKey, status: "success", data: [phone, tablet, retired]};
+    const listedView = view("", 0, 0, listed);
+    assert.equal(listedView.selected, phone.id);
+    assert.equal(listedView.inventoryView, listed);
+    assert.deepEqual(listedView.deliveryView, {status: "loading"});
+    const phoneResult = {queryKey: listedView.deliveryKey, status: "success", data: fixtureDelivery(phone, "Phone pointer")};
+    const phoneError = {queryKey: listedView.deliveryKey, status: "error", error: new Error("synthetic phone failure")};
+    assert.equal(view(phone.id, 0, 0, listed, phoneResult).deliveryView, phoneResult);
+    assert.equal(view(phone.id, 0, 0, listed, phoneError).deliveryView, phoneError);
+
+    for (const previous of [phoneResult, phoneError]) {
+      const switched = view(tablet.id, 0, 1, listed, previous);
+      assert.equal(switched.selected, tablet.id);
+      assert.equal(switched.inventoryView, listed, "delivery loading must not invalidate the device inventory");
+      assert.notEqual(switched.deliveryKey, listedView.deliveryKey);
+      assert.deepEqual(switched.deliveryView, {status: "loading"});
+    }
+    const tabletView = view(tablet.id, 0, 1, listed);
+    const tabletResult = {queryKey: tabletView.deliveryKey, status: "success", data: fixtureDelivery(tablet, "Tablet pointer")};
+    const tabletError = {queryKey: tabletView.deliveryKey, status: "error", error: new Error("synthetic tablet failure")};
+    assert.equal(view(tablet.id, 0, 1, listed, tabletResult).deliveryView, tabletResult);
+    assert.equal(view(tablet.id, 0, 1, listed, tabletError).deliveryView, tabletError);
+    assert.deepEqual(view(phone.id, 0, 2, listed, phoneResult).deliveryView, {status: "loading"}, "A→B→A must not resurrect an older A response");
+    assert.deepEqual(view(tablet.id, 0, 2, listed, tabletError).deliveryView, {status: "loading"}, "retry hides the previous delivery error");
+
+    for (const stale of [
+      view(tablet.id, 1, 1, listed, tabletResult),
+      view(tablet.id, 0, 1, listed, tabletResult, "other-org"),
+      view(tablet.id, 0, 1, listed, tabletResult, "synthetic-org", "other-workspace"),
+    ]) {
+      assert.deepEqual(stale.inventoryView, {status: "loading"});
+      assert.deepEqual(stale.deliveryView, {status: "idle"});
+      assert.equal(stale.selected, "");
+    }
+    const failedInventory = {queryKey: initial.inventoryKey, status: "error", error: new Error("synthetic inventory failure")};
+    const failed = view(tablet.id, 0, 1, failedInventory, tabletResult);
+    assert.equal(failed.inventoryView, failedInventory);
+    assert.deepEqual(failed.deliveryView, {status: "idle"});
+    const onlyRevoked = {queryKey: initial.inventoryKey, status: "success", data: [retired]};
+    assert.equal(view(retired.id, 0, 0, listed).selected, phone.id, "revoked selections fall back to an active device");
+    assert.deepEqual(view(retired.id, 0, 0, onlyRevoked, phoneResult).deliveryView, {status: "idle"});
+    const empty = {queryKey: initial.inventoryKey, status: "success", data: []};
+    assert.equal(view(phone.id, 0, 0, empty, phoneResult).selected, "");
+    assert.deepEqual(view(phone.id, 0, 0, empty, phoneResult).deliveryView, {status: "idle"});
+  } finally {
+    await server.close();
+  }
+});
+
+test("Device inventory and delivery feedback distinguish pending, error, empty and populated results", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {DeviceInventoryResult, DeviceDeliveryResult} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const phone = fixtureDevice("synthetic-phone", "Fixture phone");
+    const retired = fixtureDevice("synthetic-retired", "Fixture retired", true);
+    const error = {status: "error", queryKey: "fixture-query", error: new Error("synthetic private detail")};
+    const success = (data) => ({status: "success", queryKey: "fixture-query", data});
+    const props = {l: (english) => english, retry: () => {}, onSelect: () => {}, onRevoke: () => {}, onAcknowledge: () => {}};
+    const inventory = (view, selected = "", busy = false) => renderToStaticMarkup(React.createElement(DeviceInventoryResult, {...props, view, selected, busy}));
+    const delivery = (view, busy = false) => renderToStaticMarkup(React.createElement(DeviceDeliveryResult, {...props, view, busy}));
+    const buttonWithText = (html, label) => {
+      const button = collectMatches(html, /<button\b[^>]*>[\s\S]*?<\/button>/g).map((match) => match[0]).find((markup) => markup.includes(label));
+      assert.ok(button, `missing button: ${label}`);
+      return button;
+    };
+    const ackButton = (html) => buttonWithText(html, "Acknowledge shown");
+    // Match the HTML boolean attribute, not Tailwind's disabled: classes.
+    const disabled = /\sdisabled(?:=""|(?=[\s>]))/;
+
+    const inventoryLoading = inventory({status: "loading"});
+    assert.match(inventoryLoading, /role="status" aria-live="polite"/);
+    assert.match(inventoryLoading, /Loading devices…/);
+    assert.doesNotMatch(inventoryLoading, /No registered devices|Fixture phone|role="alert"/);
+    const inventoryError = inventory(error);
+    assert.match(inventoryError, /role="alert"/);
+    assert.match(inventoryError, /Retry/);
+    assert.doesNotMatch(inventoryError, /No registered devices|Fixture phone|Loading devices|synthetic private detail/);
+    const inventoryEmpty = inventory(success([]));
+    assert.match(inventoryEmpty, /No registered devices/);
+    assert.doesNotMatch(inventoryEmpty, /Loading devices|role="alert"/);
+    const populated = inventory(success([phone, retired]), phone.id);
+    assert.match(buttonWithText(populated, "Fixture phone"), /aria-pressed="true"/);
+    assert.doesNotMatch(buttonWithText(populated, "Fixture phone"), disabled);
+    assert.match(buttonWithText(populated, "Fixture retired"), disabled);
+    assert.match(buttonWithText(inventory(success([phone]), phone.id, true), "Fixture phone"), disabled);
+    assert.doesNotMatch(populated, /No registered devices|Loading devices|role="alert"/);
+
+    assert.equal(delivery({status: "idle"}), "");
+    const deliveryLoading = delivery({status: "loading"});
+    assert.match(deliveryLoading, /role="status" aria-live="polite"/);
+    assert.match(deliveryLoading, /Loading delivery pointers…/);
+    assert.match(ackButton(deliveryLoading), disabled);
+    assert.doesNotMatch(deliveryLoading, /Nothing pending|Phone pointer|role="alert"/);
+    const deliveryError = delivery(error);
+    assert.match(deliveryError, /role="alert"/);
+    assert.match(deliveryError, /Retry/);
+    assert.match(ackButton(deliveryError), disabled);
+    assert.doesNotMatch(deliveryError, /Nothing pending|Phone pointer|Loading delivery pointers|synthetic private detail/);
+    const deliveryEmpty = delivery(success(fixtureDelivery(phone)));
+    assert.match(deliveryEmpty, /Nothing pending for this device/);
+    assert.match(deliveryEmpty, />0<\//);
+    assert.match(ackButton(deliveryEmpty), disabled);
+    const truncatedEmpty = delivery(success({...fixtureDelivery(phone), truncated: true, counts: {approval: 1, takeover: 0, alert: 0, total: 1}}));
+    assert.match(truncatedEmpty, /No pointers in this page/);
+    assert.match(truncatedEmpty, /List truncated/);
+    assert.doesNotMatch(truncatedEmpty, /Nothing pending for this device/);
+    assert.match(ackButton(truncatedEmpty), disabled);
+    const deliveryReady = delivery(success(fixtureDelivery(phone, "Phone pointer")));
+    assert.match(deliveryReady, /Phone pointer/);
+    assert.match(deliveryReady, />1<\//);
+    assert.doesNotMatch(ackButton(deliveryReady), disabled);
+    assert.doesNotMatch(deliveryReady, /Nothing pending|Loading delivery pointers|role="alert"/);
+    assert.match(ackButton(delivery(success(fixtureDelivery(phone, "Phone pointer")), true)), disabled);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Device panel consumes only query-scoped read states and refreshes the appropriate read", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const panel = source.slice(source.indexOf("function DevicePanel("), source.indexOf("export function DeviceInventoryResult("));
+  assert.match(panel, /const \{inventoryKey, inventoryView, selected, deliveryKey, deliveryView\} = deviceViewsForQuery\(/);
+  assert.match(panel, /Backend\.devices\([\s\S]*?if \(!controller\.signal\.aborted\) \{\s*setInventoryResult\(\{queryKey: inventoryKey, status: "success", data: items\}\);\s*setPreferred\(\(current\) => activeDeviceID\(items, current\)\);\s*\}[\s\S]*?return \(\) => controller\.abort\(\);/);
+  assert.match(panel, /Backend\.deliveries\([\s\S]*?if \(!controller\.signal\.aborted\) \{setDeliveryResult\(\{queryKey: deliveryKey, status: "success", data: value\}\);\}[\s\S]*?return \(\) => controller\.abort\(\);/);
+  assert.match(panel, /if \(!controller\.signal\.aborted\) \{setInventoryResult\(\{queryKey: inventoryKey, status: "error", error: reason\}\);\}/);
+  assert.match(panel, /if \(!controller\.signal\.aborted\) \{setDeliveryResult\(\{queryKey: deliveryKey, status: "error", error: reason\}\);\}/);
+  assert.match(panel, /if \(!selected \|\| !deliveryKey\) \{setDeliveryResult\(undefined\); return;\}/);
+  assert.match(panel, /<DeviceInventoryResult\s+view=\{inventoryView\}/);
+  assert.match(panel, /<DeviceDeliveryResult\s+view=\{deliveryView\}/);
+  assert.match(panel, /if \(!selected \|\| busy \|\| deliveryView\.status !== "success" \|\| !deliveryView\.data\.items\.length\) \{return;\}/);
+  assert.match(panel, /Backend\.acknowledgeDeliveries\(organization, workspace\.id, selected, deliveryView\.data\.items\.map\(\(item\) => item\.id\), key\("ack"\)\)/);
+  assert.match(panel, /refreshDelivery\(\(value\) => value \+ 1\)/);
+  const acknowledge = panel.slice(panel.indexOf("const acknowledge ="), panel.indexOf("return <Card"));
+  assert.match(acknowledge, /reloadDelivery\(\)/);
+  assert.doesNotMatch(acknowledge, /reloadInventory\(\)/);
 });
 
 test("Replay view only presents settled results belonging to the current query", async () => {
@@ -266,13 +433,24 @@ test("responsive fixture serves populated Phase 5 records through the real clien
     const session = await Backend.replay(org, project.id, {task: "review"});
     assert.equal(session.messages.length, 1);
     assert.equal(session.messages[0].task_id, "review");
-    const [device] = await Backend.devices(org, workspace.id);
+    const [device, tablet] = await Backend.devices(org, workspace.id);
+    assert.equal(device.label, "Fixture phone");
+    assert.equal(tablet.label, "Fixture tablet");
     const deliveries = await Backend.deliveries(org, workspace.id, device.id);
     assert.equal(deliveries.items[0].title, "Editorial review");
     assert.equal(deliveries.side_effects, false);
+    const emptyTablet = await Backend.deliveries(org, workspace.id, tablet.id);
+    assert.equal(emptyTablet.device_id, tablet.id);
+    assert.deepEqual(emptyTablet.items, []);
+    assert.equal(emptyTablet.counts.total, 0);
+    assert.equal(emptyTablet.side_effects, false);
     assert.equal((await Backend.metrics(org, project.id)).otlp.resourceMetrics[0].scopeMetrics[0].metrics[0].name, "fixture.cost");
     assert.equal((await Backend.traces(org, project.id)).otlp.resourceSpans[0].scopeSpans[0].spans[0].name, "fixture.execution");
     assert.equal((await Backend.taskFacts(org, project.id, "review")).side_effects, false);
+    const capStats = await Backend.capabilityStats(org, project.id);
+    assert.equal(capStats.side_effects, false);
+    assert.equal(capStats.authority, "diagnostic_only_non_authoritative");
+    assert.equal((await Backend.taskRecoveryEvidence(org, project.id, "review")).task_id, "review");
     assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
     assert.equal((await fetch("https://outside.invalid/api/command-center/v1/projects")).status, 403);
     assert.equal((await fetch("/api/command-center/v1/unimplemented")).status, 404);
@@ -281,4 +459,18 @@ test("responsive fixture serves populated Phase 5 records through the real clien
     globalThis.fetch = originalFetch;
     await server.close();
   }
+});
+
+test("CapabilityDiagnosticsPanel exposes semantic headings, decorative icon, and announced loading state", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function CapabilityDiagnosticsPanel(");
+  const end = source.indexOf("const webhookActionLabels", start + 1);
+  assert.ok(start >= 0 && end > start, "missing CapabilityDiagnosticsPanel");
+  const panel = source.slice(start, end);
+  assert.match(panel, /<h3\b[^>]*>[\s\S]*?<ShieldCheck\b[^>]*aria-hidden="true"/, "CapabilityDiagnosticsPanel: semantic heading and decorative icon");
+  const headings = collectMatches(panel, /<h([1-6])\b/g).map((match) => Number(match[1]));
+  assert.equal(headings[0], 3, "CapabilityDiagnosticsPanel: top-level panel heading");
+  assert.ok(headings.slice(1).every((heading) => heading === 4), "CapabilityDiagnosticsPanel: subsections must be one level deeper");
+  assert.match(panel, /loadingMessage=\{l\("Loading capability stats…"/, "announce capability loading");
+  assert.match(panel, /Read-only · diagnostic only/, "explicit non-authoritative read-only badge");
 });

@@ -29,7 +29,7 @@
   迁移且保留数据（v24 CLI 及订阅配额、v25 单任务配额与重试豁免、v26 `cc_agent_runtime`、v27 `cc_dependency.condition`、v28 `reconcileBlockedTasksInTx` 在 `active`/`paused` 项目对历史 `blocked` 任务按 `platform:state-machine` 重求值与释放预算、v29 `cc_task.max_rounds` 单任务协作轮数上限、v30 `cc_role`/`cc_agent_role` 动态角色表）。
 - **CLI 订阅和认证状态**：执行与健康状态增加 `auth_required`、`quota_exhausted`，客户端应将其与业务失败区分；恢复须经人工处理并显式健康探测。v25 新增单任务累计调用/耗时上限（`max_calls_per_task`/`max_duration_ms_per_task`）、`FailTask` 拒绝把 `quota_exhausted`/`rate_limit`/`auth_required` 记为业务失败，以及带真实配额证据校验的 `DeferTaskOnQuota`（每个 `attempt_no` 最多豁免一次重认领自增，冷却字段 `quota_deferred`/`deferred_until` 上限 24h，`ReassignTask` 可清除冷却）。用量允许估算；未承诺后台自动恢复、跨副本配额和实时 provider 余额。
 - **跨运行时身份绑定、条件门与动态角色（schema v26–v30）**：v26 新增 `GET/POST /v1/workspaces/{workspace}/agents/{agent}/runtime` 与 `POST .../runtime/switch`，未绑定身份保持向后兼容，已绑定身份强校验 `active_adapter_id`。v27–v30 为建任务新增可选 `dependency_gates`（`on_completed`/`on_failed_terminal`/`on_cancelled`/`on_any_terminal`）与 `max_rounds`（1–100，默认 100），现已在 REST、Web 工作台、MCP `task.create`、A2A `POST /v1/a2a/tasks` 与 TypeScript/Python SDK 统一暴露（Web 并在取消干预时提示不可逆级联影响数量）。v30 新增工作区动态角色（`cc_role`/`cc_agent_role`），`Claim`、`ReassignTask`、`beginExecution` 与 `SubmitResult` 对已绑定角色强校验预算、工具白名单与 IO 契约，未绑定身份保持兼容。
-- **独立验收器、三层事实与重试/转派**：`Task.verifier`、`Task.attempt_no`/`max_attempts`/`idempotent`/`assigned_claimant`/`failure_reason` 及 `Deliverables.verifications` 为增量字段；未配置验收器或使用默认 `max_attempts=1` 的旧任务行为不变。新增 `POST /v1/projects/{project}/tasks/{task}/fail`（mock 内部）、`/retry` 与 `/reassign`（human）及只读 `GET /v1/projects/{project}/tasks/{task}/facts`。
+- **独立验收器、三层事实、重试/转派与只读诊断面板**：`Task.verifier`、`Task.attempt_no`/`max_attempts`/`idempotent`/`assigned_claimant`/`failure_reason` 及 `Deliverables.verifications` 为增量字段；未配置验收器或使用默认 `max_attempts=1` 的旧任务行为不变。新增 `POST /v1/projects/{project}/tasks/{task}/fail`（mock 内部）、`/retry` 与 `/reassign`（human）及只读 `GET /v1/projects/{project}/tasks/{task}/facts`。另有增量 A/B/C/D 五个只读非权威 HTTP/`HostRoutes()` 端点（`GET .../capability-stats`、`GET .../tasks/{task}/recovery-evidence`、`POST .../tasks/{task}/recovery-evidence/compare`、`POST .../tasks/{task}/diagnostics/evidence`、`POST .../diagnostics/conflicts`），均返回 `side_effects: false` 与 `authority: "diagnostic_only_non_authoritative"`（其中 `recovery-evidence` 仅含客观引用），不触发写副作用。
 - **审计保留**：`cc_mcp_call` 热表保留 180 天，更早的行移入
   `cc_mcp_call_archive`；token 元数据在 365 天后、且不再被热审计引用时删除。
   归档保留 `token_hint`，现有 `/v1/workspaces/{workspace}/mcp-calls` 只读热表；
@@ -54,8 +54,7 @@
 - **指标口径**：gauge 名与单位可能随成本模型细化调整；发布说明逐项列出。
 - **远程 Connector 协议**：签名方案（HMAC + nonce + 时间戳）为 v1，标记
   为 connector cooperation 契约；跨实现兼容性在连接器注册时协商。
-- **未实现的边界与拟定方向**：无独立 OS 用户/容器强隔离、无跨副本 admission/broker、无 OAuth 授权
-  服务器发现、无 npm/PyPI/Go module 正式发布、无原生移动/桌面客户端；本机浏览器渲染矩阵（`browsertest`）与 Windows `-race` 尚未通过。`docs/innovation-reuse-study.md` 提出的协作契约、可移植恢复证据、文件/版本冲突诊断、能力画像与组织学习均属拟定研究方向，未进入当前兼容性承诺。这些能力上线时将伴随新的版本标记而非对既有面的破坏。
+- **未实现的边界与拟定方向**：无独立 OS 用户/容器强隔离、无跨副本 admission/broker、无 OAuth 授权服务器发现、无 npm/PyPI/Go module 正式发布、无原生移动/桌面客户端；本机浏览器渲染矩阵（`browsertest`）与 Windows `-race` 尚未通过。`docs/innovation-reuse-study.md` 中未获用户确认的新协作写面、自动上下文/文件断点、自动交接与自动组织学习改写均未实现，不进入兼容性承诺；已落地的增量 A/B/C/D 五个只读端点仅作非权威诊断观察（`diagnostic_only_non_authoritative`、`side_effects: false`），不承担审批或状态机裁决。
 
 ## 4. 已知行为变化（相对上一发布点）
 

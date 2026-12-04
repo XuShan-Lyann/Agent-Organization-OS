@@ -160,7 +160,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 				if panel.suffix == "replay" {
 					wait(`document.querySelector('section[id$="-replay"]').innerText.includes('Editorial review')`)
 				} else {
-					wait(`document.querySelector('section[id$="-observability"]').innerText.includes('fixture.cost')`)
+					wait(`document.querySelector('section[id$="-observability"]').innerText.includes('fixture.cost') && document.querySelector('section[id$="-observability"]').innerText.includes('Capability & read-only diagnostics')`)
 				}
 				checkLayout()
 			}
@@ -168,6 +168,19 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			wait(`document.activeElement?.textContent === 'Overview' && document.activeElement.getAttribute('aria-pressed') === 'true'`)
 			run(chromedp.Click(`nav[aria-label="Workspace sections"] button[aria-controls$="-settings"]`, chromedp.ByQuery))
 			wait(`document.querySelector('section[id$="-settings"]:not([hidden])')?.innerText.includes('Fixture phone') && document.querySelector('section[id$="-settings"]').innerText.includes('Editorial review')`)
+			checkLayout()
+			// Switch between a populated and a genuinely empty device. The
+			// current selection and confirmation control must agree with its
+			// own pointer result at every viewport.
+			run(chromedp.Click(`//section[contains(@id, '-settings') and not(@hidden)]//button[span[normalize-space(.)='Fixture tablet']]`, chromedp.BySearch))
+			wait(`(() => {const s = document.querySelector('section[id$="-settings"]:not([hidden])'); return !!s && s.innerText.includes('Nothing pending for this device.') && !s.innerText.includes('Editorial review');})()`)
+			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.includes('Fixture tablet'))?.getAttribute('aria-pressed') === 'true'`)
+			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.trim() === 'Acknowledge shown')?.disabled === true`)
+			checkLayout()
+			run(chromedp.Click(`//section[contains(@id, '-settings') and not(@hidden)]//button[span[normalize-space(.)='Fixture phone']]`, chromedp.BySearch))
+			wait(`(() => {const s = document.querySelector('section[id$="-settings"]:not([hidden])'); return !!s && s.innerText.includes('Editorial review') && !s.innerText.includes('Nothing pending for this device.');})()`)
+			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.includes('Fixture phone'))?.getAttribute('aria-pressed') === 'true'`)
+			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.trim() === 'Acknowledge shown')?.disabled === false`)
 			checkLayout()
 			check(`Array.from(document.querySelectorAll('nav[aria-label="Workspace sections"] button')).every(b => !!document.getElementById(b.getAttribute('aria-controls')))`)
 		})

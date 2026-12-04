@@ -4,6 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, TaskEvidenceDiagnosticRequest} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1166,6 +1167,83 @@ export async function taskFacts(organization: string, project: string, task: str
   }
   checkedArray(result.objective_evidence.verifications).forEach(checkedVerificationRecord);
   checkedArray(result.objective_evidence.reviews);
+  return result;
+}
+
+const diagnosticAuthority = "diagnostic_only_non_authoritative";
+const forbiddenRecoveryKeys = ["context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id"] as const;
+
+function assertDiagnosticMeta(result: {side_effects?: unknown; authority?: unknown} | null | undefined) {
+  if (!result || result.side_effects !== false || result.authority !== diagnosticAuthority) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+}
+
+export async function capabilityStats(organization: string, project: string, signal?: AbortSignal): Promise<ProjectCapabilityReport> {
+  const result = await request<ProjectCapabilityReport>(`${projectPath(project)}/capability-stats`, organization, signal);
+  assertDiagnosticMeta(result);
+  if (result.project_id !== project || result.untrusted_claims_excluded !== true ||
+    !Number.isSafeInteger(result.schema_version) || result.schema_version < 1 ||
+    typeof result.statistics_version !== "string" || !result.statistics_version ||
+    typeof result.workspace_id !== "string" || !result.workspace_id ||
+    !Number.isSafeInteger(result.generated_at) || result.generated_at <= 0 ||
+    !Number.isSafeInteger(result.min_recommended_samples) || result.min_recommended_samples < 1 ||
+    !result.summary || !Number.isSafeInteger(result.summary.total_tasks) || result.summary.total_tasks < 0 ||
+    typeof result.summary.insufficient_sample !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedArray(result.agents);
+  checkedArray(result.advisories);
+  return result;
+}
+
+export async function taskRecoveryEvidence(organization: string, project: string, task: string, signal?: AbortSignal): Promise<RecoveryEvidencePoint> {
+  const result = await request<RecoveryEvidencePoint>(`${taskPath(project, task)}/recovery-evidence`, organization, signal);
+  if (!result || typeof result !== "object" ||
+    forbiddenRecoveryKeys.some((key) => key in (result as unknown as Record<string, unknown>)) ||
+    typeof result.schema_version !== "string" || !result.schema_version ||
+    (result.task_id !== undefined && result.task_id !== task) ||
+    !validEventStates.has(result.task_state) ||
+    !Number.isSafeInteger(result.task_version) || result.task_version < 1 ||
+    !Number.isSafeInteger(result.artifact_version) || result.artifact_version < 0 ||
+    typeof result.verified !== "boolean" || typeof result.control_held !== "boolean" || typeof result.quota_deferred !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedArray(result.audit_refs);
+  return result;
+}
+
+export async function compareTaskRecoveryEvidence(organization: string, project: string, task: string, body: RecoveryCompareRequest, signal?: AbortSignal): Promise<RecoveryEvidenceReport> {
+  const result = await request<RecoveryEvidenceReport>(`${taskPath(project, task)}/recovery-evidence/compare`, organization, signal, body);
+  assertDiagnosticMeta(result);
+  if (typeof result.schema !== "string" || !result.schema ||
+    typeof result.passed !== "boolean" || typeof result.comparable !== "boolean" || typeof result.objective_ready !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedArray(result.findings);
+  return result;
+}
+
+export async function diagnoseTaskEvidence(organization: string, project: string, task: string, body: TaskEvidenceDiagnosticRequest, signal?: AbortSignal): Promise<EvidenceDiagnosticReport> {
+  const result = await request<EvidenceDiagnosticReport>(`${taskPath(project, task)}/diagnostics/evidence`, organization, signal, body);
+  assertDiagnosticMeta(result);
+  if (typeof result.passed !== "boolean" || typeof result.claims_consistent !== "boolean" || typeof result.objective_ready !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedArray(result.covered_acceptance);
+  checkedArray(result.uncovered_acceptance);
+  checkedArray(result.findings);
+  return result;
+}
+
+export async function diagnoseProjectConflicts(organization: string, project: string, body: ProjectConflictDiagnosticRequest, signal?: AbortSignal): Promise<ConflictDiagnosticReport> {
+  const result = await request<ConflictDiagnosticReport>(`${projectPath(project)}/diagnostics/conflicts`, organization, signal, body);
+  assertDiagnosticMeta(result);
+  if (typeof result.clean !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedArray(result.overlapping_paths);
+  checkedArray(result.findings);
   return result;
 }
 

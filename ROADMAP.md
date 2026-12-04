@@ -6,7 +6,7 @@ does not replace evidence in tests or the Command Center README. Per-requirement
 status and test evidence live in
 [`08-Implementation-Status.md`](08-Implementation-Status.md).
 
-## Status at 2026-12-03
+## Status at 2026-12-04
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -30,9 +30,12 @@ tracks without overriding any of the 32 original ADRs, the nine non-negotiable
 invariants, or the open Phase 5–6 release gates:
 
 1. **Track 1 — Close Phase 5–6 release gates (P0 priority)**:
-   - Run target-branch GitHub Actions CI (`build.yml` Linux `-race`,
-     `sdk-conformance.yml` including Python 3.12 wheel build, and
-     `command-center-browser.yml` rendered 390/768/1280 Chromium matrix).
+   - Verify target-branch GitHub Actions CI on the same candidate revision
+     (`build.yml` Linux `-race`, `sdk-conformance.yml` including Python 3.12
+     wheel build, and `command-center-browser.yml` rendered 390/768/1280
+     Chromium matrix). The first green Build/SDK run and the earlier green
+     browser run are recorded below; the same-revision trigger fix still
+     needs remote acceptance.
    - Establish independent OS user/container isolation, human login recovery,
      and locked-version compatibility before enabling real CLI credentials or
      production SSH hosts.
@@ -117,7 +120,7 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    `.github/workflows/command-center-browser.yml` integration job requires
    successful run/pass evidence for all three sizes (skips are rejected by
    `web/scripts/check-command-center-browser-evidence.mjs`); local Chromium
-   navigation did not complete and target-branch CI has not executed it.
+   navigation did not complete.
    The observability panel now independently represents pending, failed,
    empty-success, and populated-success metric/trace reads (two additional
    regression tests; 70/70 frontend tests pass, see `docs/testing.md` §3.15).
@@ -127,23 +130,42 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    The attention panel also binds reads to the current query and renders counts
    only after a successful read, distinguishing unknown from genuine zero
    counts (79/79 frontend tests pass, see `docs/testing.md` §3.25).
+   The devices panel now independently binds inventory and delivery reads to
+   the workspace, current active device and read generation. Unknown/error
+   states cannot render stale or falsely empty pointer counts. The synthetic
+   browser fixture adds a populated phone and empty tablet, with a two-way
+   selection, acknowledgement-button and layout check at each viewport.
+   Three new named regressions pass; the current frontend suite passes 91/91
+   (including parallel read-only diagnostics work), typecheck and lint
+   (`docs/testing.md` §3.37). The new local Chromium attempt started the
+   independent session but all three viewports failed at navigation or
+   initialization before DOM assertions; no new rendered pass is claimed.
    On 2026-12-03, a fresh frontend run again passed all 72 tests and typecheck;
    two independent local Chromium integration runs built the fixture and
    passed the HTTP preflight, but failed to launch the browser before any
    viewport assertions. The local preview browser connection also timed out.
    See `docs/testing.md` §3.8. The target-branch browser workflow ran but
    failed at checkout before the viewport assertions (`docs/testing.md`
-   §3.27); a successful remote run is still outstanding.
-   Rendered browser/device and screen reader acceptance remain open).
+   §3.27). The later target-branch browser run `47283958098` at
+   `92771bb5` is recorded as successful; the subsequent green Build at
+   `b88b934a` did not trigger browser acceptance because of its path filter
+   (`docs/testing.md` §3.34). SDK and browser workflows now have unfiltered
+   push/PR triggers and preserve manual verification; the trigger and
+   evidence contract passes the local 86-test frontend suite (§3.35).
+   Browser acceptance on the same new candidate SHA, real devices and screen
+   readers remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
 4. Green CI runs of the configured `.github/workflows/build.yml`
    (`go test -race -timeout 30m -count=1 -json ./internal/commandcenter`) and
    `.github/workflows/sdk-conformance.yml` jobs on the repository's target branch.
-   The SDK gate runs on every PR and on pushes changing SDK or Go source,
-   Go dependencies, package legal notices or the workflow itself. Its trigger
-   contract has a local regression test (see `docs/testing.md` §3.17).
+   SDK and browser acceptance run on every push and PR, including
+   documentation-only, Web-only and Go-only changes, and support manual
+   dispatch. Removing path filters preserves existing feature-branch
+   checks and prevents changed-file lists from excluding either gate on the
+   target branches or `v*` tags. Build's target-branch/tag filters and
+   upstream-only release jobs are unchanged (see `docs/testing.md` §3.35).
    On the fork's `main` commit `4e104a28f38c…`, the SDK and browser
    workflows failed before testing at checkout, while Build did not trigger
    with its `master`-only push filter. The local fix pins the ten ordinary
@@ -151,8 +173,7 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    and covers both `master` and `main` in the Build and dependency-audit
    push filters, leaving the upstream-only release jobs unchanged.
    Local regression passed 81/81 tests and all four workflow structures
-   were checked against HEAD (`docs/testing.md` §3.27); remote verification
-   of the fix and target-branch CI acceptance remain open.
+   were checked against HEAD (`docs/testing.md` §3.27).
    On 2026-12-04 the Linux race step was strengthened to retain its JSONL as
    `command-center-race-evidence` and require run/pass records for a 28-name
    minimum inventory (the nine invariants, concurrency regressions, quota
@@ -162,16 +183,23 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    documented platform reason; missing required records or incomplete, failed
    or unexpectedly skipped observed results reject the evidence. The CPU/memory
    quota test now checks the existing unsupported-platform contract without dropping the Windows
-   assertions. See `docs/testing.md` §3.31. This is local gate implementation
-   evidence, not a successful remote Linux race run.
+   assertions. See `docs/testing.md` §3.31 for the gate implementation.
    The Go SDK contract job now also runs the existing eight TypeScript/Python
    conformance scenarios against the actual MCP/A2A handlers on a temporary
    loopback server (`sdk/conformance/runner`). Two local runs each verified
    8/8 scenarios per client, a single task/message, task version 1 and only
    two new domain events; the second client caused no additional domain
    writes. See `docs/testing.md` §3.32. The job uses Node 22/Python 3.12;
-   the successful local run used Node 24/Python 3.12, so target-runner and
-   full Beego host acceptance remain separate.
+   the successful local run used Node 24/Python 3.12. Full Beego host
+   acceptance remains separate.
+   The first fully green target-`main` Build is recorded at `b88b934a`,
+   run `47291310649`, including Linux race, Windows smoke, frontend,
+   backend and Go-Linter; SDK conformance `47291310698` and dependency
+   audit `47291310691` also succeeded at that revision (§3.34).
+   Browser run `47283958098` succeeded at the earlier `92771bb5` SHA.
+   The new trigger contract is locally verified, but a fresh target
+   candidate with all three required verification workflows green on the
+   same revision is still pending (§3.35).
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).
@@ -185,11 +213,13 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    Python 3.14 and 3.12; the Python unit suite passed 36/36 on each runtime.
    The Python CI job now also requires 3.9.25 unit and offline wheel-consumer
    checks on `ubuntu-24.04`, using the unchanged 3.12 build backend rather than
-   an older setuptools release. The 3.9 CI run is still unverified (see
-   `docs/testing.md` §3.29).
+   an older setuptools release. The configured 3.9.25/3.12 job is included
+   in the recorded successful target-`main` SDK run at `b88b934a`
+   (`docs/testing.md` §3.29, §3.34); the local minimum-version interpreter
+   was not available in the earlier regression.
    The Go adapter additionally passes a standalone local-module consumer
    build with an empty module cache and no network resolution
-   (`TestExternalGoAdapterConsumerBuildsOffline`). Green target-branch CI and
+   (`TestExternalGoAdapterConsumerBuildsOffline`). Fresh candidate CI and
    actual npm/PyPI/Go module publication remain open.
 7. Independent low-privilege OS user/container isolation for real CLI harnesses,
    actual human login recovery and locked-version compatibility. Process-home
@@ -201,7 +231,15 @@ See [`internal/commandcenter/README.md`](internal/commandcenter/README.md) for
 implemented contracts and [`docs/phase-5-compatibility-report.md`](docs/phase-5-compatibility-report.md)
 for the conditional compatibility result.
 
-## Verification snapshot at 2026-12-03
+## Verification snapshot at 2026-12-04
+
+- **Target-main release gates (`docs/testing.md` §3.34–§3.35)**:
+  Build, SDK and dependency audit have recorded green runs at `b88b934a`;
+  browser acceptance was green at `92771bb5`. The new unfiltered SDK and
+  browser triggers pass the local workflow regression (14/14) and full
+  frontend suite (86/86, zero failures/skips), typecheck and lint. They have
+  not yet been exercised on a remote candidate. Same-revision acceptance and real-device
+  checks remain open.
 
 - **Schema v28–v30 + pre-release local regression (`docs/testing.md` §3.19)**:
   `gofmt`, `go build ./...`, `go vet ./...`, `go vet -unsafeptr ./tool/windows_uia`,
@@ -226,6 +264,6 @@ for the conditional compatibility result.
   `-race` passed `internal/teamtemplate` (`13/13`, `2.558s`) and the 3 new
   `internal/commandcenter` diagnostic tests (`3/3`, `6.439s`).
 - **Historical v23–v27 / Phase 5 snapshots**: Preserved in `docs/testing.md`
-  §3.6–§3.18. Target-branch remote CI, rendered browser matrix, real CLI/SSH
+  §3.6–§3.18. Fresh same-revision remote CI, real-device checks, real CLI/SSH
   OS isolation, external connector/OTLP deployment, and package publication
   remain open release gates.

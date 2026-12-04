@@ -1481,3 +1481,135 @@ test("agent roles CRUD, bindings, and max_rounds validation work fail-closed", a
     (error) => error.code === "invalid_response",
   );
 });
+
+test("read-only diagnostics and capability endpoints fail closed on authority, side effects, and leaked context", async (t) => {
+  const capReport = {
+    schema_version: 30,
+    statistics_version: "openagent.capability-stats/v1",
+    project_id: demoProject.id,
+    workspace_id: demoWorkspace.id,
+    generated_at: 1000,
+    min_recommended_samples: 5,
+    untrusted_claims_excluded: true,
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    summary: {
+      total_tasks: 2,
+      sampled_terminal_tasks: 1,
+      unattributed_terminal_tasks: 0,
+      completed_tasks: 1,
+      failed_terminal_tasks: 0,
+      cancelled_tasks: 0,
+      in_flight_or_waiting_tasks: 1,
+      digest_verified_artifacts: 1,
+      mock_fixture_artifact_versions: 0,
+      legacy_imported_artifact_versions: 0,
+      missing_objective_records: 0,
+      verifier_passed: 1,
+      verifier_failed: 0,
+      approved_reviews: 1,
+      rejected_reviews: 0,
+      rework_cycles: 0,
+      executions: 1,
+      succeeded_executions: 1,
+      failed_executions: 0,
+      execution_total_ms: 42,
+      total_budget_used: 3,
+      task_completion_rate: 1,
+      objective_verified_rate: 1,
+      insufficient_sample: true,
+    },
+    agents: [],
+    advisories: [{code: "insufficient_sample", severity: "info", subject_id: demoProject.id, message: "Only 1 terminal task(s) recorded", requires_human_approval: true}],
+  };
+  const recoveryPoint = {
+    schema_version: "openagent.recovery-evidence/v1",
+    task_id: "task-one",
+    task_state: "completed",
+    task_version: 4,
+    artifact_version: 1,
+    artifact_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    verified: true,
+    control_held: false,
+    quota_deferred: false,
+    audit_refs: ["evt-1"],
+  };
+  const recoveryCompare = {
+    schema: "openagent.recovery-evidence/v1",
+    passed: true,
+    comparable: true,
+    objective_ready: true,
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    findings: [],
+  };
+  const evReport = {
+    passed: true,
+    claims_consistent: true,
+    objective_ready: true,
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    expected_source: {artifact_version: 1, artifact_hash: recoveryPoint.artifact_hash},
+    covered_acceptance: ["acc-1"],
+    uncovered_acceptance: [],
+    findings: [],
+  };
+  const conflictReport = {
+    clean: true,
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    overlapping_paths: [],
+    findings: [],
+  };
+
+  let tamper = "";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    assert.equal(options.headers["Idempotency-Key"], undefined);
+    if (path.endsWith("/capability-stats")) {
+      if (tamper === "cap-side-effects") {return json({...capReport, side_effects: true});}
+      if (tamper === "cap-authority") {return json({...capReport, authority: "authoritative"});}
+      if (tamper === "cap-claims") {return json({...capReport, untrusted_claims_excluded: false});}
+      return json(capReport);
+    }
+    if (path.endsWith("/recovery-evidence")) {
+      if (tamper === "rec-leak") {return json({...recoveryPoint, context_text: "secret"});}
+      return json(recoveryPoint);
+    }
+    if (path.endsWith("/recovery-evidence/compare")) {
+      if (tamper === "compare-authority") {return json({...recoveryCompare, authority: "admin"});}
+      return json(recoveryCompare);
+    }
+    if (path.endsWith("/diagnostics/evidence")) {
+      if (tamper === "ev-side-effects") {return json({...evReport, side_effects: true});}
+      return json(evReport);
+    }
+    if (path.endsWith("/diagnostics/conflicts")) {
+      if (tamper === "conf-side-effects") {return json({...conflictReport, side_effects: true});}
+      return json(conflictReport);
+    }
+    return json({});
+  });
+
+  const gotCap = await Backend.capabilityStats("org-one", demoProject.id);
+  assert.equal(gotCap.side_effects, false);
+  assert.equal(gotCap.authority, "diagnostic_only_non_authoritative");
+  const gotPoint = await Backend.taskRecoveryEvidence("org-one", demoProject.id, "task-one");
+  assert.equal(gotPoint.task_id, "task-one");
+  assert.equal((await Backend.compareTaskRecoveryEvidence("org-one", demoProject.id, "task-one", {before: gotPoint})).passed, true);
+  assert.equal((await Backend.diagnoseTaskEvidence("org-one", demoProject.id, "task-one", {acceptance_items: [], worker_report: null})).passed, true);
+  assert.equal((await Backend.diagnoseProjectConflicts("org-one", demoProject.id, {snapshots: []})).clean, true);
+
+  for (const mode of ["cap-side-effects", "cap-authority", "cap-claims"]) {
+    tamper = mode;
+    await assert.rejects(Backend.capabilityStats("org-one", demoProject.id), (error) => error.code === "invalid_response");
+  }
+  tamper = "rec-leak";
+  await assert.rejects(Backend.taskRecoveryEvidence("org-one", demoProject.id, "task-one"), (error) => error.code === "invalid_response");
+  tamper = "compare-authority";
+  await assert.rejects(Backend.compareTaskRecoveryEvidence("org-one", demoProject.id, "task-one", {before: gotPoint}), (error) => error.code === "invalid_response");
+  tamper = "ev-side-effects";
+  await assert.rejects(Backend.diagnoseTaskEvidence("org-one", demoProject.id, "task-one", {acceptance_items: [], worker_report: null}), (error) => error.code === "invalid_response");
+  tamper = "conf-side-effects";
+  await assert.rejects(Backend.diagnoseProjectConflicts("org-one", demoProject.id, {snapshots: []}), (error) => error.code === "invalid_response");
+});

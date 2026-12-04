@@ -9,6 +9,10 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Increment B MockHarness interruption/cross-harness recovery E2E tests and read-only A/B/C/D HTTP / `HostRoutes()` / Web integration (`08-Implementation-Status.md` §3.45):
+  - Added MockHarness E2E recovery tests (`TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences`, `TestMockHarnessQuotaDeferralAndCancellationRecoveryBoundaries`) verifying portable objective references across `BindAgentRuntime`/`SwitchAgentRuntime`, single-writer `TakeControl`/`ReleaseControl` lease blocking, rework artifact/review drift, quota deferral retry exemptions, and `cancellation_unknown` boundaries.
+  - Exposed five authenticated human-only read-only routes in `http.go` and `HostRoutes()` (`GET /v1/projects/{project}/capability-stats`, `GET /v1/projects/{project}/tasks/{task}/recovery-evidence`, `POST .../recovery-evidence/compare`, `POST .../diagnostics/evidence`, `POST .../diagnostics/conflicts`) with zero DB/state side effects and `authority: "diagnostic_only_non_authoritative"` while keeping `/adapters` excluded.
+  - Added fail-closed Web client validators in `web/src/lib/command-center.ts` and `web/src/backend/CommandCenterBackend.ts` plus read-only inspection views (`CapabilityDiagnosticsPanel` and task objective recovery snapshot) in `web/src/pages/CommandCenterPage.tsx`.
 - Increment D read-only capability stats & synthetic quality-gate benchmark:
   - Added read-only `Store.ProjectCapabilityStats` (`capability_stats.go`,
     `capability_evidence.go`) aggregating objective task outcomes, SHA-256
@@ -113,6 +117,22 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
   `dependency-audit` `47291310691` and `sdk-conformance` `47291310698`. The
   browser acceptance workflow was not re-triggered for this SHA (path filter);
   its latest run `47283958098` on `92771bb5` is still green.
+- Same-revision CI acceptance (`08-Implementation-Status.md` §3.44):
+  removed path filters from SDK and browser push/PR events, preserving
+  feature-branch and manual coverage, existing test commands, timeouts, and
+  upstream-only release restrictions. Workflow regressions require both
+  unfiltered events, the triggering checkout revision, and fail-closed
+  viewport evidence with retained logs (14/14 checks, 86/86 frontend tests).
+  A fresh target candidate still needs matching-SHA Build, SDK and browser
+  success before the remote gate is closed.
+- Device/delivery read feedback (`08-Implementation-Status.md` §3.46):
+  separate inventory and delivery query generations suppress stale results
+  and errors, distinguish pending/failed/empty/populated reads, and bind
+  existing acknowledgement controls to the selected device's settled
+  pointers. Three named regressions and the two-device synthetic fixture
+  passed; current frontend suite 91/91, typecheck and lint passed. The
+  expanded rendered viewport switch checks are not yet verified because
+  local browser navigation failed.
 
 ## Unreleased — 2026-12-02
 
