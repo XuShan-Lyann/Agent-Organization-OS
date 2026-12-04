@@ -41,7 +41,7 @@
 | FR-011 | Adapter 注册、能力、连接、健康状态、版本 | 完成 | `runtime_test.go: TestAdapterRegistrationValidationAndIsolation`、`TestAdapterHealthAndDisable`、`TestAdapterRejectsSymlinkedRootAndEscapingProgram`；`cli_adapter_test.go: TestAdapterHealthAuthRequiredAndQuotaRecovery`、`TestHumanLoginRecoveryDoesNotAutomateLogin`、`TestAdapterCLIVersionContractFixtures` | 注册、健康探测、`auth_required` / `quota_exhausted`（含 `retry_after` 与 `error_class`）状态、CLI 版本锁定、脱敏输出夹具与版本漂移和强制结构化输出时的格式漂移 fail-closed 均已实现（schema v24）；真实外部 CLI 进程长期兼容性仍需发布前兼容性验证 |
 | FR-012 | 角色动态绑定，含目标、工具范围、预算、IO 契约 | 完成 | `agent_role_test.go`（`TestAgentRoleCRUDAndValidation`、`TestAgentRoleDynamicBindingAndConstraints`、`TestAgentRoleBindBlockedDuringRunningExecutionAndHandoff`、`TestAgentRoleHTTPAndHostRoutes`、`TestAgentRoleMigrationFromVersion29`、`TestReassignTaskEnforcesTargetAgentRoleConstraints`、`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages`）、`governance_test.go`、`accounting_test.go`、`web/tests/command-center.test.mjs` | schema v30 新增 `cc_role` 与 `cc_agent_role`：支持工作区级角色定义（目标、工具白名单、预算上限、`required_input_terms`/`required_output_terms` 输入输出契约）及版本化动态绑定/解绑（运行中与人工接管期禁止变更）；停用角色立即取消在途执行；在 `Claim`、`Start`、`ReassignTask`、`SubmitResult`、`SendMessage` 与 `beginExecution` 中代码强制校验（未绑定保持兼容），REST、`HostRoutes()` 与 Web 工作台已打通 |
 | FR-013 | 本地、SSH、远程 Connector 三种运行时路径 | 完成 | `runtime_exec_test.go`、`runtime_ssh_test.go`、`runtime_remote_test.go` | SSH 为代码与 httptest 级验证，未对真实主机联调 |
-| FR-014 | 角色模板、技能配置、团队模板的导入导出 | 进行中 | `templates/teams/*.json`、`tools/teamtemplate`、`skills/registry.json` | 团队模板与技能注册表已实现；角色模板导入导出未找到 |
+| FR-014 | 角色模板、技能配置、团队模板的导入导出 | 完成 | `templates/teams/*.json`、`tools/teamtemplate`、`skills/registry.json`、`agent_role_test.go: TestRoleTemplateExportImportAndHostRoutes`、`web/tests/command-center.test.mjs` | 团队模板（`openagent.team/v1`）、技能注册表与工作区角色模板包导出/原子导入（`openagent.role-templates/v1`、`GET /v1/workspaces/{workspace}/role-templates`、`POST .../role-templates/import`、`HostRoutes()` 与 Web `exportRoleTemplates`/`importRoleTemplates`）均已实现并覆盖 |
 
 ### 1.3 任务与协作
 
@@ -94,7 +94,7 @@
 | 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
 | 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
 | 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
-| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 真实渲染矩阵、独立 CI 与无跳过结果校验见 §3.21。本轮本机矩阵仍在导航阶段失败，但目标分支 `92771bb5` 的较早浏览器运行已记录 success；新候选同 SHA 验收、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2（§3.43–3.46） |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 真实渲染矩阵、独立 CI 与无跳过结果校验见 §3.21。目标分支 `a329f7d4` 的 390/768/1280 三视口均通过且与 Build/SDK 同 SHA（§3.47–3.48）；本机导航失败属于此前独立环境记录。后续候选复验、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
 
 ## 3. 五个争议点的核验结果
 
@@ -517,6 +517,24 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **验收**：`Device read views bind inventory and delivery results to the active query generation`、`Device inventory and delivery feedback distinguish pending, error, empty and populated results`、`Device panel consumes only query-scoped read states and refreshes the appropriate read` 三个新增测试，强化原四面板无障碍断言、真实客户端合成夹具测试；前端当前工作树 **91/91 PASS**（含同期新增的两项只读诊断测试），typecheck、ESLint 退出 0。三视口浏览器夹具扩为有指针的 phone、空投递 tablet，真实浏览器测试增加双向切换、选中态、确认按钮与布局断言。
 - **本机浏览器未通过**：临时 fixture 构建、HTTP 预检与 Chromium 启动成功，但 390px 在现有 `page.Navigate` 超时，768px 导航被取消，1280px 视口初始化被取消，三项均未到达 DOM/新切换断言（实际运行包耗时 76.982s，退出 1；见 `docs/testing.md` §3.37）。不能将源码回归替代渲染验收。
 - **范围**：本轮设备面板及测试只涉及展示、读取状态和现有 UI 控件，无新增 schema、服务端业务、权限、凭证或治理规则；同 SHA 远程 Chromium、辅助技术、真机及其他发布门禁仍开放。
+
+## 3.47 候选提交 a329f7d4 远程同 SHA 全绿与 FR-014 角色模板导入导出（2026-12-04）
+
+- **目标分支同 SHA 远程全绿记录（`a329f7d4a58b75c29450c6f10f21a6bdf9874cdfb4d4e1b9e7dbb0f8a5b3bd03`）**：推送至 `agent-organization-os/main` 后，四个发布门禁工作流在同一候选 SHA 全部取得 `completed | success`：
+  - `Build`（`47333364998`）：`Windows smoke`、`Running Go tests`（含 Linux `-race` 与 `ccrace-evidence` 门禁及 `command-center-race-evidence` 工件 31,284 字节）、`Front-end`、`Back-end`、`Go-Linter` 全绿；
+  - `Command Center browser acceptance`（`47333365076`）：`rendered-viewports` 真实 Chromium 390/768/1280px 全绿并上传 `command-center-browser-evidence` 工件（985 字节）；
+  - `sdk-conformance`（`47333365037`）：`go-contract`、`typescript`、`python`（含 3.9.25 与 3.12 Wheel）全绿；
+  - `dependency-audit`（`47333365473`）：`success`。
+- **FR-014 角色模板导出与原子导入实现**：在已有团队模板（`internal/teamtemplate`）与技能注册表（`skills/registry.json`）基础上，于 `internal/commandcenter/types.go`、`agent_role.go`、`http.go`、`host.go` 补齐工作区级角色模板包导出/导入（`RoleTemplateSchema = "openagent.role-templates/v1"`，零 schema 变更）：`ExportRoleTemplates` 只读导出活跃角色（`side_effects: false`）；`ImportRoleTemplates` 在单事务内全量校验去重、幂等键与冲突检测（任何项无效或冲突整体回滚零残留）并记录治理事件 `role.templates_imported`；REST 端点 `GET /v1/workspaces/{workspace}/role-templates` 与 `POST /v1/workspaces/{workspace}/role-templates/import` 已加入 `HostRoutes()`；`web/src/lib/command-center.ts` 与 `CommandCenterBackend.ts` 新增 fail-closed `exportRoleTemplates` / `importRoleTemplates`，并在 `CommandCenterPage.tsx` 的 `WorkspaceRolesPanel` 挂载双语导出与原子导入控件。
+- **实测证据（本机提交前，post-`a329f7d4` 新增改动）**：Go `TestRoleTemplateExportImportAndHostRoutes` 等 8 项角色/host 测试 PASS（6.166s）；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS（`internal/commandcenter` 102.283s、`routers` 3.258s、`sdk/adapter` 5.786s、`sdk/conformance/runner` 0.908s、`benchmark` 6.372s），`gofmt -l internal/commandcenter` 无差异、`go build ./...` 与 `go vet ./...` 退出 0；`web` 全套 `npm.cmd run test:command-center` **99/99 PASS**（0 FAIL、0 SKIP，5.643s，含 `WorkspaceRolesPanel exposes labeled role template export and atomic import controls`、`role template export and import validate schema, workspace scope, idempotency, and side_effects fail-closed` 与 6 项 `check-command-center-release-metadata.mjs` 测试），`typecheck`/`lint`/`build`（25.21s）退出 0；TS SDK **23/23 PASS**（212.0975ms）+ `tsc --noEmit` 退出 0；Python SDK **36/36 OK**（1.434s）。见 `docs/testing.md` §3.38。
+- **未验证/开放门禁**：`FR-014` 与发布元数据脚本为 `a329f7d4` 之后的新增本地改动，仍待推送复跑远程同 SHA CI；实体设备/屏幕阅读器、低权限 OS/CLI/SSH 强隔离与外部 OTLP/Connector 部署仍属开放门禁。
+
+## 3.48 同 SHA 发布元数据对账与远程具名证据复核（2026-12-04）
+
+- **新增工具**：`web/scripts/check-command-center-release-metadata.mjs` 对账三个既有 Workflow 的 GitHub REST run、latest-attempt jobs、必要 artifact 元数据。要求完整 40/64 字符 SHA、同目标仓库/分支、允许的 push/手动事件、固定工作流路径、同次 attempt 的完整 Job 页和必需步骤全部 success；拒绝 PR merge、跨 SHA/仓库/attempt、缺失/跳过 Job/步骤、缺页、重复或过期证据制品。输出 `openagent.release-metadata/v1` 明确 `metadata_consistent: true`、`artifact_contents_verified: false`，不把元数据当作签名或原始 ZIP 内容验收，无网络、写操作、权限或 schema 改动。
+- **真实远端复核**：对 §3.47 的目标 SHA `a329f7d4a58b75c29450c6f10f21a6bdf9874cdfb4d4e1b9e7dbb0f8a5b3bd03`，读取 GitHub 实际 run/job/artifact 元数据，三个验证 workflow 均为 push、attempt 1、`completed/success`；本地工具对账退出 0（5+3+1 个必要 Job、两个证据制品），另核对 `dependency-audit` `47333365473` 同 SHA success。保留原上游发布 Job skipped，不发布任何内容。
+- **真实日志独立复算**：从 GitHub 已完成 Job 的 `tee` 流提取必要 JSON 事件字段，仅保留 Windows 特定跳过原因的输出；用原有 `ccrace-evidence`（1,661 条事件，28/28 必需测试、413 总 PASS、0 FAIL、1 个已解释的 Windows-only skip）与浏览器证据解析器（43 条事件，390/768/1280 三视口完整 PASS）本地复跑，均退出 0，与远程 gate 的实际输出一致。SDK 原始日志确认 TypeScript 23/23 与打包 1/1、Python 两解释器各 36/36 及 3.12/3.9 离线 wheel 消费、`go-http-loopback` 两端各 8 步且 `idempotent:true`。制品 ID、大小、GitHub 返回 digest 与复验方法见 `docs/testing.md` §3.39。
+- **测试与边界**：新增 6 个元数据专项测试（旧工作树缺少工具时红灯；实现后整体门禁专项 20/20 PASS）；全前端当前工作树 98/98 PASS（含同期 FR-014 新增项）。本机从已授权的证据归档下载引用获取本地 ZIP 时出现 DNS 失败，未独立重算 ZIP 字节哈希；本轮实际核验的是官方运行元数据和真实 runner 事件记录，不宣称 ZIP 字节已验证。历史候选同 SHA 远程绿灯成立；新工具及同期本地改动尚不属于该远程 SHA，需下一候选重新跑 CI。真实设备/辅助技术、OS/CLI/SSH 强隔离和外部部署仍开放。
 
 ## 4. 本次发现的文档冲突与处理
 

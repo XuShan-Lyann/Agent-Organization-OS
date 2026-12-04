@@ -9,6 +9,17 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Release evidence reconciliation (`08-Implementation-Status.md` §3.48):
+  added the offline `check-command-center-release-metadata.mjs` validator
+  for full candidate SHA, target repository/branch, latest-attempt jobs,
+  successful required steps and matching non-expired artifact metadata.
+  Six new tests bring the evidence suite to 20/20. Rechecked the actual
+  `a329f7d4` runner event records (28/28 required race tests, 413 total
+  passes, three browser viewports) against the original parsers. The
+  metadata report never claims raw archive-byte verification.
+- Target-branch same-SHA remote CI green record at `a329f7d4` and `FR-014` workspace role template export/import (`08-Implementation-Status.md` §3.47):
+  - Recorded `a329f7d4` passing `Build` (`47333364998`, Linux `-race` + `Go-Linter`), `Command Center browser acceptance` (`47333365076`), `sdk-conformance` (`47333365037`), and `dependency-audit` (`47333365473`) on the same candidate SHA.
+  - Added `Store.ExportRoleTemplates`, `Store.ImportRoleTemplates` (`RoleTemplateSchema = "openagent.role-templates/v1"`, atomic zero-partial-write validation & idempotency), REST + `HostRoutes()` (`GET /v1/workspaces/{workspace}/role-templates`, `POST .../role-templates/import`), and fail-closed Web client helpers `exportRoleTemplates` / `importRoleTemplates` (`TestRoleTemplateExportImportAndHostRoutes`).
 - Increment B MockHarness interruption/cross-harness recovery E2E tests and read-only A/B/C/D HTTP / `HostRoutes()` / Web integration (`08-Implementation-Status.md` §3.45):
   - Added MockHarness E2E recovery tests (`TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences`, `TestMockHarnessQuotaDeferralAndCancellationRecoveryBoundaries`) verifying portable objective references across `BindAgentRuntime`/`SwitchAgentRuntime`, single-writer `TakeControl`/`ReleaseControl` lease blocking, rework artifact/review drift, quota deferral retry exemptions, and `cancellation_unknown` boundaries.
   - Exposed five authenticated human-only read-only routes in `http.go` and `HostRoutes()` (`GET /v1/projects/{project}/capability-stats`, `GET /v1/projects/{project}/tasks/{task}/recovery-evidence`, `POST .../recovery-evidence/compare`, `POST .../diagnostics/evidence`, `POST .../diagnostics/conflicts`) with zero DB/state side effects and `authority: "diagnostic_only_non_authoritative"` while keeping `/adapters` excluded.

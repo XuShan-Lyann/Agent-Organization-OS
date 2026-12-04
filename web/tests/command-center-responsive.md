@@ -66,9 +66,12 @@ node web/scripts/check-command-center-browser-evidence.mjs $evidenceLog
 
 The recorded target-branch browser run `47283958098` on `92771bb5` was
 successful. The first entirely green Build/SDK commit `b88b934a` did not
-re-trigger the browser job under the previous path filters. The new trigger
-contract passes local regression, but all three workflows still need green
-evidence on the same new target revision (see `docs/testing.md` §3.34–3.35).
+re-trigger the browser job under the previous path filters. After the trigger
+fix, browser run `47333365076` on `a329f7d4` passed all three viewports on
+the same SHA as Build and SDK. The rendered test includes the extended
+fixture's device switching; the actual viewport JSON events were rechecked locally
+(`docs/testing.md` §3.38–3.39). Future candidates still require fresh
+matching-SHA evidence.
 Linux emulated viewport evidence cannot substitute for real devices or
 assistive technology tests.
 

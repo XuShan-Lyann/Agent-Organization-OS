@@ -534,3 +534,139 @@ func TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages(t *testi
 		t.Fatalf("POSIX basename tool match failed: %v", err)
 	}
 }
+
+func TestRoleTemplateExportImportAndHostRoutes(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "role-templates.db"))
+	s = must(t, s, err)
+	defer s.Close()
+
+	h, err := NewHostHTTPHandler(s, verifyFixtureSession, "")
+	h = must(t, h, err)
+	const origin = "http://localhost:14000"
+
+	w := hostRequest(h, http.MethodPost, "/v1/organizations", "owner", origin, "rt-org", `{"name":"RoleTemplateOrg"}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("org=%d %s", w.Code, w.Body.String())
+	}
+	var org Organization
+	if err := json.Unmarshal(w.Body.Bytes(), &org); err != nil {
+		t.Fatal(err)
+	}
+	ownerP := Principal{TenantID: org.ID, ActorID: org.OwnerID, Kind: Human}
+	if _, err := s.CreateWorkspace(ctx, ownerP, "rt-ws2", "ws-target", "Target Workspace"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an active role and an inactive role in default workspace.
+	_ = okVal[AgentRole](t)(s.CreateRole(ctx, ownerP, "rt-c1", DefaultWorkspace, NewAgentRole{
+		ID:             "reviewer-role",
+		Name:           "Reviewer Role",
+		Objective:      "Audit verification artifacts",
+		ToolsAllowlist: []string{"go", "grep"},
+		MaxBudget:      25,
+		IOContract:     RoleIOContract{RequiredInputTerms: []string{"artifact"}, RequiredOutputTerms: []string{"verdict"}},
+	}))
+	toDeactivate := okVal[AgentRole](t)(s.CreateRole(ctx, ownerP, "rt-c2", DefaultWorkspace, NewAgentRole{
+		ID:        "retired-role",
+		Name:      "Retired Role",
+		Objective: "Should be excluded from export when deactivated",
+	}))
+	inactive := false
+	_ = okVal[AgentRole](t)(s.UpdateRole(ctx, ownerP, "rt-deact", DefaultWorkspace, toDeactivate.ID, UpdateAgentRole{
+		Name: toDeactivate.Name, Objective: toDeactivate.Objective, Active: &inactive, Version: toDeactivate.Version,
+	}))
+
+	// Export via HTTP HostRoutes returns only active roles with side_effects=false.
+	expRes := hostRequest(h, http.MethodGet, "/v1/workspaces/default/role-templates", "owner", "", "", "", nil)
+	if expRes.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", expRes.Code, expRes.Body.String())
+	}
+	var bundle RoleTemplateBundle
+	if err := json.Unmarshal(expRes.Body.Bytes(), &bundle); err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Schema != RoleTemplateSchema || bundle.WorkspaceID != DefaultWorkspace || bundle.SideEffects {
+		t.Fatalf("unexpected bundle metadata: %+v", bundle)
+	}
+	if len(bundle.Roles) != 1 || bundle.Roles[0].ID != "reviewer-role" {
+		t.Fatalf("exported roles = %+v, want only active reviewer-role", bundle.Roles)
+	}
+
+	// Non-human principals cannot export or import.
+	_, err = s.ExportRoleTemplates(ctx, Principal{TenantID: org.ID, ActorID: "mock-1", Kind: Mock}, DefaultWorkspace)
+	requireError(t, err, ErrDenied)
+	_, err = s.ImportRoleTemplates(ctx, Principal{TenantID: org.ID, ActorID: "mock-1", Kind: Mock}, "rt-imp-mock", "ws-target", bundle)
+	requireError(t, err, ErrDenied)
+
+	// Invalid schema and duplicate IDs inside bundle are rejected atomically before any insert.
+	badSchema := bundle
+	badSchema.Schema = "wrong.schema/v1"
+	_, err = s.ImportRoleTemplates(ctx, ownerP, "rt-imp-bad-schema", "ws-target", badSchema)
+	requireError(t, err, ErrInvalid)
+
+	dupBundle := RoleTemplateBundle{
+		Schema: RoleTemplateSchema,
+		Roles: []NewAgentRole{
+			{ID: "coder", Name: "Coder", Objective: "Write code"},
+			{ID: "coder", Name: "Coder Dup", Objective: "Duplicate"},
+		},
+	}
+	_, err = s.ImportRoleTemplates(ctx, ownerP, "rt-imp-dup", "ws-target", dupBundle)
+	requireError(t, err, ErrInvalid)
+
+	// Atomic conflict test: if second item conflicts with an existing role, first item must not be left behind.
+	_ = okVal[AgentRole](t)(s.CreateRole(ctx, ownerP, "rt-existing", "ws-target", NewAgentRole{
+		ID: "existing-role", Name: "Existing", Objective: "Already exists",
+	}))
+	atomicFailBundle := RoleTemplateBundle{
+		Schema: RoleTemplateSchema,
+		Roles: []NewAgentRole{
+			{ID: "atomic-candidate", Name: "Candidate", Objective: "Should roll back"},
+			{ID: "existing-role", Name: "Existing", Objective: "Conflicts"},
+		},
+	}
+	_, err = s.ImportRoleTemplates(ctx, ownerP, "rt-imp-conflict", "ws-target", atomicFailBundle)
+	requireError(t, err, ErrConflict)
+	rolesAfterConflict := okVal[[]AgentRole](t)(s.Roles(ctx, ownerP, "ws-target"))
+	if len(rolesAfterConflict) != 1 || rolesAfterConflict[0].ID != "existing-role" {
+		t.Fatalf("partial import leaked into ws-target: %+v", rolesAfterConflict)
+	}
+
+	// Import exported bundle directly into target workspace via HostRoutes and verify idempotent replay.
+	impRes := hostRequest(h, http.MethodPost, "/v1/workspaces/ws-target/role-templates/import", "owner", origin, "rt-imp-ok", expRes.Body.String(), nil)
+	if impRes.Code != http.StatusOK {
+		t.Fatalf("import status=%d body=%s", impRes.Code, impRes.Body.String())
+	}
+	var impResult RoleTemplateImportResult
+	if err := json.Unmarshal(impRes.Body.Bytes(), &impResult); err != nil {
+		t.Fatal(err)
+	}
+	if impResult.Schema != RoleTemplateSchema || impResult.WorkspaceID != "ws-target" || impResult.ImportedCount != 1 || len(impResult.Roles) != 1 {
+		t.Fatalf("unexpected import result: %+v", impResult)
+	}
+	if impResult.Roles[0].MaxBudget != 25 || len(impResult.Roles[0].ToolsAllowlist) != 2 || len(impResult.Roles[0].IOContract.RequiredOutputTerms) != 1 {
+		t.Fatalf("imported role fidelity loss: %+v", impResult.Roles[0])
+	}
+
+	// Same idempotency key replays identically without error.
+	replayRes := hostRequest(h, http.MethodPost, "/v1/workspaces/ws-target/role-templates/import", "owner", origin, "rt-imp-ok", expRes.Body.String(), nil)
+	if replayRes.Code != http.StatusOK {
+		t.Fatalf("replay import status=%d body=%s", replayRes.Code, replayRes.Body.String())
+	}
+
+	// HostRoutes allowlist includes both role-template routes.
+	allowed := make(map[string]bool)
+	for _, route := range HostRoutes() {
+		for _, method := range route.Methods {
+			allowed[method+" "+route.Path] = true
+		}
+	}
+	for _, expected := range []string{
+		http.MethodGet + " /v1/workspaces/{workspace}/role-templates",
+		http.MethodPost + " /v1/workspaces/{workspace}/role-templates/import",
+	} {
+		if !allowed[expected] {
+			t.Fatalf("HostRoutes missing %q", expected)
+		}
+	}
+}

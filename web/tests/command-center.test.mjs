@@ -1613,3 +1613,61 @@ test("read-only diagnostics and capability endpoints fail closed on authority, s
   tamper = "conf-side-effects";
   await assert.rejects(Backend.diagnoseProjectConflicts("org-one", demoProject.id, {snapshots: []}), (error) => error.code === "invalid_response");
 });
+
+test("role template export and import validate schema, workspace scope, idempotency, and side_effects fail-closed", async (t) => {
+  const sampleRoleSpec = {
+    id: "auditor",
+    name: "Auditor",
+    objective: "Verify build artifacts",
+    tools_allowlist: ["go"],
+    max_budget: 20,
+    io_contract: {required_input_terms: ["artifact"], required_output_terms: ["verdict"]},
+  };
+  const bundle = {
+    schema: "openagent.role-templates/v1",
+    workspace_id: "default",
+    exported_at: 1000,
+    side_effects: false,
+    roles: [sampleRoleSpec],
+  };
+  let tamper = "";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    if (path.endsWith("/role-templates")) {
+      assert.equal(options.method, "GET");
+      if (tamper === "exp-side-effects") {return json({...bundle, side_effects: true});}
+      if (tamper === "exp-schema") {return json({...bundle, schema: "bad"});}
+      return json(bundle);
+    }
+    if (path.endsWith("/role-templates/import")) {
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers["Idempotency-Key"], "key-rt-import");
+      if (tamper === "imp-count") {
+        return json({schema: "openagent.role-templates/v1", workspace_id: "target", imported_count: 2, roles: []});
+      }
+      return json({
+        schema: "openagent.role-templates/v1",
+        workspace_id: "target",
+        imported_count: 1,
+        roles: [{...sampleRoleSpec, workspace_id: "target", active: true, version: 1, created_at: 1001, updated_at: 1001}],
+      });
+    }
+    return json({});
+  });
+
+  const exported = await Backend.exportRoleTemplates("org-one", "default");
+  assert.equal(exported.schema, "openagent.role-templates/v1");
+  assert.equal(exported.roles.length, 1);
+
+  const imported = await Backend.importRoleTemplates("org-one", "target", exported, "key-rt-import");
+  assert.equal(imported.imported_count, 1);
+  assert.equal(imported.roles[0].id, "auditor");
+
+  tamper = "exp-side-effects";
+  await assert.rejects(Backend.exportRoleTemplates("org-one", "default"), (error) => error.code === "invalid_response");
+  tamper = "exp-schema";
+  await assert.rejects(Backend.exportRoleTemplates("org-one", "default"), (error) => error.code === "invalid_response");
+  tamper = "imp-count";
+  await assert.rejects(Backend.importRoleTemplates("org-one", "target", exported, "key-rt-import"), (error) => error.code === "invalid_response");
+  await assert.rejects(Backend.importRoleTemplates("org-one", "target", {...bundle, roles: []}, "key-rt-import"), (error) => error.code === "invalid_response");
+});

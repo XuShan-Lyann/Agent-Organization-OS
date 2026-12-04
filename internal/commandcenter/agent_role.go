@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	maxRoleTools   = 32
-	maxRoleIOTerms = 16
+	maxRoleTools             = 32
+	maxRoleIOTerms           = 16
+	maxImportedRoleTemplates = 64
 )
 
 func normalizeRoleTerms(items []string, maxItems, maxBytes int) ([]string, error) {
@@ -544,4 +545,156 @@ func checkAgentMessageRoleInTx(ctx context.Context, tx *sql.Tx, tenantID, projec
 		return ErrDenied
 	}
 	return nil
+}
+
+// ExportRoleTemplates returns all active workspace agent roles as a portable,
+// read-only template bundle ordered by role id.
+func (s *Store) ExportRoleTemplates(ctx context.Context, p Principal, workspace string) (RoleTemplateBundle, error) {
+	if err := authorize(p, Human); err != nil {
+		return RoleTemplateBundle{}, err
+	}
+	if !validID(workspace) {
+		return RoleTemplateBundle{}, ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RoleTemplateBundle{}, err
+	}
+	defer tx.Rollback()
+	if err := requireWorkspace(ctx, tx, p, workspace, readPermission); err != nil {
+		return RoleTemplateBundle{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+agentRoleColumns+` FROM cc_role WHERE tenant_id=? AND workspace_id=? AND active=1 ORDER BY id`, p.TenantID, workspace)
+	if err != nil {
+		return RoleTemplateBundle{}, err
+	}
+	defer rows.Close()
+	roles := make([]NewAgentRole, 0)
+	for rows.Next() {
+		role, err := scanAgentRole(rows)
+		if err != nil {
+			return RoleTemplateBundle{}, err
+		}
+		roles = append(roles, NewAgentRole{
+			ID:             role.ID,
+			Name:           role.Name,
+			Objective:      role.Objective,
+			ToolsAllowlist: slices.Clone(role.ToolsAllowlist),
+			MaxBudget:      role.MaxBudget,
+			IOContract: RoleIOContract{
+				RequiredInputTerms:  slices.Clone(role.IOContract.RequiredInputTerms),
+				RequiredOutputTerms: slices.Clone(role.IOContract.RequiredOutputTerms),
+			},
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return RoleTemplateBundle{}, err
+	}
+	return RoleTemplateBundle{
+		Schema:      RoleTemplateSchema,
+		WorkspaceID: workspace,
+		ExportedAt:  s.now().Unix(),
+		SideEffects: false,
+		Roles:       roles,
+	}, nil
+}
+
+type preparedRoleTemplate struct {
+	raw       NewAgentRole
+	toolsJSON string
+	ioJSON    string
+}
+
+func prepareRoleTemplates(bundle RoleTemplateBundle) ([]preparedRoleTemplate, error) {
+	if bundle.Schema != RoleTemplateSchema || bundle.SideEffects || len(bundle.Roles) == 0 || len(bundle.Roles) > maxImportedRoleTemplates {
+		return nil, ErrInvalid
+	}
+	seen := make(map[string]bool, len(bundle.Roles))
+	prepared := make([]preparedRoleTemplate, 0, len(bundle.Roles))
+	for _, entry := range bundle.Roles {
+		if !validID(entry.ID) || seen[entry.ID] {
+			return nil, ErrInvalid
+		}
+		seen[entry.ID] = true
+		name, objective, cleanTools, toolsJSON, cleanIO, ioJSON, err := normalizeRoleSpec(entry.Name, entry.Objective, entry.ToolsAllowlist, entry.MaxBudget, entry.IOContract)
+		if err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, preparedRoleTemplate{
+			raw: NewAgentRole{
+				ID:             entry.ID,
+				Name:           name,
+				Objective:      objective,
+				ToolsAllowlist: cleanTools,
+				MaxBudget:      entry.MaxBudget,
+				IOContract:     cleanIO,
+			},
+			toolsJSON: toolsJSON,
+			ioJSON:    ioJSON,
+		})
+	}
+	return prepared, nil
+}
+
+// ImportRoleTemplates atomically creates workspace agent roles from a validated
+// role template bundle with idempotency and conflict protection.
+func (s *Store) ImportRoleTemplates(ctx context.Context, p Principal, key, workspace string, bundle RoleTemplateBundle) (RoleTemplateImportResult, error) {
+	if err := authorize(p, Human); err != nil {
+		return RoleTemplateImportResult{}, err
+	}
+	if !validID(workspace) {
+		return RoleTemplateImportResult{}, ErrInvalid
+	}
+	prepared, err := prepareRoleTemplates(bundle)
+	if err != nil {
+		return RoleTemplateImportResult{}, err
+	}
+	canonical := make([]NewAgentRole, len(prepared))
+	for i, item := range prepared {
+		canonical[i] = item.raw
+	}
+	return mutate(ctx, s, p, key, "role.templates.import", struct {
+		Workspace string
+		Schema    string
+		Roles     []NewAgentRole
+	}{workspace, bundle.Schema, canonical}, func(tx *sql.Tx) error {
+		if err := requireWorkspace(ctx, tx, p, workspace, writePermission); err != nil {
+			return err
+		}
+		return requireWorkspaceActive(ctx, tx, p, workspace)
+	}, func(tx *sql.Tx) (RoleTemplateImportResult, error) {
+		for _, item := range prepared {
+			present, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_role WHERE tenant_id=? AND workspace_id=? AND id=?)`, p.TenantID, workspace, item.raw.ID)
+			if err != nil {
+				return RoleTemplateImportResult{}, err
+			}
+			if present {
+				return RoleTemplateImportResult{}, ErrConflict
+			}
+		}
+		now := s.now().Unix()
+		created := make([]AgentRole, 0, len(prepared))
+		ids := make([]string, 0, len(prepared))
+		for _, item := range prepared {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO cc_role(tenant_id,workspace_id,id,name,objective,tools_allowlist,max_budget,io_contract_json,active,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,1,?,?,?)`,
+				p.TenantID, workspace, item.raw.ID, item.raw.Name, item.raw.Objective, item.toolsJSON, item.raw.MaxBudget, item.ioJSON, p.ActorID, now, now,
+			); err != nil {
+				return RoleTemplateImportResult{}, err
+			}
+			role, err := readAgentRole(ctx, tx, p.TenantID, workspace, item.raw.ID)
+			if err != nil {
+				return RoleTemplateImportResult{}, err
+			}
+			created = append(created, role)
+			ids = append(ids, role.ID)
+		}
+		detail := fmt.Sprintf("count=%d ids=%s", len(created), strings.Join(ids, ","))
+		return RoleTemplateImportResult{
+			Schema:        RoleTemplateSchema,
+			WorkspaceID:   workspace,
+			ImportedCount: len(created),
+			Roles:         created,
+		}, s.governanceEvent(ctx, tx, p, workspace, workspace, "role.templates_imported", detail)
+	})
 }

@@ -60,13 +60,15 @@
 
 2026-12-04 设备面板增量：设备与投递读取按工作区、有效设备和独立代次隔离，加载、失败、成功空集合和非空集合分别反馈，当前工作树前端 91/91 通过（包含同期只读诊断改动）。双设备切换、确认控件和布局已纳入 390/768/1280 Chromium 真实渲染测试；本机 fixture 与预检完成并启动浏览器，但三个视口在导航/初始化阶段 FAIL，未取得新的 DOM 渲染证据（`docs/testing.md` §3.37）。
 
+2026-12-04 远程复核：目标 `main` 候选 `a329f7d4` 的浏览器 run `47333365076` 三视口（含双设备切换）全部 PASS，且 Build/Linux `-race`、SDK 与依赖审计同 SHA 全绿。重新取得的官方元数据、实际 runner JSON 事件均经本地对账/原有解析器验证（`docs/testing.md` §3.38–3.39）；之后的本地改动仍待新候选 CI，真机及辅助技术不以模拟视口替代。
+
 ## 4. 未覆盖与风险
 
 | 项 | 状态 | 影响 | 处置 |
 | --- | --- | --- | --- |
 | 桌面原生壳 | 未交付 | 无法声明桌面安装包兼容 | 接入面已稳定；壳层需单独做签名、自动更新与代理配置验收 |
 | 移动原生壳/PWA 安装 | 未交付 | 无真机通知、后台唤醒证据 | 当前投递为拉取式指针；推送通道需另行评估 |
-| 真机响应式渲染 | 已建立 `TestCommandCenterResponsivePanelsInBrowser` 390/768/1280 CSS 像素矩阵，前端合成 API 契约已通过；本机 Chromium 导航尚未完成，目标分支早先 Chromium 渲染运行已记录成功（见 §3.3 更新） | 缺少新候选同 SHA、屏幕阅读器及实体设备验收证据 | 在新候选提交核对完整 CI 证据，再做实体设备与辅助技术验收 |
+| 真机响应式渲染 | 已建立 `TestCommandCenterResponsivePanelsInBrowser` 390/768/1280 CSS 像素矩阵，前端合成 API 契约已通过；本机 Chromium 导航仍有失败，目标分支 `a329f7d4` 的同 SHA Chromium 渲染和具名事件复验已通过（见 §3.3 更新） | 缺少后续候选、屏幕阅读器及实体设备验收证据 | 每个后续候选核对 CI，再做实体设备与辅助技术验收 |
 | 远程连接器跨进程互操作 | 已补 `sdk/adapter/cmd/cc-connector` 与 `TestOutOfProcessRemoteConnectorInterop` | 覆盖真实 OS 进程 TLS/SPKI pin、HMAC 与脱敏回传 | 生产上线前仍需对真实第三方环境做一次联调 |
 | SSH 真实主机 | 单测/契约覆盖，未连真实跳板 | 环境差异风险 | 发布前在目标发行版做一次握手与命令回读 |
 | 并发/竞态 | CI `.github/workflows/build.yml` 已配置 `go test -race ./internal/commandcenter`，目标分支首次全绿见 §3.3 更新 | 本机 Windows 全包曾受 TSan 地址映射限制，定向与 `routers` 通过 | 新候选仍需 Linux `-race` 门禁通过 |

@@ -1204,3 +1204,20 @@ export interface ConflictDiagnosticReport {
   stale_review_tasks?: string[];
   findings: ConflictFinding[];
 }
+
+export const ROLE_TEMPLATE_SCHEMA = "openagent.role-templates/v1" as const;
+
+export interface RoleTemplateBundle {
+  schema: typeof ROLE_TEMPLATE_SCHEMA;
+  workspace_id?: string;
+  exported_at?: number;
+  side_effects: false;
+  roles: NewAgentRole[];
+}
+
+export interface RoleTemplateImportResult {
+  schema: typeof ROLE_TEMPLATE_SCHEMA;
+  workspace_id: string;
+  imported_count: number;
+  roles: AgentRole[];
+}

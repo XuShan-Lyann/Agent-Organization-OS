@@ -235,6 +235,27 @@ type UnbindAgentRoleInput struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+// RoleTemplateSchema versions portable workspace agent role template bundles.
+const RoleTemplateSchema = "openagent.role-templates/v1"
+
+// RoleTemplateBundle captures portable workspace role specifications for
+// export and transactional cross-workspace import without credentials or live bindings.
+type RoleTemplateBundle struct {
+	Schema      string         `json:"schema"`
+	WorkspaceID string         `json:"workspace_id,omitempty"`
+	ExportedAt  int64          `json:"exported_at,omitempty"`
+	SideEffects bool           `json:"side_effects"`
+	Roles       []NewAgentRole `json:"roles"`
+}
+
+// RoleTemplateImportResult reports the workspace roles created in one atomic import.
+type RoleTemplateImportResult struct {
+	Schema        string      `json:"schema"`
+	WorkspaceID   string      `json:"workspace_id"`
+	ImportedCount int         `json:"imported_count"`
+	Roles         []AgentRole `json:"roles"`
+}
+
 type GovernanceEvent struct {
 	Sequence    int64  `json:"sequence"`
 	WorkspaceID string `json:"workspace_id,omitempty"`

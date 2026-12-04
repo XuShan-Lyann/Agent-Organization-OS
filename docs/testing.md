@@ -654,6 +654,55 @@ go test -json -timeout 5m ./internal/commandcenter/browsertest -run '^TestComman
 - **本机浏览器实测**（Go 1.27.4 windows/amd64，Node v24.20.0）：临时 fixture 构建、回环 HTTP 预检和独立 Chromium 启动已到达三视口。390px 在 `responsive_test.go:125` 直接导航时 `context deadline exceeded`（35.01s）；768px 同位置 `context canceled`（31.43s）；1280px 在视口初始化（122 行）`context canceled`（0.00s）。父测试 74.61s、包 76.982s，Go JSON 记录三个子测试均 FAIL、退出码 1；未执行 DOM、布局或新设备切换断言，不将其记为渲染通过。失败点与 §3.8 的导航/环境问题同类，具体原因未确认。未修改浏览器超时、启动选项、证据门禁或原有断言。
 - **未验证**：新的同 SHA 远程 Chromium/Build/SDK 验收、实体设备和屏幕阅读器；未复跑 Go/SDK 全仓及真实 CLI/SSH/外部联调。此节仅登记本批设备面板增量。
 
+## 3.38 目标分支 a329f7d4 同 SHA 远程全绿与 FR-014 角色模板导入导出回归（2026-12-04）
+
+- **远程 `a329f7d4` 同 SHA 四流全绿**：推送 `a329f7d4a58b75c29450c6f10f21a6bdf9874cdfb4d4e1b9e7dbb0f8a5b3bd03` 至 `agent-organization-os/main` 后，`Build`（`47333364998`，含 `Windows smoke`、`Running Go tests`/Linux `-race`/`command-center-race-evidence` 31,284 字节、`Front-end`、`Back-end`、`Go-Linter`）、`Command Center browser acceptance`（`47333365076`，含 `rendered-viewports` 与 `command-center-browser-evidence` 985 字节）、`sdk-conformance`（`47333365037`）与 `dependency-audit`（`47333365473`）全部 `completed | success`。
+- **FR-014 与元数据工具本地全量回归**（post-`a329f7d4`）：
+  - Go：`TestRoleTemplateExportImportAndHostRoutes` 等 8 项定向测试 **8/8 PASS**（`6.166s`）；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包通过（`internal/commandcenter` `102.283s`、`routers` `3.258s`、`benchmark` `6.372s`、`sdk/adapter` `5.786s`、`sdk/conformance/runner` `0.908s` 等）；`gofmt -l internal/commandcenter` 无差异，`go build ./...` 与 `go vet ./...` 退出 0。
+  - Web 与双语言 SDK：`WorkspaceRolesPanel` 挂载导出/导入交互与无障碍标签后，`npm.cmd --prefix web run test:command-center` **99/99 PASS**（`0 FAIL`、`0 SKIP`、`5.643s`），`typecheck`、`lint` 与 `build`（`25.21s`）全部退出 0；TS SDK **23/23 PASS**（`212.0975ms`）+ `tsc --noEmit` 退出 0；Python SDK `unittest` **36/36 OK**（`1.434s`）。
+- **未验证**：上述 `FR-014` 与 `check-command-center-release-metadata.mjs` 本地改动尚待推送至远程跑通新候选同 SHA CI；实体设备/屏幕阅读器、低权限 OS/CLI/SSH 强隔离与外部 OTLP/Connector 部署仍未验证。
+
+## 3.39 同 SHA 发布元数据对账与远程证据独立复核（2026-12-04）
+
+在 GitHub 已认证只读 API 的实际响应上核对目标 `main` 完整 SHA `a329f7d4a58b75c29450c6f10f21a6bdf9874cdfb4d4e1b9e7dbb0f8a5b3bd03`。§3.38 的四个 workflow 均为 push、attempt 1、completed/success：Build [47333364998](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47333364998)、SDK [47333365037](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47333365037)、Chromium [47333365076](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47333365076)、依赖审计 [47333365473](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47333365473)。
+
+### 可重复的元数据对账
+
+`web/scripts/check-command-center-release-metadata.mjs` 不访问网络或修改仓库。输入单个 JSON 对象：`candidate: {repository, branch, sha}`（仓库的 owner/name、main 或 master、完整 SHA）；`workflows` 恰含 Build、SDK、browser 三项，每项的 `run` 为 REST `/actions/runs/{run_id}` 响应，`jobs` 为 `/actions/runs/{run_id}/jobs?filter=latest&per_page=100` 的完整 `{total_count,jobs}` 响应，Build/browser 另带 `artifacts` 为 `/actions/runs/{run_id}/artifacts?per_page=100` 的完整 `{total_count,artifacts}` 响应。可用授权的只读 GitHub API 获取这些字段；不得把不同 SHA 或 Job attempt 拼装，也不得把首个页面当作全集。
+
+```powershell
+node web/scripts/check-command-center-release-metadata.mjs release-metadata.json
+# 亦支持通过 stdin 读取同一 JSON 对象：node web/scripts/check-command-center-release-metadata.mjs -
+node --test web/tests/command-center-browser-evidence.test.mjs
+npm.cmd --prefix web run test:command-center
+```
+
+CLI 检查完整 SHA/目标仓库与分支、事件、逐 Job run_id/attempt/head_sha、必要 checkout/测试/打包/回环/浏览器步骤、未过期且唯一并关联同 run 的两个带 digest 制品。报告为 `openagent.release-metadata/v1`；`metadata_consistent:true` 只表示所提供元数据一致，`artifact_contents_verified:false` 表示不能从元数据推断归档内容或输入真实性。下载归档后的原始 JSONL 仍须经现有两个解析器验证。
+
+### 实际候选证据复核
+
+| 证据 | 实测记录 |
+|---|---|
+| Build Linux race | Job `145042408035`，`ccrace-evidence` 实际输出 28/28 必需结果、413 PASS、0 FAIL；`TestLocalAdapterMemoryQuotaTerminatesRealProcess` 为已知 Windows-only skip，带原约束说明 |
+| 浏览器 | Job `145042407427`，实际 `run/pass` 覆盖 390/768/1280，父测试/包成功；包括双设备切换断言（候选源码） |
+| TypeScript SDK | Job `145042407815`，23/23 单测、1/1 打包/消费测试 PASS |
+| Python SDK | Job `145042407873`，3.9.25 与 3.12 各 36/36 OK；实际构建 Wheel 在 Python 3.12、3.9 独立离线消费通过 |
+| 双语言真实回环 | Job `145042407294`，报告 `typescript_steps:8, python_steps:8, task_count:1, message_count:1, task_version:1, project_events:3, idempotent:true` |
+| Race 制品元数据 | artifact `15840528361`，31,284 bytes，未过期，SHA-256 digest `5425bc02f0b37491ffc9ac12d34c48999e853170bbbe3358990a68edfd640d2e` |
+| Browser 制品元数据 | artifact `15841010728`，985 bytes，未过期，SHA-256 digest `0fe615397ac8c78117d85f24298c9d3a9336eeb6f28d951f7e6f78b7a6502d99` |
+
+实际复算读取已完成 Job 日志的 `tee` 中 JSON 事件，以保留校验器所需的 Action/Package/Test 及 Windows-only 跳过原因（其他运行输出不落入本地证据投影）。1,661 条 race、43 条 browser 事件，均有包 start/pass，分别执行：
+
+```powershell
+node web/scripts/check-command-center-release-metadata.mjs .tmp-cc-release-a329f7d4-metadata.json
+go run ./tools/ccrace-evidence .tmp-cc-release-a329f7d4-race.jsonl
+node web/scripts/check-command-center-browser-evidence.mjs .tmp-cc-release-a329f7d4-browser.jsonl
+```
+
+三个命令均退出 0，与远程 gate 输出一致。脱敏本地投影的 SHA-256 分别为 metadata `0f937b4b576b1539bd42aa000a2e2ea0009b4404bfb0496a2eefaf3c00f75c03`、race `cf609a8d3e72893d689d7b2d804b29521c031216255ea0abcab52f15dde15dcc`、browser `dd842ac9d797d35a78d986f3ca4e73a8cb822e9eba1970c5dcdb5d5268e2cde4`。这些是投影哈希而非 ZIP digest。已获取授权的 ZIP 下载引用，但本机文件转移 DNS 失败，未独立重算原始归档字节哈希；不把元数据和 runner 事件复算说成原始归档校验。
+
+新增六项合成元数据回归（完整 40/64 字符 SHA/同仓库/分支/事件；坏 SHA/重复工作流；未完成/缺页/跨 attempt Job；必要步骤缺失或跳过；过期/错误来源/重复制品；CLI 正反出口）。专项 20/20 PASS（0 FAIL、0 SKIP，0.636s）；当前全前端 98/98 PASS（0 FAIL、0 SKIP，10.190s，包含同期 FR-014 改动）。该工具本轮未推送，`a329f7d4` 的远程实测不包含其新增测试。未改变测试门禁、服务端业务、权限、schema 或发布条件；滚动候选需复验，实体设备/辅助技术、OS 隔离及外部生产联调仍未完成。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

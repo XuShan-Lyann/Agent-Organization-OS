@@ -10,7 +10,7 @@ import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import * as Backend from "@/backend/CommandCenterBackend";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "@/lib/command-center";
 import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
-import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
 
@@ -1798,9 +1798,12 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
   const [outputTerms, setOutputTerms] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
+  const [templateJSON, setTemplateJSON] = React.useState("");
+  const [templateNotice, setTemplateNotice] = React.useState("");
   const [error, setError] = React.useState<unknown>(null);
   const pending = React.useRef(false);
   const attempt = React.useRef<{fingerprint: string; key: string} | null>(null);
+  const importAttempt = React.useRef<{fingerprint: string; key: string} | null>(null);
   const load = React.useCallback((signal?: AbortSignal) => {
     setLoading(true);
     Backend.roles(organization, workspace.id, signal).then((items) => {
@@ -1857,11 +1860,48 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
       setRoles((previous) => previous.map((item) => item.id === updated.id ? updated : item));
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
+  const exportTemplates = async () => {
+    if (pending.current) {return;}
+    pending.current = true; setBusy(true); setError(null); setTemplateNotice("");
+    try {
+      const bundle = await Backend.exportRoleTemplates(organization, workspace.id);
+      setTemplateJSON(JSON.stringify(bundle, null, 2));
+      setTemplateNotice(l(`Exported ${bundle.roles.length} active role template(s).`, `已导出 ${bundle.roles.length} 个活跃角色模板。`));
+    } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
+  };
+  const importTemplates = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending.current) {return;}
+    pending.current = true; setBusy(true); setError(null); setTemplateNotice("");
+    try {
+      let parsed: RoleTemplateBundle;
+      try {parsed = JSON.parse(templateJSON) as RoleTemplateBundle;} catch {throw new Backend.CommandCenterError(200, "invalid_response");}
+      const fingerprint = JSON.stringify(parsed);
+      importAttempt.current = idempotencyAttempt("workbench-role-import", workspace.id, fingerprint, importAttempt.current);
+      const res = await Backend.importRoleTemplates(organization, workspace.id, parsed, importAttempt.current.key);
+      importAttempt.current = null;
+      setRoles((previous) => {
+        const byID = new Map(previous.map((item) => [item.id, item]));
+        for (const item of res.roles) {byID.set(item.id, item);}
+        return [...byID.values()].sort((a, b) => a.id.localeCompare(b.id));
+      });
+      setTemplateNotice(l(`Imported ${res.imported_count} role(s).`, `已导入 ${res.imported_count} 个角色。`));
+    } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
+  };
   return <Card>
     <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-muted-foreground" />{l("Agent roles & contracts", "Agent 角色与协作契约")}</CardTitle>
       <p className="text-xs text-muted-foreground">{l("Dynamic workspace roles enforce tool allowlists, task budget caps, and input/output contract terms in platform code.", "工作区动态角色会在平台代码中强制校验工具白名单、任务预算上限与输入/输出契约。")}</p>
     </CardHeader>
     <CardContent className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void exportTemplates()}>{l("Export role templates", "导出角色模板")}</Button>
+        {templateNotice && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{templateNotice}</p>}
+      </div>
+      {canManage && (workspace.state ?? "active") === "active" && <form className="space-y-2 rounded-md border bg-muted/20 p-3" onSubmit={importTemplates}>
+        <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Role template bundle JSON", "角色模板包 JSON")}<textarea aria-label={l("Role template bundle JSON", "角色模板包 JSON")} className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" value={templateJSON} disabled={busy} onChange={(event) => setTemplateJSON(event.target.value)} placeholder='{"schema":"openagent.role-templates/v1","side_effects":false,"roles":[...]}' /></label>
+        <Button size="sm" type="submit" variant="outline" disabled={busy || !templateJSON.trim()}>{busy ? l("Importing…", "导入中…") : l("Import role templates", "导入角色模板")}</Button>
+      </form>}
+      {!canManage && templateJSON && <pre className="max-h-48 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]">{templateJSON}</pre>}
       {canManage && (workspace.state ?? "active") === "active" && <form className="space-y-3 rounded-md border bg-muted/30 p-3" onSubmit={create}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Role ID", "角色 ID")}<input className={selectClass} value={id} maxLength={100} disabled={busy} onChange={(event) => setId(event.target.value)} placeholder="coder" /></label>

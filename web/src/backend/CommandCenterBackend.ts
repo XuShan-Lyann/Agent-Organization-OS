@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, TaskEvidenceDiagnosticRequest} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1043,6 +1043,56 @@ export async function unbindAgentRole(
   }
   const body = {version: commandVersion(version), reason: reason.trim() || undefined};
   return checkedAgentRoleBinding(await request<AgentRoleBinding>(`${workspacePath(workspace)}/agents/${pathPart(agentID)}/role/unbind`, organization, undefined, body, key), workspace, agentID);
+}
+
+const roleTemplateSchema = "openagent.role-templates/v1";
+
+function checkedRoleSpecInput(entry: NewAgentRole) {
+  pathPart(entry.id);
+  if (!entry.name.trim() || !entry.objective.trim() || (entry.max_budget !== undefined && (!Number.isSafeInteger(entry.max_budget) || entry.max_budget < 0))) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (entry.tools_allowlist !== undefined && (!Array.isArray(entry.tools_allowlist) || entry.tools_allowlist.some((item) => typeof item !== "string" || !item.trim()))) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  checkedRoleIOContract(entry.io_contract);
+}
+
+export async function exportRoleTemplates(organization: string, workspace: string, signal?: AbortSignal): Promise<RoleTemplateBundle> {
+  const result = await request<RoleTemplateBundle>(`${workspacePath(workspace)}/role-templates`, organization, signal);
+  if (!result || result.schema !== roleTemplateSchema || result.side_effects !== false ||
+    (result.workspace_id !== undefined && result.workspace_id !== workspace) ||
+    !Array.isArray(result.roles)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  result.roles.forEach(checkedRoleSpecInput);
+  return result;
+}
+
+export async function importRoleTemplates(
+  organization: string,
+  workspace: string,
+  bundle: RoleTemplateBundle,
+  key: string,
+): Promise<RoleTemplateImportResult> {
+  if (!bundle || bundle.schema !== roleTemplateSchema || bundle.side_effects !== false || !Array.isArray(bundle.roles) || bundle.roles.length === 0 || bundle.roles.length > 64 || !key) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  const seen = new Set<string>();
+  for (const role of bundle.roles) {
+    checkedRoleSpecInput(role);
+    if (seen.has(role.id)) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+    seen.add(role.id);
+  }
+  const result = await request<RoleTemplateImportResult>(`${workspacePath(workspace)}/role-templates/import`, organization, undefined, bundle, key);
+  if (!result || result.schema !== roleTemplateSchema || result.workspace_id !== workspace ||
+    !Array.isArray(result.roles) || result.imported_count !== result.roles.length) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  result.roles = result.roles.map((role) => checkedAgentRole(role, workspace));
+  return result;
 }
 
 function checkedAgentRuntimeBinding(value: AgentRuntimeBinding, workspace: string, agentID: string): AgentRuntimeBinding {

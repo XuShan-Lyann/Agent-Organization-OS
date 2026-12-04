@@ -33,9 +33,10 @@ invariants, or the open Phase 5–6 release gates:
    - Verify target-branch GitHub Actions CI on the same candidate revision
      (`build.yml` Linux `-race`, `sdk-conformance.yml` including Python 3.12
      wheel build, and `command-center-browser.yml` rendered 390/768/1280
-     Chromium matrix). The first green Build/SDK run and the earlier green
-     browser run are recorded below; the same-revision trigger fix still
-     needs remote acceptance.
+     Chromium matrix). Target-main candidate `a329f7d4` passed all three
+     and dependency audit on the same SHA; the metadata and named runner
+     evidence were rechecked locally. Subsequent candidates still require
+     their own remote acceptance.
    - Establish independent OS user/container isolation, human login recovery,
      and locked-version compatibility before enabling real CLI credentials or
      production SSH hosts.
@@ -152,8 +153,11 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    (`docs/testing.md` §3.34). SDK and browser workflows now have unfiltered
    push/PR triggers and preserve manual verification; the trigger and
    evidence contract passes the local 86-test frontend suite (§3.35).
-   Browser acceptance on the same new candidate SHA, real devices and screen
-   readers remain open).
+   The target-main `a329f7d4` browser run `47333365076` passed the extended
+   three-viewport test on the same SHA as Build and SDK. Actual runner
+   events were independently rechecked by the browser evidence parser
+   (`docs/testing.md` §3.39). Subsequent candidates, physical devices and
+   screen readers still require acceptance).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
@@ -197,9 +201,7 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    backend and Go-Linter; SDK conformance `47291310698` and dependency
    audit `47291310691` also succeeded at that revision (§3.34).
    Browser run `47283958098` succeeded at the earlier `92771bb5` SHA.
-   The new trigger contract is locally verified, but a fresh target
-   candidate with all three required verification workflows green on the
-   same revision is still pending (§3.35).
+   Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent local additions (`FR-014` role template export/import and release metadata gate) await a fresh remote CI run after push.
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).
@@ -233,13 +235,16 @@ for the conditional compatibility result.
 
 ## Verification snapshot at 2026-12-04
 
-- **Target-main release gates (`docs/testing.md` §3.34–§3.35)**:
-  Build, SDK and dependency audit have recorded green runs at `b88b934a`;
-  browser acceptance was green at `92771bb5`. The new unfiltered SDK and
-  browser triggers pass the local workflow regression (14/14) and full
-  frontend suite (86/86, zero failures/skips), typecheck and lint. They have
-  not yet been exercised on a remote candidate. Same-revision acceptance and real-device
-  checks remain open.
+- **Target-main release gates (`docs/testing.md` §3.34–§3.39)**:
+  Candidate `a329f7d4` achieved the first same-SHA green CI across Build (`47333364998`, Linux `-race` + Go-Linter + `command-center-race-evidence`), browser acceptance (`47333365076`, `rendered-viewports` 390/768/1280 Chromium + `command-center-browser-evidence`), SDK conformance (`47333365037`), and dependency audit (`47333365473`). Local post-`a329f7d4` changes (`FR-014` role template export/import and `check-command-center-release-metadata.mjs`) pass Go (`TestRoleTemplateExportImportAndHostRoutes`, `internal/commandcenter`, `routers`) and Web (`98/98 PASS`, typecheck/lint/build) locally and await remote rerun once pushed; physical devices, screen readers, low-privilege OS/CLI/SSH isolation, external Connector/OTLP, and formal package publication remain open.
+  The offline metadata verifier independently matched the three runs,
+  all nine required jobs and two artifacts to that full SHA. Existing
+  parsers rechecked real runner JSON event projections: 28/28 required
+  race tests, 413 total passes and one explained Windows-specific skip;
+  390/768/1280 browser passes. The SDK logs also confirm both eight-step
+  loopback clients and offline wheel consumers. Raw ZIP digest verification
+  remains separate (the local transfer failed at DNS); the metadata tool
+  explicitly does not assert artifact byte verification.
 
 - **Schema v28–v30 + pre-release local regression (`docs/testing.md` §3.19)**:
   `gofmt`, `go build ./...`, `go vet ./...`, `go vet -unsafeptr ./tool/windows_uia`,

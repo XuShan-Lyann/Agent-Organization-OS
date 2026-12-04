@@ -174,6 +174,16 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		}
 		return store.UpdateRole(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("role"), in)
 	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/role-templates", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.ExportRoleTemplates(r.Context(), p, r.PathValue("workspace"))
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/role-templates/import", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in RoleTemplateBundle
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.ImportRoleTemplates(r.Context(), p, key(r), r.PathValue("workspace"), in)
+	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/agents/{agent}/role", a.route(func(r *http.Request, p Principal) (any, error) {
 		return store.AgentRoleBinding(r.Context(), p, r.PathValue("workspace"), r.PathValue("agent"))
 	}))

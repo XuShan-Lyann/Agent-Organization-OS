@@ -83,7 +83,9 @@ Local Runner | SSH Connector | Remote Connector
 
 2026-12-03：Command Center 已推进至 schema v30（v24 合成 CLI 契约与日配额、v25 单任务配额与完整重试豁免、v26 FR-010 同一 Agent 身份跨运行时绑定/切换、v27 FR-020 任务图条件门与死分支自动取消释放预算、v28 历史阻塞任务对账迁移、v29 单任务协作消息轮数硬上限、v30 FR-012 动态角色模型与绑定校验；FR-052 已补齐禁用 Agent/Adapter/停用角色时的在途执行与在途验收器检查终止，M1 派生转移已归属 `platform:state-machine` 并写明前置任务与条件原因）。全局审查修复与复核证据见 `08-Implementation-Status.md` §3.26–§3.29；`M1`/`M2`/`M3`/`m1`/`m2`/`m4`/`m5` 已关闭，`m3`（Web 首次绑定运行时因 `/adapters` 刻意不暴露于 `HostRoutes()` 而仍通过 API 完成；角色定义与绑定已进 Web）与 `m6`（提交时将上游改动单独按 `[upstream-touch]` 提交）已明确边界。真实 CLI 登录态暂不接入 Agent 执行环境，直至独立 OS 用户/容器权限隔离、人工登录恢复与锁定版本兼容性验收通过；不修改第 2 节不变量。
 
-2026-12-04 发布门禁：目标 `main` 的 Build（含 Linux `-race`）/SDK/依赖审计已记录首次同 SHA 绿灯（`b88b934a`），浏览器的通过记录在更早的 `92771bb5`。SDK 与浏览器工作流改为无路径过滤的 push/PR 并保留手动触发，专项 14/14、全前端 86/86 通过（`08-Implementation-Status.md` §3.43–3.44、`docs/testing.md` §3.34–3.35）；下一候选提交同 SHA 远程复验以及真实设备/屏幕阅读器、低权限 OS/CLI/SSH 和外部运行时验收仍开放。
+2026-12-04 发布门禁与扩展进展：目标 `agent-organization-os/main` 已在提交 `a329f7d4` 取得四个发布门禁工作流的首次**同 SHA 全绿**（`Build` `47333364998` 含 Linux `-race`/Go-Linter、`Command Center browser acceptance` `47333365076`、`sdk-conformance` `47333365037`、`dependency-audit` `47333365473`，见 `08-Implementation-Status.md` §3.47、`docs/testing.md` §3.38）。后续本地已补齐 `FR-014` 角色模板导出/原子导入（`openagent.role-templates/v1`、REST/`HostRoutes()`、Web 客户端）并通过本地复验，新改动待推送远程同 SHA 复验；真实设备/屏幕阅读器、低权限 OS/CLI/SSH 隔离与外部 OTLP/Connector 运行时验收仍开放。
+
+同 SHA 证据复核（2026-12-04）：`a329f7d4` 的三个主要验收工作流经 `check-command-center-release-metadata.mjs` 对账；原有证据解析器重新核验实际 runner 事件，28/28 必需 race 测试、413 总 PASS 和三个 Chromium 视口均成立。原始 ZIP 字节独立哈希校验因本机 DNS 失败仍待补证，新候选远程验收不由历史绿灯替代（`08-Implementation-Status.md` §3.48、`docs/testing.md` §3.39）。
 
 开发方向（2026-12-03 更新，双轨推进，详见 `ROADMAP.md` 与 `07-Roadmap.md`）：
 1. **主线一（P0）**：优先关闭 `ROADMAP.md` 近端发布门禁（目标分支同一候选 SHA 的 GitHub Actions CI + Linux `-race` + Python wheel + 真实 Chromium 渲染矩阵；低权限 OS/容器 CLI 与 SSH 隔离；外部 Connector/OTLP；发包与原生端范围决策）。

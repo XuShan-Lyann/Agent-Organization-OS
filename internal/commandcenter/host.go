@@ -88,6 +88,8 @@ func HostRoutes() []HostRoute {
 		{"/v1/workspaces/{workspace}/agents/{agent}/runtime/switch", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/roles", []string{http.MethodGet, http.MethodPost}},
 		{"/v1/workspaces/{workspace}/roles/{role}", []string{http.MethodPost}},
+		{"/v1/workspaces/{workspace}/role-templates", []string{http.MethodGet}},
+		{"/v1/workspaces/{workspace}/role-templates/import", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/agents/{agent}/role", []string{http.MethodGet, http.MethodPost}},
 		{"/v1/workspaces/{workspace}/agents/{agent}/role/unbind", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/notifications", []string{http.MethodGet}},

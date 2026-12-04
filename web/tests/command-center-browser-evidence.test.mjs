@@ -190,3 +190,176 @@ test("SDK CI runs both language clients against the isolated Go loopback fixture
   assert.match(go, /^      - name: Verify both client SDKs against isolated loopback handlers\n        run: \|\n          go test \.\/sdk\/conformance\/runner -tags skipCi -count=1 -timeout 2m\n          go run \.\/sdk\/conformance\/runner$/m);
   assert.doesNotMatch(go, /continue-on-error:|if: false/);
 });
+
+const releaseCheckout = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const releaseSHA = "a".repeat(64);
+const releaseRepo = {id: 17, full_name: "synthetic-owner/synthetic-repo"};
+const releaseJobSteps = {
+  build: {
+    "Running Go tests": ["Verify Beego compensating controls", "Tests", "Command Center concurrency tests", "Retain Command Center race evidence"],
+    "Windows smoke": ["CI subset on Windows", "Vet Windows-only unsafe code"],
+    "Front-end": ["Run yarn install", "Run yarn typecheck && yarn lint", "Run yarn test:command-center", "Build frontend"],
+    "Back-end": ["Build"],
+    "Go-Linter": ["Sync vendor tree", "golangci-lint"],
+  },
+  sdk: {
+    typescript: ["Run unit tests and type check"],
+    python: ["Set up minimum supported Python", "Run minimum version unit tests", "Run unit tests", "Prepare declared wheel build backend", "Verify offline wheel installation"],
+    "go-contract": ["Build the governed surfaces the SDKs call", "Verify Go Adapter SDK external module consumption", "Verify both client SDKs against isolated loopback handlers"],
+  },
+  browser: {
+    "rendered-viewports": ["Require an installed Chromium-family browser", "Install locked frontend dependencies", "Verify fail-closed acceptance evidence parser", "Render all three browser viewports (integration layer)", "Retain browser test evidence"],
+  },
+};
+
+function syntheticReleaseMetadata(sha = releaseSHA) {
+  const candidate = {repository: releaseRepo.full_name, branch: "main", sha};
+  const completed = {status: "completed", conclusion: "success"};
+  const definitions = [
+    ["build", 101, "Build", "build.yml", "command-center-race-evidence"],
+    ["sdk", 102, "sdk-conformance", "sdk-conformance.yml"],
+    ["browser", 103, "Command Center browser acceptance", "command-center-browser.yml", "command-center-browser-evidence"],
+  ];
+  const workflows = definitions.map(([key, id, name, file, artifactName]) => {
+    const run = {id, name, path: `.github/workflows/${file}`, head_sha: sha, head_branch: candidate.branch,
+      repository: {...releaseRepo}, head_repository: {...releaseRepo}, event: "push", run_attempt: 2, ...completed};
+    const identity = {run_id: id, run_attempt: 2, head_sha: sha, head_branch: candidate.branch, workflow_name: name};
+    const jobs = Object.entries(releaseJobSteps[key]).map(([jobName, steps], index) => ({
+      id: id * 100 + index + 1, name: jobName, ...identity, ...completed,
+      steps: [releaseCheckout, ...steps].map((step) => ({name: step, ...completed})),
+    }));
+    // The upstream-only publishing jobs are legitimately skipped on main.
+    if (key === "build") {
+      jobs.push({id: id * 100 + 99, name: "GitHub Release", ...identity, status: "completed", conclusion: "skipped", steps: []});
+      jobs.push({id: id * 100 + 98, name: "Docker Release", ...identity, status: "completed", conclusion: "skipped", steps: []});
+    }
+    const entry = {run, jobs: {total_count: jobs.length, jobs}};
+    if (artifactName) {
+      entry.artifacts = {total_count: 1, artifacts: [{
+        id: id * 1000, name: artifactName, expired: false, size_in_bytes: 42,
+        digest: `sha256:${"b".repeat(64)}`, workflow_run: {id, repository_id: releaseRepo.id, head_repository_id: releaseRepo.id, head_branch: candidate.branch, head_sha: sha},
+      }]};
+    }
+    return entry;
+  });
+  return {candidate, workflows: [workflows[2], workflows[0], workflows[1]]};
+}
+
+const releaseEntry = (manifest, name) => manifest.workflows.find((entry) => entry.run.path === `.github/workflows/${name}.yml`);
+const releaseJob = (manifest, file, name) => releaseEntry(manifest, file).jobs.jobs.find((job) => job.name === name);
+const releaseStep = (manifest, file, job, name) => releaseJob(manifest, file, job).steps.find((step) => step.name === name);
+const releaseArtifact = (manifest, file) => releaseEntry(manifest, file).artifacts.artifacts[0];
+const loadReleaseVerifier = async () => (await import("../scripts/check-command-center-release-metadata.mjs")).verifyReleaseMetadata;
+
+test("release metadata matches all three workflows on a full SHA without asserting artifact contents", async () => {
+  const verify = await loadReleaseVerifier();
+  for (const sha of [releaseSHA, "a".repeat(40)]) {
+    const manifest = syntheticReleaseMetadata(sha);
+    releaseEntry(manifest, "sdk-conformance").run.event = "workflow_dispatch";
+    const report = verify(manifest);
+    assert.equal(report.metadata_consistent, true);
+    assert.equal(report.artifact_contents_verified, false);
+    assert.deepEqual(report.candidate, manifest.candidate);
+    assert.deepEqual(report.workflows.map((entry) => [entry.workflow, entry.run_id, entry.run_attempt, entry.required_jobs.length]), [
+      ["build", 101, 2, 5], ["sdk-conformance", 102, 2, 3], ["command-center-browser", 103, 2, 1],
+    ]);
+    assert.deepEqual(report.artifacts.map((entry) => [entry.name, entry.id, entry.run_id, entry.digest]), [
+      ["command-center-race-evidence", 101000, 101, `sha256:${"b".repeat(64)}`],
+      ["command-center-browser-evidence", 103000, 103, `sha256:${"b".repeat(64)}`],
+    ]);
+  }
+});
+
+test("release metadata rejects short or mixed SHAs, PR merges, foreign repositories and duplicate workflows", async () => {
+  const verify = await loadReleaseVerifier();
+  for (const mutate of [
+    (m) => {m.candidate.sha = "a".repeat(8);},
+    (m) => {releaseEntry(m, "command-center-browser").run.head_sha = "b".repeat(64);},
+    (m) => {releaseEntry(m, "sdk-conformance").run.head_branch = "feature";},
+    (m) => {releaseEntry(m, "sdk-conformance").run.event = "pull_request";},
+    (m) => {releaseEntry(m, "build").run.event = "workflow_dispatch";},
+    (m) => {releaseEntry(m, "build").run.head_repository.full_name = "other/repo";},
+    (m) => {releaseEntry(m, "command-center-browser").run.repository.id = 18;},
+    (m) => {m.workflows[0] = structuredClone(m.workflows[1]);},
+    (m) => {m.workflows.pop();},
+  ]) {
+    const manifest = syntheticReleaseMetadata(); mutate(manifest);
+    assert.throws(() => verify(manifest), /candidate|workflow|repository|SHA|event|branch/i);
+  }
+});
+
+test("release metadata rejects pending, skipped, missing or cross-attempt job evidence", async () => {
+  const verify = await loadReleaseVerifier();
+  for (const mutate of [
+    (m) => {releaseEntry(m, "build").run.status = "in_progress";},
+    (m) => {releaseEntry(m, "build").run.conclusion = "failure";},
+    (m) => {releaseJob(m, "build", "Go-Linter").conclusion = "skipped";},
+    (m) => {releaseJob(m, "build", "Running Go tests").status = "in_progress";},
+    (m) => {releaseJob(m, "sdk-conformance", "python").run_attempt = 1;},
+    (m) => {releaseJob(m, "sdk-conformance", "python").run_id = 101;},
+    (m) => {releaseJob(m, "command-center-browser", "rendered-viewports").head_sha = "e".repeat(64);},
+    (m) => {releaseEntry(m, "build").jobs.total_count++;},
+    (m) => {const jobs = releaseEntry(m, "sdk-conformance").jobs; jobs.jobs.pop(); jobs.total_count--;},
+    (m) => {const jobs = releaseEntry(m, "build").jobs; jobs.jobs.push(structuredClone(jobs.jobs[0])); jobs.total_count++;},
+  ]) {
+    const manifest = syntheticReleaseMetadata(); mutate(manifest);
+    assert.throws(() => verify(manifest), /workflow|job|attempt|run|SHA/i);
+  }
+});
+
+test("release metadata requires successful checkout, race, wheel, loopback and rendered-viewport steps", async () => {
+  const verify = await loadReleaseVerifier();
+  for (const [file, job, step] of [
+    ["build", "Running Go tests", releaseCheckout],
+    ["build", "Running Go tests", "Command Center concurrency tests"],
+    ["build", "Front-end", "Run yarn test:command-center"],
+    ["sdk-conformance", "python", "Run minimum version unit tests"],
+    ["sdk-conformance", "python", "Verify offline wheel installation"],
+    ["sdk-conformance", "go-contract", "Verify both client SDKs against isolated loopback handlers"],
+    ["command-center-browser", "rendered-viewports", "Render all three browser viewports (integration layer)"],
+    ["command-center-browser", "rendered-viewports", "Retain browser test evidence"],
+  ]) {
+    const skipped = syntheticReleaseMetadata();
+    releaseStep(skipped, file, job, step).conclusion = "skipped";
+    assert.throws(() => verify(skipped), /step/i);
+    const missing = syntheticReleaseMetadata();
+    const record = releaseJob(missing, file, job);
+    record.steps = record.steps.filter((entry) => entry.name !== step);
+    assert.throws(() => verify(missing), /step/i);
+  }
+  const embedded = syntheticReleaseMetadata();
+  releaseStep(embedded, "build", "Front-end", "Build frontend").name = "Build embedded frontend";
+  assert.equal(verify(embedded).metadata_consistent, true);
+});
+
+test("release metadata requires unique live artifacts tied to the same run, repository and full SHA", async () => {
+  const verify = await loadReleaseVerifier();
+  for (const file of ["build", "command-center-browser"]) {
+    for (const mutate of [
+      (m) => {releaseEntry(m, file).artifacts = {total_count: 0, artifacts: []};},
+      (m) => {releaseArtifact(m, file).expired = true;},
+      (m) => {releaseArtifact(m, file).size_in_bytes = 0;},
+      (m) => {releaseArtifact(m, file).digest = "sha256:short";},
+      (m) => {releaseArtifact(m, file).workflow_run.id = 999;},
+      (m) => {releaseArtifact(m, file).workflow_run.head_sha = "c".repeat(64);},
+      (m) => {releaseArtifact(m, file).workflow_run.head_repository_id = 999;},
+      (m) => {const page = releaseEntry(m, file).artifacts; page.artifacts.push(structuredClone(page.artifacts[0])); page.total_count++;},
+      (m) => {releaseEntry(m, file).artifacts.total_count++;},
+    ]) {
+      const manifest = syntheticReleaseMetadata(); mutate(manifest);
+      assert.throws(() => verify(manifest), /artifact/i);
+    }
+  }
+});
+
+test("release metadata CLI accepts a synthetic manifest and fails closed on incomplete input", () => {
+  const script = fileURLToPath(new URL("../scripts/check-command-center-release-metadata.mjs", import.meta.url));
+  const run = (input) => spawnSync(process.execPath, [script, "-"], {input, encoding: "utf8", timeout: 5000});
+  const accepted = run(JSON.stringify(syntheticReleaseMetadata()));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(JSON.parse(accepted.stdout).artifact_contents_verified, false);
+  const rejected = run(JSON.stringify({candidate: syntheticReleaseMetadata().candidate, workflows: []}));
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /workflow/i);
+  assert.equal(run("not-json").status, 1);
+});

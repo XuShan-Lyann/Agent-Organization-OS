@@ -451,6 +451,8 @@ test("responsive fixture serves populated Phase 5 records through the real clien
     assert.equal(capStats.side_effects, false);
     assert.equal(capStats.authority, "diagnostic_only_non_authoritative");
     assert.equal((await Backend.taskRecoveryEvidence(org, project.id, "review")).task_id, "review");
+    assert.deepEqual(await Backend.roles(org, workspace.id), []);
+    assert.equal((await Backend.exportRoleTemplates(org, workspace.id)).side_effects, false);
     assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
     assert.equal((await fetch("https://outside.invalid/api/command-center/v1/projects")).status, 403);
     assert.equal((await fetch("/api/command-center/v1/unimplemented")).status, 404);
@@ -473,4 +475,15 @@ test("CapabilityDiagnosticsPanel exposes semantic headings, decorative icon, and
   assert.ok(headings.slice(1).every((heading) => heading === 4), "CapabilityDiagnosticsPanel: subsections must be one level deeper");
   assert.match(panel, /loadingMessage=\{l\("Loading capability stats…"/, "announce capability loading");
   assert.match(panel, /Read-only · diagnostic only/, "explicit non-authoritative read-only badge");
+});
+
+test("WorkspaceRolesPanel exposes labeled role template export and atomic import controls", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function WorkspaceRolesPanel(");
+  const end = source.indexOf("function NotificationPanel(", start + 1);
+  assert.ok(start >= 0 && end > start, "missing WorkspaceRolesPanel");
+  const panel = source.slice(start, end);
+  assert.match(panel, /Export role templates/, "missing export role templates action");
+  assert.match(panel, /aria-label=\{l\("Role template bundle JSON"/, "missing accessible label on role template bundle textarea");
+  assert.match(panel, /Import role templates/, "missing import role templates action");
 });
