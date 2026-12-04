@@ -40,13 +40,23 @@ const reportSchema = "openagent.dependencies/v1"
 // The checked-in matrix must describe the platform CI audits, not the host
 // running the generator. Without this, Windows-only and Linux-only transitive
 // modules produce different matrices and the Linux gate reports drift.
+//
+// CGO_ENABLED is part of the audited platform, not an implementation detail:
+// ubuntu-latest keeps cgo on, and dependencies branch on it. go-ethereum links
+// the pure-Go decred secp256k1 implementation only when cgo is disabled, so a
+// CGO_ENABLED=0 generator would add a module the Linux gate never sees.
 const (
-	matrixGOOS   = "linux"
-	matrixGOARCH = "amd64"
+	matrixGOOS       = "linux"
+	matrixGOARCH     = "amd64"
+	matrixCGOEnabled = "1"
 )
 
 func matrixCommandEnv() []string {
-	return append(os.Environ(), "GOOS="+matrixGOOS, "GOARCH="+matrixGOARCH)
+	return append(os.Environ(),
+		"GOOS="+matrixGOOS,
+		"GOARCH="+matrixGOARCH,
+		"CGO_ENABLED="+matrixCGOEnabled,
+	)
 }
 
 var runtimePackages = []string{

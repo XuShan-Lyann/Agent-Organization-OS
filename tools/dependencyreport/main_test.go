@@ -26,7 +26,7 @@ import (
 
 func TestMatrixCommandEnvPinsLinuxPlatform(t *testing.T) {
 	env := matrixCommandEnv()
-	want := map[string]string{"GOOS": matrixGOOS, "GOARCH": matrixGOARCH}
+	want := map[string]string{"GOOS": matrixGOOS, "GOARCH": matrixGOARCH, "CGO_ENABLED": matrixCGOEnabled}
 	for key, value := range want {
 		last := ""
 		for _, entry := range env {
