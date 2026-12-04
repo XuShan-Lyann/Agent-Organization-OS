@@ -5,7 +5,7 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
-## Unreleased — 2026-12-03
+## Unreleased — 2026-12-04
 
 ### Added / Changed
 
@@ -15,10 +15,32 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
     verified artifact bytes, objective verifier records, human reviews, and
     executions while excluding untrusted agent claims and reporting missing
     evidence and small-sample advisories (`TestCapability*` 8/8 PASS).
-  - Extended `ccbench` (`benchmark/quality_bench.go`, `-suite quality-gate`)
-    with a deterministic comparison between `plain_orchestration` and
-    `contract_evidence_gates` (`TestQualityGateBenchmarkComparison`), preserving
+  - Extended `ccbench` (`benchmark/quality_bench.go`, `quality_observations.go`,
+    `-suite quality-gate`, report format `openagent.quality-gate/v2`) with a
+    deterministic comparison between `plain_orchestration` and
+    `contract_evidence_gates`, `WorkloadDigest`, per-scenario coverage, failed
+    and unattempted sample classification, and nullable incomplete rates
+    (`TestQualityGateBenchmarkComparison`, `TestQualityObservation*`), preserving
     full backward compatibility for `-suite all`.
+- CI workflow compatibility (`08-Implementation-Status.md` §3.37): pinned
+  standard CI validation jobs across `build.yml`, `sdk-conformance.yml`,
+  `command-center-browser.yml`, and `dependency-audit.yml` to `actions/checkout`
+  v7.0.1 (`3d3c42e5aac5ba805825da76410c181273ba90b1`) for SHA-256 repository
+  compatibility and expanded `build.yml`/`dependency-audit.yml` push triggers to
+  cover both `main` and `master`.
+- Linux race acceptance evidence (`08-Implementation-Status.md` §3.40):
+  `tools/ccrace-evidence` checks complete, named Go test results and separately
+  accounts for the existing Windows-specific memory-attachment skip. The
+  Build job retains the JSONL evidence even on ordinary test failure. The
+  quota declaration regression now also asserts rejection of unsupported
+  CPU caps on non-Windows platforms, while preserving real Windows checks.
+  No change to the runtime quota policy or platform governance.
+- Cross-language SDK loopback gate (`08-Implementation-Status.md` §3.41):
+  `sdk/conformance/runner` executes the existing eight scenarios in both
+  TypeScript and Python against the real Go MCP/A2A handlers, verifies
+  matching reports and persisted idempotency/event counts, and fails if
+  either runtime or scenario result is missing. The dedicated SDK CI job
+  now runs the isolated fixture. No external host or real credential is used.
 - Schema v28–v30:
   - v28: transactional startup reconciliation (`reconcileBlockedTasksInTx`) for
     historical `blocked` tasks in `active`/`paused` projects and

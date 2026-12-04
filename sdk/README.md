@@ -54,7 +54,7 @@ const created = await cc.createTask({
 
 await cc.callTool(
   "message.send",
-  {project: "sample", message_type: "observation", text: "Starting the audit"},
+  {project: "sample", message_type: "message.send", text: "Starting the audit"},
   {idempotencyKey: "msg-audit-1"},
 );
 ```
@@ -142,16 +142,49 @@ read. No real credentials, package index or external service is used.
 
 The package copies of `LICENSE` and `NOTICE` are intentionally checked in so
 the build works outside the repository root. The test enforces equality with
-the root legal text and catches drift. CI uses the existing setuptools backend
-(pinned to the locally tested 83.0.0 for the Python 3.12 job); the declared
-package minimum stays unchanged.
+the root legal text and catches drift. CI is configured to run the unit suite
+on Python 3.9.25 and 3.12, build once with Python 3.12 and setuptools 83.0.0,
+and install the same wheel offline in separate environments on both runtimes.
+The minimum-version interpreter is selected on `ubuntu-24.04`, where its
+GitHub Actions distribution is available; the package minimum and zero-runtime-
+dependency contract stay unchanged. See [the Python SDK README](python/README.md)
+for selecting another installed consumer interpreter in a local packaging run.
 
 ## Live conformance
 
 `sdk/conformance/fixtures.json` is the shared scenario and expectation set for
-both languages. The two live runners are not part of the unit test commands;
-they require an enabled host and a workspace token with the `read`,
-`task.create` and `message.send` scopes:
+both languages. Run the automated loopback gate from the repository root
+with Go, Node.js (>=22.6) and Python (>=3.9) available:
+
+```sh
+go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m
+go run ./sdk/conformance/runner
+```
+
+The runner creates a fresh temporary SQLite Store, starts the real MCP and
+A2A HTTP handlers on a loopback-only listener, issues a synthetic token with
+only `read`, `task.create` and `message.send`, and runs the existing two
+language scripts using the same project and run/idempotency keys. It replaces
+all `CC_*` inputs with fixture values and does not inherit provider tokens,
+proxy configuration or language hooks. It requires all eight named results
+per client, mutually consistent observations, and independently checks the
+Store: one ready task at version 1, one message, exactly two new domain events
+after the first client and no change to the domain event stream after the
+second. It revokes the fixture token, verifies denial and removes the
+temporary database. Missing interpreters, partial reports or mismatching
+facts fail the command rather than skipping it. `-node` and `-python` select
+installed interpreters when they are not the defaults on PATH.
+
+The `go-contract` CI job runs this gate with Node 22 and Python 3.12. This
+validates the SDK source clients over actual HTTP to the governed handlers,
+not the full Beego host middleware, browser/device runtime or installed
+package transport; the existing offline package tests stay separate.
+
+### Manual full-host acceptance
+
+The same two scripts can also run against an explicitly enabled development
+Beego host and a scoped workspace token. This mode requires the operator to
+provide the host and clean up its test records or use an isolated host:
 
 ```sh
 export CC_BASE_URL='http://127.0.0.1:14000/api/command-center'
@@ -164,7 +197,7 @@ python sdk/python/tests/live.py
 ```
 
 Each runner asserts the same eight scenarios: A2A `agent-card`, MCP `initialize`,
-twelve-tool `tools/list`, idempotent `task.create` followed by `getTask`,
+the shared required `tools/list` inventory, idempotent `task.create` followed by `getTask`,
 `message.send`, `task.deliverables`, a bounded MCP `replay.get` read, and the
 same window through the A2A replay endpoint. Both emit a JSON result array.
 
@@ -263,5 +296,5 @@ version exists.
 
 ## Not covered yet
 
-Typed `traces`/`metrics` and `tracesA2A`/`metricsA2A` expose OTLP exports with the same bounded parameters and side-effect checks. The versioning and deprecation policy above is implemented (`SDK_VERSION`, `Deprecation`/`Sunset` callbacks) and tested in both clients. No npm/PyPI publication or generated client from a machine-readable contract exists yet. `.github/workflows/sdk-conformance.yml` runs the TypeScript and Python suites, TypeScript type checking, offline tarball and wheel acceptance, the Go contract build and external local-module consumer checks on every pull request and on pushes changing SDK or Go source, module dependencies, package legal notices or the workflow itself; live cross-language runs stay manual. Public registry/module publication and target-branch CI acceptance remain open. See "Remaining P0 work" in
+Typed `traces`/`metrics` and `tracesA2A`/`metricsA2A` expose OTLP exports with the same bounded parameters and side-effect checks. The versioning and deprecation policy above is implemented (`SDK_VERSION`, `Deprecation`/`Sunset` callbacks) and tested in both clients. No npm/PyPI publication or generated client from a machine-readable contract exists yet. `.github/workflows/sdk-conformance.yml` runs the TypeScript and Python suites, TypeScript type checking, offline tarball and wheel acceptance, the Go contract build, external local-module consumer checks, and the eight-scenario cross-language loopback gate on every pull request and on pushes changing SDK or Go source, module dependencies, package legal notices or the workflow itself. Full Beego host acceptance remains manual. Public registry/module publication and target-branch CI acceptance remain open. See "Remaining P0 work" in
 [`internal/commandcenter/README.md`](../internal/commandcenter/README.md).

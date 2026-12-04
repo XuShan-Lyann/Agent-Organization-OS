@@ -109,13 +109,19 @@ func main() {
 		} else {
 			fmt.Printf("ccbench %s quality-gate  go=%s  %s/%s  tasks=%d  workers=%d  simulated-work=%dms\n",
 				benchmarkVersion, runtime.Version(), runtime.GOOS, runtime.GOARCH, report.SampleSize, report.Workers, report.HarnessMS)
-			fmt.Printf("%-24s %6s %9s %9s %9s %7s %8s %8s %7s %s\n",
-				"arm", "tasks", "err_apprv", "inv_det", "rework", "human", "dup_eff", "spent", "failed", "correct")
+			fmt.Printf("quality report=%s  workload=%s\n", report.QualityReportVersion, report.WorkloadDigest)
+			fmt.Printf("%-24s %6s %6s %9s %9s %9s %7s %8s %8s %7s %s\n",
+				"arm", "tasks", "eval", "err_apprv", "inv_det", "rework", "human", "dup_eff", "spent", "failed", "correct")
 			for _, arm := range report.Arms {
-				fmt.Printf("%-24s %6d %8.1f%% %8.1f%% %9d %7d %8d %8d %7d %t\n",
-					arm.Arm, arm.SampleSize, arm.ErroneousApprovalRate*100, arm.InvalidEvidenceDetectionRate*100,
+				fmt.Printf("%-24s %6d %6d %9s %9s %9d %7d %8d %8d %7d %t\n",
+					arm.Arm, arm.SampleSize, arm.Coverage.Evaluated, formatQualityRate(arm.ErroneousApprovalRate), formatQualityRate(arm.InvalidEvidenceDetectionRate),
 					arm.ReworkCycles, arm.HumanInterventions, arm.DuplicateBusinessSideEffects,
 					arm.BudgetSpent, len(arm.FailedSamples), arm.Correct)
+				if !arm.MetricsComplete {
+					fmt.Printf("  incomplete: attempted=%d observed=%d execution-errors=%d not-attempted=%d state-errors=%d unexpected=%d inconsistent=%d\n",
+						arm.Coverage.Attempted, arm.Coverage.StateObserved, arm.Coverage.ExecutionErrors, arm.Coverage.NotAttempted,
+						arm.Coverage.StateReadErrors, arm.Coverage.UnexpectedStates, arm.Coverage.InconsistentOutcomes)
+				}
 			}
 			fmt.Printf("unmeasurable: %v\n", report.UnmeasurableMetrics)
 		}

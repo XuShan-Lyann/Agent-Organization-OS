@@ -157,7 +157,7 @@
 
 ## 5. 更新后的演进顺序与验收（2026-12-03）
 
-当前开发沿双轨推进：阶段 5–6 的 `ROADMAP.md` 近端发布门禁保持 P0 优先；差异化复用按“只读优先、洁净 Apache-2.0、先无阻塞再受门控”的顺序执行（**A/C 与 D 第一增量的只读层已落地；B 待确认 §8；D 合成对照实验待做**，不是固定四周工期，亦未批准任何新写面）：
+当前开发沿双轨推进：阶段 5–6 的 `ROADMAP.md` 近端发布门禁保持 P0 优先；差异化复用按“只读优先、洁净 Apache-2.0、先无阻塞再受门控”的顺序执行（**A/C 只读层及 D 只读统计与合成对照已落地；B 待确认 §8**，不是固定四周工期，亦未批准任何新写面）：
 
 | 增量 | 状态与顺序 | 优先成果 | 可验证的验收方式 |
 |---|---|---|---|
@@ -168,7 +168,7 @@
 
 演示建议：在虚构、隔离的软件工程任务中展示人授权的多个 Harness 角色，注入 Mock 中断和版本不一致，展示平台如何保留事实、要求复审和支持人工恢复。真实 CLI 接入、无人值守迁移、自动接管和组织策略学习未获验收前，只显示拟议能力，不作为可执行演示承诺。
 
-Benchmark 的新问题是：在相同输入、固定版本与预算的条件下，相比普通任务编排，增加契约/证据质量门是否减少错误验收、返工和协调成本。当前 `ccbench` 只有控制面基础吞吐比较，不能回答该研究问题。新实验先采用合成数据，以错误验收率、失效证据识别率、人工介入次数、重复业务副作用、恢复时间及资源成本为指标；报告样本数、分布、失败样本和不可测项，不提前填写数值。
+Benchmark 的研究问题是：在相同输入、固定版本与预算的条件下，相比普通任务编排，增加契约/证据质量门能否减少错误验收，以及为此付出何种返工和协调成本。原控制面吞吐比较不能回答该问题；现 `quality-gate` 已在确定性合成故障中对照错误验收、失效证据识别、人工介入、重复副作用、恢复时间与资源成本。当前数据只证明该合成设置下的证据识别与成本权衡，不证明真实模型、真实协作的总返工或人工成本下降；必须同时保留样本数、分布、失败样本与不可测项。
 
 ### 增量 A：只读契约与证据诊断（已实现）
 
@@ -206,7 +206,9 @@ Benchmark 的新问题是：在相同输入、固定版本与预算的条件下�
 
 ### 增量 D 第二增量：契约/证据质量门合成对照 Benchmark（离线已实现）
 
-`benchmark/quality_bench.go` 与 `benchmark/quality_bench_test.go` 在 `ccbench` 新增 `-suite quality-gate`（保留 `-suite all` 原三套件 JSON/表格向后兼容）：在相同输入、预算与 5 类确定性合成工作负载分布（正常交付、缺失字节、自述未映射测试、修订哈希漂移、不可恢复合约违规）下比较 `plain_orchestration` 与 `contract_evidence_gates`（实测 40 任务下错误验收率 `60.0% → 0.0%`、失效证据检出率 `0.0% → 100.0%`，伴随返工 `8 → 32`、人工介入 `0 → 32` 与消耗预算 `72 → 120` 的可量化权衡，重复业务副作用均为 `0`），并如实记录失败样本与不可测项（`model_reasoning_quality`、`live_provider_token_cost`、`real_os_sandbox_isolation`、`production_ssh_latency`）。证据见 `08-Implementation-Status.md` §3.36 与 `docs/testing.md` §3.26；B 的 §8 规则、真实生产规模与真实模型对比仍未推进。
+`benchmark/quality_bench.go`、`quality_observations.go` 与 `quality_bench_test.go`/`quality_observations_test.go` 在 `ccbench` 新增 `-suite quality-gate`（`openagent.quality-gate/v2`，保留 `-suite all` 原三套件 JSON/表格向后兼容）：以确定性 `WorkloadDigest` 标识任务计划，在相同输入、预算与 5 类合成故障分布下比较 `plain_orchestration` 与 `contract_evidence_gates`（实测 40 任务全量评测 `eval=40/40` 下错误验收率 `60.0% → 0.0%`、失效证据检出率 `0.0% → 100.0%`，伴随返工 `8 → 32`、人工介入 `0 → 32` 与消耗预算 `72 → 120` 的可量化权衡，重复业务副作用均为 `0`），按场景与样本分类保留未执行/失败/预期失败记录（`MetricsComplete=false` 时比率保持 `null` / `n/a`），并声明不可测项（`model_reasoning_quality`、`live_provider_token_cost`、`real_os_sandbox_isolation`、`production_ssh_latency`）。证据见 `08-Implementation-Status.md` §3.36 与 `docs/testing.md` §3.26 / §3.28；B 的 §8 规则、真实生产规模与真实模型对比仍未推进。
+
+**2026-12-03 方法补强（质量报告 v2）**：`benchmark/quality_observations.go` 将计划、尝试、最终状态读取、实际评估及预期/异常失败分别对账，按场景输出覆盖和计数。worker 中断保留其失败/部分重复副作用与后续未尝试样本；缺失、身份不一致或非预期终态时 `metrics_complete=false`，错误验收/失效检出率为 JSON `null`（终端 `n/a`），非零退出，不将缺样本当 0%。固定任务 ID + 场景顺序的 SHA-256 `workload_digest` 与 `quality_report_version=openagent.quality-gate/v2` 用于核对两次计划（不等于源码 commit 或环境指纹）。本机两次 40 任务、4 worker、`work-ms=0` 的完整报告，摘要及确定性计数一致，两个 arm 各 40/40 实际评估、8 个预期终止、无执行/读取错误或未尝试项，原对照计数保持；不声称耗时或生产结果相同。人工介入只计检测故障后脚本触发的额外介入，不计全部 Review，也未测真实人工工时。证据见 `08-Implementation-Status.md` §3.38、`docs/testing.md` §3.28 与 `benchmark/README.md`。
 
 ## 6. 当前明确不做
 

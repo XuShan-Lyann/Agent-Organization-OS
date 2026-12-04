@@ -51,14 +51,14 @@ with conditional dependencies, collaboration round caps, dynamic agent roles,
 leases, human approval, artifact verification, three-tier facts, cross-runtime
 binding/switching, **Increment A read-only contract-boundary and evidence
 mapping diagnostics**, **Increment C Git/file-scope diagnostics**, and the
-first **Increment D read-only capability statistics** (zero write-surface
-changes; see `08-Implementation-Status.md` §3.30–3.34). C compares supplied
+**Increment D read-only capability statistics and synthetic quality-gate comparison**
+(zero write-surface changes; see `08-Implementation-Status.md` §3.30–3.36). C compares supplied
 snapshots and task/review facts rather than live repositories or merge safety;
 D reports persisted evidence coverage and provenance, not model rankings.
 Development now tracks two lines: closing Phase 5–6 release gates while
 progressing through clean-room read-only increments (**Increment B**
-recovery evidence once `AGENTS.md` §8 handoff/checkpoint rules are confirmed,
-and **Increment D**'s remaining synthetic comparative benchmark). New
+recovery evidence once `AGENTS.md` §8 handoff/checkpoint rules are confirmed).
+D's synthetic experiments do not establish production model superiority. New
 contract, handoff, and organizational-learning **write surfaces** remain
 proposed and unshipped. See the [innovation and module reuse study](docs/innovation-reuse-study.md),
 [implementation evidence](08-Implementation-Status.md), and [roadmap](ROADMAP.md).

@@ -29,6 +29,9 @@ func TestQualityGateBenchmarkComparison(t *testing.T) {
 	if report.SampleSize != 20 || len(report.Arms) != 2 {
 		t.Fatalf("unexpected report header: sample=%d arms=%d", report.SampleSize, len(report.Arms))
 	}
+	if report.QualityReportVersion != qualityReportVersion || report.WorkloadDigest != qualityWorkloadDigest(makeQualityPlan(20)) {
+		t.Fatal("missing deterministic workload identity or quality report version")
+	}
 	plain := report.Arms[0]
 	gated := report.Arms[1]
 	if plain.Arm != "plain_orchestration" || gated.Arm != "contract_evidence_gates" {
@@ -47,16 +50,34 @@ func TestQualityGateBenchmarkComparison(t *testing.T) {
 	if plain.DuplicateBusinessSideEffects != 0 || gated.DuplicateBusinessSideEffects != 0 {
 		t.Fatalf("expected zero duplicate business side effects: plain=%d gated=%d", plain.DuplicateBusinessSideEffects, gated.DuplicateBusinessSideEffects)
 	}
-	if gated.ErroneousApprovalRate >= plain.ErroneousApprovalRate || gated.ErroneousApprovals != 0 || plain.ErroneousApprovals == 0 {
-		t.Fatalf("expected gated arm to eliminate erroneous approvals: plain=(%d, %.3f) gated=(%d, %.3f)",
-			plain.ErroneousApprovals, plain.ErroneousApprovalRate, gated.ErroneousApprovals, gated.ErroneousApprovalRate)
+	if gated.ErroneousApprovalRate == nil || plain.ErroneousApprovalRate == nil || *gated.ErroneousApprovalRate >= *plain.ErroneousApprovalRate || gated.ErroneousApprovals != 0 || plain.ErroneousApprovals != 12 {
+		t.Fatalf("expected gated arm to eliminate erroneous approvals: plain=(%d, %s) gated=(%d, %s)",
+			plain.ErroneousApprovals, formatQualityRate(plain.ErroneousApprovalRate), gated.ErroneousApprovals, formatQualityRate(gated.ErroneousApprovalRate))
 	}
-	if gated.InvalidEvidenceDetectionRate <= plain.InvalidEvidenceDetectionRate || gated.InvalidEvidenceDetected != gated.InvalidEvidenceCases {
+	if gated.InvalidEvidenceDetectionRate == nil || plain.InvalidEvidenceDetectionRate == nil || *gated.InvalidEvidenceDetectionRate <= *plain.InvalidEvidenceDetectionRate || gated.InvalidEvidenceDetected != gated.InvalidEvidenceCases || gated.InvalidEvidenceCases != 16 || plain.InvalidEvidenceCases != 16 {
 		t.Fatalf("expected gated arm to detect all invalid evidence cases: plain=(%d/%d) gated=(%d/%d)",
 			plain.InvalidEvidenceDetected, plain.InvalidEvidenceCases, gated.InvalidEvidenceDetected, gated.InvalidEvidenceCases)
 	}
 	if len(plain.FailedSamples) == 0 || len(gated.FailedSamples) == 0 {
 		t.Fatalf("expected failed samples to be honestly reported: plain=%d gated=%d", len(plain.FailedSamples), len(gated.FailedSamples))
+	}
+	for _, arm := range report.Arms {
+		if !arm.MetricsComplete || arm.Coverage.Planned != 20 || arm.Coverage.Attempted != 20 || arm.Coverage.StateObserved != 20 || arm.Coverage.Evaluated != 20 || arm.Coverage.ExpectedFailures != 4 || arm.CompletedTasks != 16 || len(arm.FailedSamples) != 4 {
+			t.Fatalf("arm %s coverage is incomplete: %+v", arm.Arm, arm.Coverage)
+		}
+		if len(arm.ScenarioResults) != len(qualityScenarios) {
+			t.Fatalf("arm %s has %d scenario results", arm.Arm, len(arm.ScenarioResults))
+		}
+		for i, scenario := range arm.ScenarioResults {
+			if scenario.Scenario != string(qualityScenarios[i]) || scenario.Coverage.Planned != 4 || scenario.Coverage.Evaluated != 4 {
+				t.Fatalf("arm %s per-scenario coverage: %+v", arm.Arm, scenario)
+			}
+		}
+		for _, failure := range arm.FailedSamples {
+			if failure.Kind != "expected_fixture_failure" {
+				t.Fatalf("arm %s unexpected failure: %+v", arm.Arm, failure)
+			}
+		}
 	}
 	if len(report.UnmeasurableMetrics) == 0 || !slices.Contains(report.UnmeasurableMetrics, "model_reasoning_quality") {
 		t.Fatalf("expected explicit unmeasurable metrics, got %v", report.UnmeasurableMetrics)

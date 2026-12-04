@@ -6,6 +6,7 @@
 import email.policy
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -20,12 +21,32 @@ REPOSITORY = PACKAGE.parents[1]
 PROJECT_NAME = "openagent-command-center"
 MODULE_NAME = "openagent_command_center"
 
+
+def consumer_targets(environment):
+    """Always test the builder's runtime; optionally add an explicit consumer."""
+    targets = [(sys.executable, ".".join(map(str, sys.version_info[:2])))]
+    python = environment.get("CC_SDK_CONSUMER_PYTHON")
+    version = environment.get("CC_SDK_CONSUMER_VERSION")
+    if python is None and version is None:
+        return targets
+    # A missing setup-action output is a failed configuration, not a reason
+    # to silently reduce the acceptance matrix to the build interpreter.
+    if (not python or not pathlib.Path(python).is_absolute()
+            or not re.fullmatch(r"[0-9]+\.[0-9]+", version or "")):
+        raise ValueError("CC_SDK_CONSUMER_PYTHON must be an absolute interpreter path and "
+                         "CC_SDK_CONSUMER_VERSION must be its major.minor version")
+    return targets + [(python, version)]
+
+
 # Isolated, temporary consumer; the transport never opens a network connection.
 CONSUMER = """
 import importlib.metadata
 import json
 import pathlib
 import sys
+
+actual_version = ".".join(map(str, sys.version_info[:2]))
+assert actual_version == sys.argv[1], f"unexpected consumer Python version: {actual_version}; expected {sys.argv[1]}"
 
 import openagent_command_center as sdk
 from openagent_command_center import CommandCenterClient, Response, SDK_VERSION
@@ -65,13 +86,12 @@ class WheelPackageTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_wheel_installs_offline_in_isolated_consumer(self):
+        targets = consumer_targets(os.environ)
         with tempfile.TemporaryDirectory(prefix="cc-python-sdk-package-") as temp_dir:
             temp = pathlib.Path(temp_dir)
             source = temp / "source"
             wheels = temp / "wheels"
-            consumer = temp / "consumer"
             wheels.mkdir()
-            consumer.mkdir()
             # Build the actual checked-in package configuration, without
             # mutation of the checkout or reliance on stale egg-info files.
             shutil.copytree(PACKAGE, source, ignore=shutil.ignore_patterns(
@@ -103,14 +123,19 @@ class WheelPackageTest(unittest.TestCase):
                     self.assertEqual(archive.read(candidates[0]).decode("utf-8").replace("\r\n", "\n"),
                                      (REPOSITORY / legal).read_text(encoding="utf-8"))
 
-            environment = temp / "venv"
-            self.run_command([sys.executable, "-I", "-m", "venv", environment], temp)
-            interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-            self.run_command([
-                interpreter, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "--no-cache-dir",
-                "install", "--no-index", "--no-deps", wheel,
-            ], consumer)
-            self.run_command([interpreter, "-I", "-c", CONSUMER], consumer)
+            for index, (base_python, version) in enumerate(targets):
+                with self.subTest(python=version):
+                    environment = temp / f"venv-{index}"
+                    consumer = temp / f"consumer-{index}"
+                    consumer.mkdir()
+                    self.run_command([base_python, "-I", "-m", "venv", environment], temp)
+                    interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                    self.run_command([
+                        interpreter, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "--no-cache-dir",
+                        "install", "--no-index", "--no-deps", wheel,
+                    ], consumer)
+                    self.run_command([interpreter, "-I", "-c", CONSUMER, version], consumer)
+                    print(f"Verified offline wheel consumer: Python {version}")
 
 
 if __name__ == "__main__":
