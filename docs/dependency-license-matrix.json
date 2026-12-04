@@ -49,16 +49,6 @@
       "direct": false
     },
     {
-      "path": "github.com/Microsoft/go-winio",
-      "version": "v0.6.2",
-      "license": "MIT",
-      "license_files": [
-        "LICENSE"
-      ],
-      "notice": false,
-      "direct": false
-    },
-    {
       "path": "github.com/ProtonMail/go-crypto",
       "version": "v1.1.6",
       "license": "BSD-3-Clause",
@@ -511,6 +501,16 @@
       "direct": false
     },
     {
+      "path": "github.com/creack/pty",
+      "version": "v1.1.21",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
       "path": "github.com/cyphar/filepath-securejoin",
       "version": "v0.6.1",
       "license": "BSD-3-Clause OR MPL-2.0",
@@ -672,16 +672,6 @@
       ],
       "notice": false,
       "direct": false
-    },
-    {
-      "path": "github.com/go-ole/go-ole",
-      "version": "v1.3.0",
-      "license": "MIT",
-      "license_files": [
-        "LICENSE"
-      ],
-      "notice": false,
-      "direct": true
     },
     {
       "path": "github.com/go-sql-driver/mysql",
@@ -1161,6 +1151,17 @@
       "direct": false
     },
     {
+      "path": "github.com/prometheus/procfs",
+      "version": "v0.9.0",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ],
+      "notice": true,
+      "direct": false
+    },
+    {
       "path": "github.com/qiangmzsx/string-adapter/v2",
       "version": "v2.2.0",
       "license": "Apache-2.0",
@@ -1462,19 +1463,39 @@
       "direct": false
     },
     {
-      "path": "github.com/ua-parser/uap-go",
-      "version": "v0.0.0-20230823213814-f77b3e91e9dc",
+      "path": "github.com/tklauser/go-sysconf",
+      "version": "v0.3.16",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/tklauser/numcpus",
+      "version": "v0.11.0",
       "license": "Apache-2.0",
       "license_files": [
         "LICENSE"
       ],
       "notice": false,
-      "direct": true
+      "direct": false
     },
     {
-      "path": "github.com/uandersonricardo/uiautomation",
-      "version": "v0.0.0-20250610195738-b54cd4b8ddde",
-      "license": "MIT",
+      "path": "github.com/u-root/u-root",
+      "version": "v0.11.0",
+      "license": "BSD-3-Clause",
+      "license_files": [
+        "LICENSE"
+      ],
+      "notice": false,
+      "direct": false
+    },
+    {
+      "path": "github.com/ua-parser/uap-go",
+      "version": "v0.0.0-20230823213814-f77b3e91e9dc",
+      "license": "Apache-2.0",
       "license_files": [
         "LICENSE"
       ],
@@ -1546,16 +1567,6 @@
       "path": "github.com/yosida95/uritemplate/v3",
       "version": "v3.0.2",
       "license": "BSD-3-Clause",
-      "license_files": [
-        "LICENSE"
-      ],
-      "notice": false,
-      "direct": false
-    },
-    {
-      "path": "github.com/yusufpapurcu/wmi",
-      "version": "v1.2.4",
-      "license": "MIT",
       "license_files": [
         "LICENSE"
       ],

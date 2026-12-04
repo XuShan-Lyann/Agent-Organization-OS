@@ -37,6 +37,18 @@ import (
 
 const reportSchema = "openagent.dependencies/v1"
 
+// The checked-in matrix must describe the platform CI audits, not the host
+// running the generator. Without this, Windows-only and Linux-only transitive
+// modules produce different matrices and the Linux gate reports drift.
+const (
+	matrixGOOS   = "linux"
+	matrixGOARCH = "amd64"
+)
+
+func matrixCommandEnv() []string {
+	return append(os.Environ(), "GOOS="+matrixGOOS, "GOARCH="+matrixGOARCH)
+}
+
 var runtimePackages = []string{
 	"./internal/commandcenter",
 	"./controllers",
@@ -188,6 +200,7 @@ func buildReport(root string) (report, error) {
 func listModules(root string) (map[string]moduleInfo, error) {
 	cmd := exec.Command("go", "list", "-m", "-json", "all")
 	cmd.Dir = root
+	cmd.Env = matrixCommandEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, commandError("go list -m all", err)
@@ -212,6 +225,7 @@ func listUsedModulePaths(root string) (map[string]struct{}, error) {
 	args := append([]string{"list", "-deps", "-json"}, runtimePackages...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = root
+	cmd.Env = matrixCommandEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, commandError("go list -deps", err)

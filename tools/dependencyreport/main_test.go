@@ -24,6 +24,22 @@ import (
 	"testing"
 )
 
+func TestMatrixCommandEnvPinsLinuxPlatform(t *testing.T) {
+	env := matrixCommandEnv()
+	want := map[string]string{"GOOS": matrixGOOS, "GOARCH": matrixGOARCH}
+	for key, value := range want {
+		last := ""
+		for _, entry := range env {
+			if strings.HasPrefix(entry, key+"=") {
+				last = strings.TrimPrefix(entry, key+"=")
+			}
+		}
+		if last != value {
+			t.Fatalf("%s=%q, want %q (last value wins in exec)", key, last, value)
+		}
+	}
+}
+
 func TestClassifyLicense(t *testing.T) {
 	cases := []struct {
 		name string
