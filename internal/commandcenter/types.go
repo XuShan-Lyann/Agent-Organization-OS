@@ -395,8 +395,10 @@ type Review struct {
 
 // Budget values are abstract, synthetic collaboration units, not a provider
 // billing currency. No live model or runtime is started by budget operations.
-const DefaultWorkspaceBudget int64 = 1_000_000
-const MaxArtifactVersions int64 = 100
+const (
+	DefaultWorkspaceBudget int64 = 1_000_000
+	MaxArtifactVersions    int64 = 100
+)
 
 // Content is bounded and stored as an opaque blob. The host never interprets
 // it, derives a filename from it, or executes it.

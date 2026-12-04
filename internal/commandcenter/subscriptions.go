@@ -24,8 +24,10 @@ import (
 	"math"
 )
 
-const maxSubscriptions = 20
-const maxSubscriptionPage = 100
+const (
+	maxSubscriptions    = 20
+	maxSubscriptionPage = 100
+)
 
 const subscriptionColumns = `id,project_id,cursor,delivered_through,version,created_at,updated_at`
 
