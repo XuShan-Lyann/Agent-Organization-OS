@@ -470,6 +470,101 @@ go vet -tags skipCi ./internal/commandcenter
   - `go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` → **退出码 `0`**（`internal/commandcenter` `101.990s`、`benchmark` `5.551s`、`gitdiagnostics` `0.357s`、`internal/teamtemplate` `1.092s`、`routers` `8.682s`、`sdk/adapter` `4.936s` 等全部 `ok`）。
 - **未验证边界**：未复跑真实模型连接、真实 CLI/SSH 环境、浏览器/Chromium 渲染、Python wheel 打包或目标分支远程 GitHub Actions；合成对照不能代替真实生产模型或大规模历史任务统计。
 
+## 3.27 目标分支 CI checkout 与触发条件回归（2026-12-03）
+
+- **远程证据（只读核对）**：目标仓库默认分支为 `main`；该分支所查提交 `4e104a28f38c…` 对应 SDK 运行 `47101334268` 与浏览器运行 `47101334270`。TypeScript、Python、Go 契约和浏览器四个 Job 均在 checkout 阶段退出，后续测试未执行。Python Job 日志中的 Git 版本为 `2.56.1`，普通初始化后无法获取事件指定的 64 字符提交 ID。未取得远程 Git 对象格式元数据，不将兼容性判断记作已证明的远程修复结果。Build 工作流原 push 分支仅为 `master`。
+- **回归命令**（`web/`）：`node --test --test-name-pattern 'CI validation jobs use|CI push validation covers' tests/command-center-browser-evidence.test.mjs`。`CI validation jobs use the pinned checkout release with SHA-256 repository support` 与 `CI push validation covers main and master without enabling fork releases` 在修复前均 FAIL；改动后随 `npm run test:command-center` 全量通过。覆盖四份工作流的十个普通验证 Job、两个目标分支，以及既有上游限定发布条件。
+- **实跑结果**：`npm run test:command-center` → 退出码 `0`，**81 PASS / 0 FAIL / 0 SKIP**，约 `4.5s`。使用已有 `js-yaml` 解析四份工作流，与 HEAD 的结构对照通过：只有预期 checkout 引用与两份工作流的 push 分支字段变化，无新增依赖或测试条件放宽。
+- **未验证**：未将本地修复同步至远程，未重新执行 GitHub Actions；本次无 Go、SDK 或 Web 产品源码改动，因此未重复运行其余构建与集成验收。目标分支 CI、Linux `-race`、Python wheel 和真实浏览器矩阵继续作为开放门禁，不能用配置回归替代。
+
+## 3.28 增量 D：合成质量门 v2 报告的覆盖对账与重复运行（2026-12-03）
+
+```powershell
+go test ./benchmark -count=1 -v
+go test -race ./benchmark -count=1
+go vet ./benchmark
+go run ./benchmark -suite quality-gate -tasks 40 -workers 4 -work-ms 0 -json
+go run ./benchmark -suite all -tasks 8 -workers 2 -work-ms 0
+```
+
+- 测试先行，尚未定义覆盖报告时编译退出 1；实现后 `go test ./benchmark` **6/6 PASS**（6.190s），原质量对照测试保留并增加两臂完整覆盖/精确计数断言，另新增 `TestQualityObservationAccountingIncomplete`、`TestQualityObservationAccountingRejectsUnexpectedAndMisboundOutcomes`、`TestQualityObservationAccountingComplete`、`TestQualityObservationWorkloadIdentity`、`TestQualityWorkersRetainFailureAndUnattemptedPlan` 五项。worker 中断夹具保留计划身份、错误和后续未尝试项；汇总不以部分数据输出 0% 或完整率。`go test -race` 退出 0（12.918s），`go vet` 退出 0，原吞吐三套件 CLI 均 `correct=true`。
+- 40 任务/4 worker/0ms JSON 实际独立运行两遍，均退出 0：报告版本 `openagent.quality-gate/v2`，计划 SHA-256 `767921957aaeadacd296d903931097c32c0bd282d097879b5b6435d90c65e7f1`。两次每臂 `coverage.planned/attempted/state_observed/evaluated=40/40/40/40`，`expected_fixture_failures=8`，其余覆盖异常项为 0；每场景 8 个，`metrics_complete=true`。对账比较包括所有逐场景计数、两项比率、返工、人工介入、重复副作用、预算与预期失败数，结果一致（不比较耗时或生成时间）。
+
+| 完整合成样本指标（两次一致） | 普通编排 | 契约/证据质量门 |
+|---|---:|---:|
+| 已评估 / 计划 | 40/40 | 40/40 |
+| Completed / 预期终止 | 32 / 8 | 32 / 8 |
+| 错误验收率 | 24/40 (60%) | 0/40 (0%) |
+| 失效证据检出率 | 0/32 (0%) | 32/32 (100%) |
+| 返工 / 额外人工介入 | 8 / 0 | 32 / 32 |
+| 重复副作用 | 0 | 0 |
+| 预算消耗 / 预留 | 72 / 0 | 120 / 0 |
+
+另执行 `go run ./benchmark -suite quality-gate -tasks 8 -workers 2 -work-ms 0`（退出 0），终端 v2 版本、计划摘要及 `eval=8/8` 对账列均正常显示；`n/a` 分支由上述不可用率测试覆盖。该比较使用人为设计的故障与脚本决策。`Correct` 表示实验覆盖与被检查不变量正常，不表示普通臂不存在错误验收；人工介入只计故障检测后的脚本额外介入，不是所有人审阅次数或人工工时。未复跑全仓/远程 CI、生产模型/真实 Harness 或大规模场景；无治理代码/schema 变更。详见 `benchmark/README.md`。
+
+## 3.29 Python SDK 跨解释器 Wheel 与最低版本 CI 回归（2026-12-03）
+
+- **配置依据**：包最低 Python 版本为 3.9；[setuptools 83.0.0 发布记录](https://setuptools.pypa.io/en/latest/history.html#v83-0-0) 要求 Python >=3.10。[GitHub Python 构建清单](https://github.com/actions/python-versions/blob/main/versions-manifest.json) 确认 3.9.25 提供 Linux x64 Ubuntu 24.04 构建；`setup-python@v5` 的 `action.yml` 明确提供绝对路径 `python-path` 输出。CI 保留原 3.12 单测和构建验收，用新版后端生成同一个 Wheel，增加 3.9.25 单测与独立离线消费校验，20 分钟 Job 时限、触发条件、其他 Job 和权限不变。
+- **新增回归**：`sdk/python/tests/test_package_configuration.py` 的 `test_default_consumer_is_the_build_interpreter`、`test_explicit_consumer_preserves_the_build_interpreter`、`test_incomplete_or_invalid_explicit_consumer_is_rejected`（六组无效配置）、`test_consumer_rejects_unexpected_python_version_before_sdk_import`；修复前缺少计划函数导致导入失败，修复后全部 PASS。Web `Python SDK CI verifies the minimum runtime using the modern-built wheel` 修复前 FAIL（旧 runner 与配置），修复后 PASS。原有超时回归仍检查 Python Job 上限为 20 分钟。
+- **本机实跑**（Windows，未安装新依赖）：
+  - `python -m unittest discover -s sdk/python/tests -v`，Python 3.14.7 → **36/36 OK**（1.412s）；已安装的 Python 3.12.10 同命令 → **36/36 OK**（1.574s）。3.14 上既有 HTTP 302 资源清理提示不计为失败。改动前同机 32/32 和默认 Wheel 测试 1/1 已恢复通过。
+  - Python 3.14.7 / pip 26.2.1 / setuptools 83.0.0 执行 `python sdk/python/tests/package_test.py -v`，设置 `CC_SDK_CONSUMER_PYTHON` 为已安装的 Python 3.12.10 绝对路径，`CC_SDK_CONSUMER_VERSION=3.12` → **1/1 OK（155.725s）**，日志分别确认 `Verified offline wheel consumer: Python 3.14` 与 `Python 3.12`。一次核验 Wheel 内容和许可证；两个隔离环境均验证安装后版本、零运行时依赖与合成只读 API，不访问包索引。
+  - `web/` 中 `npm run test:command-center` → **82 PASS / 0 FAIL / 0 SKIP**（7.841s）；已有 `js-yaml` 解析 SDK 工作流并校验触发、权限、TypeScript/Go Job（保留已审核 checkout 固定版本）、Python Job 时限与双版本步骤，通过。
+- **未验证边界**：本次运行使用实际可用的本机 3.12/3.14 解释器，未下载 3.9 或更改构建环境；目标 CI 的 3.9.25、3.12 构建与跨版本消费仍需远程运行证明。未重新执行 Linux `-race`、真实浏览器或 SDK 正式发布，现有外部门禁继续开放。
+
+## 3.30 本轮全工作区收口统测回归（2026-12-03，schema v30）
+
+对照当前工作区（`42db5702` 之上的 `openagent.quality-gate/v2` 观测分类与 CI checkout SHA-pin 测试更新）及同步收口文档后，按最后一次代码状态下重新执行本地统一回归：
+
+- **格式、构建、静态检查与注册表/模板校验**：
+  - `gofmt -l benchmark internal/commandcenter internal/teamtemplate` 无输出；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出码 `0`。
+  - `go run ./tools/skillregistry -check` → `54 skills`；`go run ./tools/teamtemplate` 校验 3 份团队模板 3/3 `ok`。
+- **Benchmark v2 专项、`-race` 与 CLI 运行**：
+  - `go test ./benchmark -count=1 -v` → **6/6 PASS**（`5.529s`）；`go test -race -count=1 -v ./benchmark` → **6/6 PASS**（`14.886s`，包含 `TestQualityWorkersRetainFailureAndUnattemptedPlan` 等全部观测分类与对照测试）。
+  - `go run ./benchmark -suite quality-gate -tasks 40 -workers 4 -work-ms 0` → `openagent.quality-gate/v2`，`workload=767921957aaeadacd296d903931097c32c0bd282d097879b5b6435d90c65e7f1`，`plain_orchestration`（`eval=40/40, err_apprv=60.0%, inv_det=0.0%, rework=8, human=0, dup_eff=0, spent=72, failed=8, correct=true`）对比 `contract_evidence_gates`（`eval=40/40, err_apprv=0.0%, inv_det=100.0%, rework=32, human=32, dup_eff=0, spent=120, failed=8, correct=true`），退出码 `0`。
+  - `go run ./benchmark -suite quality-gate -tasks 20 -workers 2 -work-ms 0 -json` 退出码 `0`；`go run ./benchmark -suite all -tasks 8 -workers 2 -work-ms 0`（`sequential` `363.6ms`、`parallel` `380.6ms`、`dag` `367.4ms`）向后兼容通过。
+- **全仓 Go CI 门禁回归**：
+  - `go test -vet="asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1` → **退出码 `0`**（`benchmark` `5.261s`、`internal/commandcenter` `100.738s`、`gitdiagnostics` `0.865s`、`internal/teamtemplate` `2.374s`、`routers` `19.764s`、`sdk/adapter` `34.334s`、`util` `9.692s` 等全部通过）。
+- **Web 与双语言 SDK**：
+  - `web/`：`npm run test:command-center` → **82/82 PASS**（`5859.516ms`，含 `Python SDK CI verifies the minimum runtime using the modern-built wheel`），`npm run typecheck`、`npm run lint`、`npm run build`（Vite `31.53s`，postbuild 成功）均退出码 `0`。
+  - `sdk/typescript/`：`npm test` → **23/23 PASS**（`258.2025ms`），`tsc --noEmit` 退出码 `0`，`npm run test:package` → **1/1 PASS**（`13920.92ms`）。
+  - `sdk/python/`：Python 3.12 `unittest` → **36/36 OK**（`1.418s`，含 `test_package_configuration.py` 4 项跨版本配置校验）。
+- **仍未验证的外部发布条件**：目标分支远程 GitHub Actions（`build.yml` Linux `-race` / `sdk-conformance.yml` / `command-center-browser.yml`）、真实 Chromium 与真实设备辅助技术交互、真实 SSH/OS 权限隔离与生产 OTLP/Connector 部署仍为开放发布门禁。
+
+## 3.31 Linux `-race` CI 具名证据与跨平台声明回归（2026-12-04）
+
+Linux 发布 Job 保留全量包测试命令、30 分钟测试超时及 60 分钟 Job 超时，增加结构化日志与独立验收：
+
+```bash
+set -euo pipefail
+go test -race -timeout 30m -count=1 -json ./internal/commandcenter | tee "$RUNNER_TEMP/command-center-race.jsonl"
+go run ./tools/ccrace-evidence "$RUNNER_TEMP/command-center-race.jsonl"
+```
+
+- `tools/ccrace-evidence` 依标准 `go test -json` / `cmd/test2json` 事件格式只读核对预期包的 start/pass、每个已观察测试的 run/终态与 28 个必验名称（九条不变量的代表测试、并发/配额回归、`TestMockHarnessFailureFixtures` 及十个子场景）。允许的唯一既有平台 SKIP 是 `TestLocalAdapterMemoryQuotaTerminatesRealProcess` 的明确 Windows-only 原因；该项不计入 PASS，`TestLocalAdapterMemoryQuotaDeclarationRejectsOtherPlatforms` 与 `TestLocalAdapterQuotaDeclarations` 都必须通过。拒绝任意其他跳过、必验项缺失、失败、截断或乱序日志，成功/普通失败均保留 CI JSONL artifact `command-center-race-evidence`。这是一份最小必验清单而非测试筛选器；不允许将选跑/合成日志当作完整 Linux 门禁，OS 与 race 插桩由 CI runner/命令证明。
+- **跨平台回归纠正**：源码 `runtime_types.go` 对其他平台非零内存和 CPU cap 返回 `ErrUnsupported`；原 `TestLocalAdapterQuotaDeclarations` 在 Linux 给 CPU 0/1/100 都附加 64 MiB 内存，首个用例已与该契约冲突。改后 Windows 原组合配额注册、边界值和受限进程运行断言保留并校验持久化值；非 Windows 用零内存独立断言非零 CPU（1/100/80）拒绝、非法 CPU（-1/101）无效，明确注册零 CPU/内存后验证正常执行。未放宽生产约束、增加 SKIP 或修改原内存拒绝测试。
+- **测试先行与实测**：实现前 Go 新回归缺少校验函数而编译失败，Web CI 配置新增断言 FAIL；最终 `go test ./tools/ccrace-evidence -count=1` **6 个顶层测试全通过**（含 28 个必验名称逐项缺失子测试，1.333s），`go vet ./tools/ccrace-evidence ./internal/commandcenter` 退出 0，`npm run test:command-center` **83/83 PASS、0 SKIP**（6.272s），已有 `js-yaml` 解析 `build.yml` 并检查 race 命令、runner、artifact/失败保留条件通过。
+- **本机真实事件流复验（Windows / Go 1.27.4，非 `-race`）**：`go test -mod=readonly -json ./internal/commandcenter -tags skipCi -count=1 -p 1 -timeout 10m` 全包运行两遍，分别在配额测试修正前、修正后成功退出 0；最终包耗时 111.070s（含构建与捕获的外部计时 116.8s），`TestLocalAdapterQuotaDeclarations` PASS（0.70s）。两遍 `go run ./tools/ccrace-evidence <本地 JSONL>` 均退出 0，`required_passed=28`、`passed=402`、`skipped=[]`（计测试与子测试事件，不含包 PASS）。最终本地原始 JSONL 是临时测试日志，391,854 bytes，SHA256 `36D52324717EDD2F2D999ADEC5726F2ED371091C522A978FBB135FB15AA40FCD`；不提交合成日志或环境临时目录。
+- **未验证**：本机 WSL 查询返回 `Wsl/E_ACCESSDENIED`，未运行 Linux/`-race` 或远程 CI，也未再次验证真实浏览器、SDK 发包和外部运行时。本轮不改变生产实现/schema/权限，不把本机正常测试流或合成 Linux SKIP 夹具当作 Linux 已通过的证据；目标分支远程门禁仍开放。
+
+## 3.32 两语言 SDK 真实回环 HTTP 契约验收（2026-12-04）
+
+从仓库根目录运行（无需实际 Beego 进程、外部网络或真实凭证）：
+
+```powershell
+go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m
+go vet ./sdk/conformance/runner
+go run ./sdk/conformance/runner
+```
+
+本机 Python 默认别名不可执行，实测使用 `go run ./sdk/conformance/runner -python C:\Users\15073\AppData\Local\Programs\Python\Python312\python.exe`；CI 安装 Node 22/Python 3.12 后使用 PATH 默认解释器。
+
+- **测试与门禁设计**：`sdk/conformance/runner` 使用真实 MCP/A2A 处理器、合成 SQLite 库、标准库 loopback HTTP listener 和最小 scope 的临时合成 Token，执行同一共享 fixture 的现有 TS/Python live 脚本，不注入 mock transport；子进程环境仅保留 OS 运行所需白名单，覆盖 CC_BASE_URL/CC_TOKEN/CC_PROJECT/CC_RUN_ID，排除真实凭证、代理和语言 hook，90 秒总时限。验证每端八项 PASS、跨语言结果及 MCP/A2A 回放计数一致；数据库首轮仅产生一个 task、一条 message、两条新增 domain events，第二轮同幂等键后状态、版本、消息与完整事件流不变；最后撤销并验证 Token 拒绝，清理临时库。验收脚本缺失、解释器不可用、非法/部分报告或额外事件均显式失败，无 SKIP。`go-contract` Job 新增此门禁，保留原 Go SDK 验收、40 分钟时限和触发范围。
+- **测试先行**：新增 Go 测试实现前因缺验证函数编译失败，Web `SDK CI runs both language clients against the isolated Go loopback fixture` 修复前 FAIL；事件差分测试也先因缺实现 FAIL。最终 `go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m` 7 个具名顶层测试全 PASS（1.712s），覆盖缺项/重复/乱序、错误绑定、无效任务/回放观测、语言间报告不一致、额外/缺失事件、子进程环境及诊断脱敏。`go vet ./sdk/conformance/runner` 退出 0。
+- **真实联调复现**：Windows/Go 1.27.4，Node 24.20.0 与 Python 3.12.10。最终实现运行两次，退出均为 0（含构建外部计时 5.62s / 1.99s），均返回 `{"fixture":"go-http-loopback","typescript_steps":8,"python_steps":8,"task_count":1,"message_count":1,"task_version":1,"project_events":3,"idempotent":true}`。另用不存在的 Node 解释器实跑，明确退出 1；两次验收后临时 fixture 目录残留数为 0。
+- **前端/SDK 回归**：Web `npm run test:command-center` **84/84 PASS**（5.425s、0 SKIP）；TypeScript `npm test` **23/23 PASS**（274.409ms）、`npm run typecheck` 退出 0；Python 3.12 `unittest` **36/36 OK**（1.583s）；使用已有 `js-yaml` 校验 SDK CI YAML 及原 Go 合同步骤和新增命令通过。未改软件 SDK 的运行时代码或生产权限/状态机，不新增依赖。
+- **尚未执行**：本地回环脚本走的是 SDK 源码客户端至 Go HTTP 处理器，并非安装包或整个 Beego 宿主会话/中间件；原独立 Wheel/tarball、真实 Beego、外部部署、目标 CI Node 22 / Linux 运行均需分别核验。2026-12-04 目标 `main` 仍停于 `4e104a28f38c…`，旧 SDK 和浏览器 run failure，未提交/推送任何新改动。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

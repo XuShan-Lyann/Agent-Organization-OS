@@ -1,7 +1,7 @@
 # 实现状态表
 
-> 核验时间：2026-12-03。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最新收口复验见 §3.29 与 `docs/testing.md` §3.17–§3.18。
-> 基线：`the-open-agent/openagent` commit `f2338321`。**Command Center 的改动仍在工作区，尚未形成提交**：HEAD 仍是上游基线。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，提交后应回填实现 SHA。
+> 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
+> 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
 
 本文回答一个问题：**当前代码实际做到了什么**。它不回答产品是否发布、模型质量如何、真实环境是否验收。
 
@@ -428,14 +428,49 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - 新增 `web/tests/command-center-a11y.test.mjs` 中 `Attention counters reflect only successful results from the current query` 与 `Attention panel binds displayed data and errors to the current organization and project`，修复前均 FAIL，修复后 PASS。前端 79/79、类型检查、ESLint 和生产构建通过，证据见 `docs/testing.md` §3.25。
 - 仅改 Web 展示和读取结果归属，不改变 API、任务状态、权限或操作控制；真实浏览器/设备验收仍为开放发布门禁。
 
-## 3.36 增量 D 第二增量：契约/证据质量门合成对照 Benchmark（2026-12-03）
+## 3.36 增量 D 第二增量：契约/证据质量门合成对照 Benchmark（2026-12-03，`openagent.quality-gate/v2`）
 
-- **范围与约束**：在 `benchmark/` 新增 `quality_bench.go` 与 `quality_bench_test.go`（`benchmark/main.go` 支持 `-suite quality-gate`，保持原 `-suite all` JSON/表格输出完全向后兼容）；零新增外部依赖、零 schema 变更、不调用真实模型/进程。
-- **对照设计**：相同 `SampleSize`、预算与 5 类确定性合成工作负载分布（`valid_delivery`、`missing_artifact_bytes`、`claims_not_mapped_to_tests`、`stale_review_hash_drift`、`unrecoverable_contract_violation`）下，比较 `plain_orchestration` 与挂载 `teamtemplate.DiagnoseContractBoundaries`/`DiagnoseAcceptance` + `VerifierSpec`/`VerifyTask` + `Store.DiagnoseTaskEvidence` + `StrictExitCode` 的 `contract_evidence_gates`，并实测重复认领/重放提交下的 `DuplicateBusinessSideEffects` 与 `Store.ProjectCapabilityStats` 客观统计。
-- **实测对照结果（40 tasks, 4 workers, work-ms=0，见 `docs/testing.md` §3.26）**：
-  - `plain_orchestration`：错误验收率 `60.0%`（24/40）、失效证据检出率 `0.0%`（0/32）、返工 `8` 次、人工介入 `0` 次、重复业务副作用 `0`、消耗预算 `72`、失败样本 `8` 个。
-  - `contract_evidence_gates`：错误验收率 `0.0%`（0/40）、失效证据检出率 `100.0%`（32/32）、返工 `32` 次、人工介入 `32` 次、重复业务副作用 `0`、消耗预算 `120`、失败样本 `8` 个（如实披露不可恢复合约违规样本，并声明 `unmeasurable_metrics`: `model_reasoning_quality`、`live_provider_token_cost`、`real_os_sandbox_isolation`、`production_ssh_latency`）。
-- **证据**：`benchmark/quality_bench_test.go: TestQualityGateBenchmarkComparison` PASS（4.43s / 包 5.660s；`-race` 12.195s），`TestCapability*` 8/8 PASS（`-race` 13.229s），全仓 Go CI 门禁回归通过。真实模型评估、生产历史归因与远程 CI 仍待后续验收。
+- **范围与约束**：在 `benchmark/` 新增 `quality_bench.go`、`quality_observations.go`、`quality_bench_test.go` 与 `quality_observations_test.go`（`benchmark/main.go` 支持 `-suite quality-gate`，`benchmark/README.md` 同步说明，保持原 `-suite all` JSON/表格输出完全向后兼容）；零新增外部依赖、零 schema 变更、不调用真实模型/进程。
+- **对照与观测完整性设计（`openagent.quality-gate/v2`）**：相同 `SampleSize`、确定性 `WorkloadDigest`（`workload=767921957a...`）、预算与 5 类工作负载分布下比较 `plain_orchestration` 与挂载 `teamtemplate.DiagnoseContractBoundaries`/`DiagnoseAcceptance` + `VerifierSpec`/`VerifyTask` + `Store.DiagnoseTaskEvidence` + `StrictExitCode` 的 `contract_evidence_gates`；通过 `qualityCoverage` 与 `ScenarioResults` 显式区分 `planned`/`attempted`/`state_observed`/`evaluated`、异常样本分类（`not_attempted` / `execution_error` / `state_observation_error` / `unexpected_state` / `inconsistent_outcome` / `expected_fixture_failure`）及 `MetricsComplete` 标志——仅当全量样本完整评测才计算比率，不完整时序列化为 JSON `null` / 终端 `n/a` 并退出非零。
+- **实测对照结果（40 tasks, 4 workers, work-ms=0，见 `docs/testing.md` §3.26 / §3.28）**：
+  - `plain_orchestration`：`eval=40/40`，错误验收率 `60.0%`（24/40）、失效证据检出率 `0.0%`（0/32）、返工 `8` 次、人工介入 `0` 次、重复业务副作用 `0`、消耗预算 `72`、失败样本 `8` 个。
+  - `contract_evidence_gates`：`eval=40/40`，错误验收率 `0.0%`（0/40）、失效证据检出率 `100.0%`（32/32）、返工 `32` 次、人工介入 `32` 次、重复业务副作用 `0`、消耗预算 `120`、失败样本 `8` 个（如实披露不可恢复合约违规样本，并声明 `unmeasurable_metrics`: `model_reasoning_quality`、`live_provider_token_cost`、`real_os_sandbox_isolation`、`production_ssh_latency`）。
+- **证据**：`benchmark` 6/6 PASS（`TestQualityGateBenchmarkComparison`、`TestQualityObservationAccountingIncomplete`、`TestQualityObservationAccountingRejectsUnexpectedAndMisboundOutcomes`、`TestQualityObservationAccountingComplete`、`TestQualityObservationWorkloadIdentity`、`TestQualityWorkersRetainFailureAndUnattemptedPlan`，`5.529s`；`-race` 6/6 PASS `14.886s`），全仓 Go CI 门禁、Web 81/81 及 TS/Python SDK 均通过（见 `docs/testing.md` §3.28）。真实模型评估、生产历史归因与远程 CI 仍待后续验收。
+
+## 3.37 远程 CI checkout 与默认分支兼容性修复（2026-12-03）
+
+- **远程失败定位**：目标仓库 `XuShan-Lyann/Agent-Organization-OS` 默认分支 `main`，所查提交 `4e104a28f38c…` 的 [SDK 契约运行](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47101334268) 与 [浏览器验收运行](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47101334270) 共四个 Job 均在 `actions/checkout@v4` 失败，未进入实际测试。日志显示普通 `git init` 后获取 64 个十六进制字符的提交 ID 失败（`couldn't find remote ref`）；该现象与旧 checkout 的 SHA-256 兼容问题一致，未单独取得远程对象格式元数据。远程 Build 的 push 分支仍只有 `master`，未覆盖该次 `main` 提交。
+- **本地修复**：`build.yml`、`sdk-conformance.yml`、`command-center-browser.yml`、`dependency-audit.yml` 的十个普通验证 Job 统一固定到 `actions/checkout` [v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1)（完整提交 `3d3c42e5aac5ba805825da76410c181273ba90b1`，包含 [v6.0.3](https://github.com/actions/checkout/releases/tag/v6.0.3) 引入的 SHA-256 仓库初始化兼容性修复）。Build 和依赖审计的 push 分支同时覆盖 `master`、`main`；保留既有路径过滤、PR/tag 触发、测试命令、超时、权限与上游专属发布 Job，未扩大 Fork 发布权限。
+- **证据**：`web/tests/command-center-browser-evidence.test.mjs` 新增两个命名配置回归，修复前均 FAIL，修复后全量 `npm run test:command-center` **81/81 PASS**，无 SKIP；四份 YAML 解析后与 HEAD 做结构比较，仅 checkout 引用与预期 push 分支字段变化。详见 `docs/testing.md` §3.27。
+- **门禁状态**：仅完成本地 CI 配置修复，尚未同步至目标分支或重新执行远程 CI；Linux `-race`、Python wheel 与实际 Chromium 矩阵仍待目标分支运行证明。本次不修改 schema v30、业务状态机、权限判定或创新增量范围，不新增 FR 完成项。
+
+## 3.38 增量 D：合成对照实验的覆盖对账与可重复性补强（2026-12-03）
+
+- **完成（离线 Benchmark 范围）**：新增 `benchmark/quality_observations.go`，`quality-gate` 报告使用独立 `openagent.quality-gate/v2` 和固定计划摘要；区分计划/尝试/状态读取/已评估样本，按 5 类场景对账，`failed_samples[].kind` 区分预期夹具终止、worker 失败、未尝试、状态读取失败、非预期终态及不一致结果。保留部分重复副作用计数；完整性不足时 `metrics_complete=false`、两项比率为 `null` / `n/a` 且 `correct=false`。不将预期 `failed_terminal` 计作实验执行错误，不改变原吞吐套件或业务状态机。
+- **实际重复运行**：两次 `-suite quality-gate -tasks 40 -workers 4 -work-ms 0 -json` 退出 0，固定计划摘要 `767921957aaeadacd296d903931097c32c0bd282d097879b5b6435d90c65e7f1`，两个 arm 每次均计划/尝试/观察/评估 40，32 completed、8 预期夹具失败，执行/读取错误、未尝试与不一致均为 0；每场景 8 个。两次逐场景和确定性计数一致，保留 §3.36 的错误验收 24→0、检出 0/32→32/32、返工 8→32、额外人工介入 0→32、预算 72→120、重复副作用 0→0。未比较时延相等，也未测真实人工工时。
+- **证据**：`TestQualityGateBenchmarkComparison`、`TestQualityObservationAccountingIncomplete`、`TestQualityObservationAccountingRejectsUnexpectedAndMisboundOutcomes`、`TestQualityObservationAccountingComplete`、`TestQualityObservationWorkloadIdentity`、`TestQualityWorkersRetainFailureAndUnattemptedPlan` 6/6 PASS（6.190s）；`go test -race ./benchmark -count=1` PASS（12.918s）；`go vet ./benchmark` 退出码 0；原 `-suite all -tasks 8 -workers 2 -work-ms 0` 的 sequential/parallel/dag 各 `correct=true`。见 `docs/testing.md` §3.28。
+- **边界**：只是合成样本的诊断覆盖及统计口径，不是实际运行能力/成本排名；未新增依赖、数据库 schema、权限、运行时或写面，未新增 FR 完成项，未复跑全仓/远程 CI 或生产环境。B 的未定规则及发布门禁仍开放。
+
+## 3.39 Python SDK 最低版本与跨解释器 Wheel 验收（2026-12-03）
+
+- **发布门禁补强**：`sdk/python/pyproject.toml` 仍声明 Python `>=3.9`、零运行时依赖。现有 CI 只覆盖 3.12，而 setuptools 83.0.0 要求 Python >=3.10。`sdk-conformance.yml` 的 Python Job 改为 `ubuntu-24.04`（官方 `actions/python-versions` 清单存在 3.9.25 x64 构建），先运行 3.9.25 单测，再运行原有 3.12 单测、使用原固定构建后端生成 Wheel；通过 setup-python 的 `python-path` 输出追加 3.9 独立消费者。不降级构建工具、改变包最低版本或削弱原测试门禁。
+- **实现**：`sdk/python/tests/package_test.py` 继续构建一次真实 `py3-none-any` Wheel、核验元数据及许可证，通过 `CC_SDK_CONSUMER_PYTHON` / `CC_SDK_CONSUMER_VERSION` 追加独立解释器的临时 venv；默认构建解释器的安装验收仍必做。缺失、空值、相对路径、不合法版本配置会显式失败，消费者在隔离导入 SDK 前校验实际 Python 版本。
+- **证据**：新增 `test_package_configuration.py` 四项具名回归与 Web 的 `Python SDK CI verifies the minimum runtime using the modern-built wheel`。修复前新测试失败；修复后本机 Python 3.14.7 与 3.12.10 的 SDK 单测均 **36/36 PASS**，同一个由 3.14.7/setuptools 83.0.0 构建的 Wheel 在 3.14 与 3.12 两个新 venv 离线安装、导入和合成只读调用均通过（155.725s）；Web **82/82 PASS**，SDK YAML 校验通过。见 `docs/testing.md` §3.29。
+- **未验证**：本机没有可用的 3.9 解释器，不将配置与 3.12/3.14 的实测视为 3.9 已验证；3.12 构建、3.9 消费的完整远程 Job 和实际 PyPI 发布仍待验收。未修改产品 SDK 行为、平台治理、schema 或权限，无新增 FR 完成项。
+
+## 3.40 Linux `-race` 发布门禁：具名证据对账与跨平台配额测试（2026-12-04）
+
+- **门禁实现**：`.github/workflows/build.yml` 的 Linux `go-tests` Job 保留全包 `go test -race -timeout 30m -count=1`，追加 `-json`，由 `set -euo pipefail` 保留 Go/写入失败退出语义，使用 `tools/ccrace-evidence` 只读校验日志，并在普通失败时也上传 `command-center-race-evidence`。原 60 分钟 Job 上限、测试范围、checkout 和发布条件不改变。
+- **证据边界**：至少 28 个具名 PASS（九条不变量代表用例、并发/配额声明回归、MockHarness 父测试与全部 10 个子场景）；所有观察到的测试均须有完整的 run 和终态。必验用例缺失、重复/乱序结果、未结束、失败、异常跳过、错误包名及截断日志均拒绝。唯一既有 Windows-only 内存实际限制测试仅在附明确平台原因时允许 SKIP，并单独列出；对应非 Windows 声明拒绝测试仍必须通过。日志检查不声称证明 OS 或 `-race` 插桩，CI 命令与 runner 提供该运行条件。
+- **跨平台测试修正**：`TestLocalAdapterQuotaDeclarations` 原来在 Linux 的第一个 CPU 0 用例也携带 64 MiB Windows 专用内存上限，而 `runtime_types.go` 明确拒绝非 Windows 的非零内存/CPU 声明。现保留 Windows 组合上限、边界和实际受限进程断言；非 Windows 分离 CPU 验证，要求合法非零 CPU 返回 `ErrUnsupported`、非法 CPU 返回 `ErrInvalid`、明确无上限的声明及执行通过。不新增 SKIP，不修改产品运行时、权限、schema 或任何不变量。
+- **证据**：`tools/ccrace-evidence` 6 个具名顶层测试（含 28 个缺失场景子测试）通过；Windows 非 race 全包两遍通过，最终实际 JSONL `required_passed=28`、`passed=402`、`skipped=[]`（111.070s，解析退出 0）；`go vet` 退出 0，Web **83/83 PASS**（含 `Linux race CI requires complete named test evidence and keeps the JSON log on failure`）。详见 `docs/testing.md` §3.31。仅门禁代码/测试配置收口；目标分支 Linux `-race`、Python wheel/浏览器矩阵及真实环境验收仍开放，无新增 FR 完成项。
+
+## 3.41 TypeScript/Python SDK 真实 HTTP 回环验收门禁（2026-12-04）
+
+- **本地与 CI 接线完成**：`sdk/conformance/runner` 复用现有 `sdk/conformance/fixtures.json`、`sdk/typescript/tests/live.mjs`、`sdk/python/tests/live.py` 八项场景，通过临时 SQLite Store 和 loopback-only `NewMCPHandler` / `NewA2AHandler` 实际 HTTP 请求执行。仅签发合成 `read` / `task.create` / `message.send` Token，子进程采用环境变量白名单，不继承原 CC/供应商凭证、代理或语言注入配置；90s 整体超时，成功后撤销 Token、验证拒绝并清理临时库。`.github/workflows/sdk-conformance.yml` 的原 `go-contract` Job 保留 Go build、Go adapter 验收和 40 分钟时限，新增 Node 22 / Python 3.12 与具名回环门禁，无第三方新依赖。
+- **验收条件**：每语言必须具备同一 run id 的八项完整 PASS，工作区、协议、工具清单计数、任务 id/state/version、持久化消息 id、成果计数、MCP/A2A 回放窗口结果一致；直接从 Store 核对一个 ready 任务/版本 1、一条消息、首轮仅新增 `task.created` / `message.sent` 两条项目事件、第二轮完整项目事件流不变。不接受外部 host/Token 配置；错误、跳过、缺运行时或结果不完整均不可作为通过。回环验证仅含现有八场景，不扩展生产 API 或权限。
+- **证据**：`TestClientReportsRequireEightNamedPassesAndAgree`、`TestClientReportRejectsMissingRepeatedMisboundOrFailedScenarios`、`TestClientReportRejectsInvalidTaskAndReplayDetails`、`TestClientReportsRejectDifferentPersistedMessageOrProtocolResult`、`TestDomainEventDeltaRequiresOnlyTheExpectedTwoWrites`、`TestFixtureEnvironmentDoesNotInheritCredentialsOrExternalEndpoint`、`TestDiagnosticRedactsFixtureCredentialBeforeTruncation` 7/7 PASS；最终两次独立真实 HTTP 对接均为 TS 8/8 + Python 8/8、task=1/message=1/version=1/project events=3/idempotent=true。缺解释器实跑退出 1，临时库目录无残留。Web 84/84、TS 23/23 + typecheck、Python 36/36、Go vet/YAML 校验通过（见 `docs/testing.md` §3.32）。
+- **边界**：本机 Windows、Node 24.20.0、Python 3.12.10；不替代已单独配置的 SDK 安装包验收或真实 Beego 宿主/远端 CI。2026-12-04 只读查看目标 `main` 仍为 `4e104a28f38c…`，两次旧 workflow failure，当前工作区未同步；Linux/Node 22 目标 runner、Chromium、包正式发布及真实外部环境依旧开放。无生产源码/schema/权限和新 FR 状态变更。
 
 ## 4. 本次发现的文档冲突与处理
 

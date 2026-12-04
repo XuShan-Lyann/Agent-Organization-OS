@@ -98,14 +98,88 @@ test("SDK conformance runs for every PR and backend, dependency, or packaging ch
 test("CI test execution has explicit time limits and fresh serial Go coverage", () => {
   const sdk = readFileSync(new URL("../../.github/workflows/sdk-conformance.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const build = readFileSync(new URL("../../.github/workflows/build.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  for (const [job, minutes] of [["typescript", 20], ["python", 20], ["go-contract", 40]]) {
-    assert.match(sdk, new RegExp(`^  ${job}:\\n    runs-on: ubuntu-latest\\n    timeout-minutes: ${minutes}$`, "m"));
+  for (const [job, runner, minutes] of [["typescript", "ubuntu-latest", 20], ["python", "ubuntu-24.04", 20], ["go-contract", "ubuntu-latest", 40]]) {
+    assert.match(sdk, new RegExp(`^  ${job}:\\n    runs-on: ${runner.replaceAll(".", "\\.")}\\n    timeout-minutes: ${minutes}$`, "m"));
   }
   assert.match(sdk, /go-version: '1\.26\.x'/);
   assert.match(sdk, /go test \.\/sdk\/adapter -tags skipCi -count=1 -timeout 15m/);
   assert.match(build, /go-tests:\n    name: Running Go tests\n    runs-on: ubuntu-latest\n    timeout-minutes: 60/);
   assert.match(build, /windows-smoke:\n    name: Windows smoke\n    runs-on: windows-latest\n    timeout-minutes: 40/);
   assert.match(build, /\.\/\.\.\. -tags skipCi -count=1 -p 1 -timeout 20m/);
-  assert.match(build, /go test -race -timeout 30m -count=1 \.\/internal\/commandcenter/);
+  assert.match(build, /go test -race -timeout 30m -count=1 -json \.\/internal\/commandcenter/);
   assert.match(build, /go test \.\/\.\.\. -count=1 -vet=off -tags skipCi -p 1 -timeout 20m/);
+});
+
+function readCIWorkflow(file) {
+  return readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+}
+
+function ciJobBlock(workflow, name) {
+  const lines = workflow.split("\n");
+  const start = lines.indexOf(`  ${name}:`);
+  assert.ok(start >= 0, `missing CI job ${name}`);
+  const end = lines.findIndex((line, index) => index > start && /^  [\w-]+:$/.test(line));
+  return lines.slice(start, end < 0 ? undefined : end).join("\n");
+}
+
+test("CI validation jobs use the pinned checkout release with SHA-256 repository support", () => {
+  // actions/checkout v7.0.1, after the SHA-256 initialization fix in v6.0.3.
+  const checkout = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+  for (const [file, jobs] of [
+    ["build.yml", ["go-tests", "windows-smoke", "frontend", "backend", "linter"]],
+    ["sdk-conformance.yml", ["typescript", "python", "go-contract"]],
+    ["command-center-browser.yml", ["rendered-viewports"]],
+    ["dependency-audit.yml", ["audit"]],
+  ]) {
+    const workflow = readCIWorkflow(file);
+    for (const job of jobs) {
+      const uses = [...ciJobBlock(workflow, job).matchAll(/uses: actions\/checkout@([^\s#]+)/g)].map((match) => match[1]);
+      assert.deepEqual(uses, [checkout], `${file}/${job}: use the reviewed checkout pin`);
+    }
+  }
+});
+
+test("CI push validation covers main and master without enabling fork releases", () => {
+  for (const file of ["build.yml", "dependency-audit.yml"]) {
+    const workflow = readCIWorkflow(file);
+    const branchBlock = workflow.match(/^  push:\n    branches:\n((?:      - [^\n]+\n)+)/m)?.[1] ?? "";
+    const branches = [...branchBlock.matchAll(/^      - (\S+)$/gm)].map((match) => match[1]);
+    assert.deepEqual(new Set(branches), new Set(["main", "master"]), `${file}: keep both target branches`);
+  }
+  const build = readCIWorkflow("build.yml");
+  assert.match(build, /^    tags:\n      - "v\*"$/m);
+  assert.match(build, /^  pull_request:[ \t]*$/m);
+  for (const job of ["github-release", "docker-release"]) {
+    assert.match(ciJobBlock(build, job), /if: github\.repository == 'the-open-agent\/openagent' && startsWith\(github\.ref, 'refs\/tags\/v'\)/);
+  }
+});
+
+test("Python SDK CI verifies the minimum runtime using the modern-built wheel", () => {
+  const manifest = readFileSync(new URL("../../sdk/python/pyproject.toml", import.meta.url), "utf8");
+  assert.match(manifest, /^requires-python = ">=3\.9"$/m);
+  const python = ciJobBlock(readCIWorkflow("sdk-conformance.yml"), "python");
+  assert.match(python, /^    runs-on: ubuntu-24\.04$/m);
+  assert.match(python, /^        id: python-minimum\n        uses: actions\/setup-python@v5\n        with:\n          python-version: "3\.9\.25"\n      - name: Run minimum version unit tests\n        run: python -m unittest discover -s sdk\/python\/tests$/m);
+  assert.deepEqual([...python.matchAll(/^          python-version: "([^"]+)"$/gm)].map(match => match[1]), ["3.9.25", "3.12"]);
+  assert.equal([...python.matchAll(/^        run: python -m unittest discover -s sdk\/python\/tests$/gm)].length, 2);
+  assert.match(python, /python-version: "3\.12"\n      - name: Run unit tests\n        run: python -m unittest discover -s sdk\/python\/tests/);
+  assert.match(python, /run: python -m pip install 'setuptools==83\.0\.0'/);
+  assert.match(python, /^      - name: Verify offline wheel installation\n        env:\n          CC_SDK_CONSUMER_PYTHON: \$\{\{ steps\.python-minimum\.outputs\.python-path \}\}\n          CC_SDK_CONSUMER_VERSION: "3\.9"\n        run: python sdk\/python\/tests\/package_test\.py -v$/m);
+  assert.doesNotMatch(python, /continue-on-error:|if: false/);
+});
+
+test("Linux race CI requires complete named test evidence and keeps the JSON log on failure", () => {
+  const go = ciJobBlock(readCIWorkflow("build.yml"), "go-tests");
+  assert.match(go, /^    runs-on: ubuntu-latest$/m);
+  assert.match(go, /^      - name: Command Center concurrency tests\n        shell: bash\n        run: \|\n          set -euo pipefail\n          go test -race -timeout 30m -count=1 -json \.\/internal\/commandcenter \| tee "\$RUNNER_TEMP\/command-center-race\.jsonl"\n          go run \.\/tools\/ccrace-evidence "\$RUNNER_TEMP\/command-center-race\.jsonl"$/m);
+  assert.match(go, /^      - name: Retain Command Center race evidence\n        if: always\(\)\n        uses: actions\/upload-artifact@v4\n        with:\n          name: command-center-race-evidence\n          path: \$\{\{ runner\.temp \}\}\/command-center-race\.jsonl\n          if-no-files-found: warn$/m);
+  assert.doesNotMatch(go, /continue-on-error:|if: false/);
+});
+
+test("SDK CI runs both language clients against the isolated Go loopback fixture", () => {
+  const go = ciJobBlock(readCIWorkflow("sdk-conformance.yml"), "go-contract");
+  assert.match(go, /^      - uses: actions\/setup-node@v4\n        with:\n          node-version: 22$/m);
+  assert.match(go, /^      - uses: actions\/setup-python@v5\n        with:\n          python-version: "3\.12"$/m);
+  assert.match(go, /^      - name: Verify both client SDKs against isolated loopback handlers\n        run: \|\n          go test \.\/sdk\/conformance\/runner -tags skipCi -count=1 -timeout 2m\n          go run \.\/sdk\/conformance\/runner$/m);
+  assert.doesNotMatch(go, /continue-on-error:|if: false/);
 });

@@ -1,7 +1,7 @@
 # Client SDK conformance: unit suites, TypeScript type checking and the Go
-# build that the SDKs contract against. This is the automated subset of the
-# live cross-language conformance job described in sdk/README.md; live runs
-# against a real Beego host stay manual until the host fixture is publishable.
+# build that the SDKs contract against. The shared live scenarios also run
+# against actual Go HTTP handlers with a synthetic loopback-only Store.
+# Full Beego host acceptance remains a separate manual integration check.
 name: sdk-conformance
 
 on:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-256 repository support)
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -35,10 +35,18 @@ jobs:
           npx --yes --package typescript@5.7.2 -c 'npm run typecheck && npm run test:package'
 
   python:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # The Python versions manifest has a 3.9.25 build for Ubuntu 24.04.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up minimum supported Python
+        id: python-minimum
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9.25"
+      - name: Run minimum version unit tests
+        run: python -m unittest discover -s sdk/python/tests
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -49,13 +57,16 @@ jobs:
         # the package's declared minimum or adding a runtime dependency.
         run: python -m pip install 'setuptools==83.0.0'
       - name: Verify offline wheel installation
+        env:
+          CC_SDK_CONSUMER_PYTHON: ${{ steps.python-minimum.outputs.python-path }}
+          CC_SDK_CONSUMER_VERSION: "3.9"
         run: python sdk/python/tests/package_test.py -v
 
   go-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -63,3 +74,13 @@ jobs:
         run: go build ./...
       - name: Verify Go Adapter SDK external module consumption
         run: go test ./sdk/adapter -tags skipCi -count=1 -timeout 15m
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify both client SDKs against isolated loopback handlers
+        run: |
+          go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m
+          go run ./sdk/conformance/runner

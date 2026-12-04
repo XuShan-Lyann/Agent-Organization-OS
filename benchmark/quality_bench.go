@@ -25,9 +25,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/the-open-agent/openagent/internal/commandcenter"
@@ -64,6 +61,7 @@ type qualityFailedSample struct {
 	TaskID     string `json:"task_id"`
 	Scenario   string `json:"scenario"`
 	FinalState string `json:"final_state"`
+	Kind       string `json:"kind"`
 	Reason     string `json:"reason"`
 }
 
@@ -71,13 +69,16 @@ type qualityArmResult struct {
 	Arm                          string                                `json:"arm"`
 	SampleSize                   int                                   `json:"sample_size"`
 	Distribution                 map[string]int                        `json:"distribution"`
+	Coverage                     qualityCoverage                       `json:"coverage"`
+	MetricsComplete              bool                                  `json:"metrics_complete"`
+	ScenarioResults              []qualityScenarioResult               `json:"scenario_results"`
 	DurationMS                   float64                               `json:"duration_ms"`
 	CompletedTasks               int                                   `json:"completed_tasks"`
 	ErroneousApprovals           int                                   `json:"erroneous_approvals"`
-	ErroneousApprovalRate        float64                               `json:"erroneous_approval_rate"`
+	ErroneousApprovalRate        *float64                              `json:"erroneous_approval_rate"`
 	InvalidEvidenceCases         int                                   `json:"invalid_evidence_cases"`
 	InvalidEvidenceDetected      int                                   `json:"invalid_evidence_detected"`
-	InvalidEvidenceDetectionRate float64                               `json:"invalid_evidence_detection_rate"`
+	InvalidEvidenceDetectionRate *float64                              `json:"invalid_evidence_detection_rate"`
 	ReworkCycles                 int                                   `json:"rework_cycles"`
 	HumanInterventions           int                                   `json:"human_interventions"`
 	DuplicateBusinessSideEffects int                                   `json:"duplicate_business_side_effects"`
@@ -95,18 +96,20 @@ type qualityArmResult struct {
 }
 
 type qualityComparisonReport struct {
-	BenchmarkVersion    string             `json:"benchmark_version"`
-	Suite               string             `json:"suite"`
-	SampleSize          int                `json:"sample_size"`
-	Workers             int                `json:"workers"`
-	HarnessMS           int                `json:"simulated_harness_ms_per_task"`
-	Arms                []qualityArmResult `json:"arms"`
-	UnmeasurableMetrics []string           `json:"unmeasurable_metrics"`
-	GoVersion           string             `json:"go_version"`
-	GOOS                string             `json:"goos"`
-	GOARCH              string             `json:"goarch"`
-	CPUs                int                `json:"cpus"`
-	Timestamp           string             `json:"timestamp"`
+	BenchmarkVersion     string             `json:"benchmark_version"`
+	QualityReportVersion string             `json:"quality_report_version"`
+	WorkloadDigest       string             `json:"workload_digest"`
+	Suite                string             `json:"suite"`
+	SampleSize           int                `json:"sample_size"`
+	Workers              int                `json:"workers"`
+	HarnessMS            int                `json:"simulated_harness_ms_per_task"`
+	Arms                 []qualityArmResult `json:"arms"`
+	UnmeasurableMetrics  []string           `json:"unmeasurable_metrics"`
+	GoVersion            string             `json:"go_version"`
+	GOOS                 string             `json:"goos"`
+	GOARCH               string             `json:"goarch"`
+	CPUs                 int                `json:"cpus"`
+	Timestamp            string             `json:"timestamp"`
 }
 
 type qualityOutcome struct {
@@ -133,12 +136,14 @@ func runQualityComparison(tasks, workers, workMS int) (qualityComparisonReport, 
 		results = append(results, res)
 	}
 	return qualityComparisonReport{
-		BenchmarkVersion: benchmarkVersion,
-		Suite:            "quality-gate",
-		SampleSize:       tasks,
-		Workers:          workers,
-		HarnessMS:        workMS,
-		Arms:             results,
+		BenchmarkVersion:     benchmarkVersion,
+		QualityReportVersion: qualityReportVersion,
+		WorkloadDigest:       qualityWorkloadDigest(makeQualityPlan(tasks)),
+		Suite:                "quality-gate",
+		SampleSize:           tasks,
+		Workers:              workers,
+		HarnessMS:            workMS,
+		Arms:                 results,
 		UnmeasurableMetrics: []string{
 			"model_reasoning_quality",
 			"live_provider_token_cost",
@@ -197,8 +202,7 @@ func runQualityArm(arm string, tasks, workers, workMS int) (qualityArmResult, er
 	if err := ensureQualityBudget(ctx, store, operator, tasks); err != nil {
 		return result, err
 	}
-	scenarios := make([]scenarioKind, tasks)
-	taskIDs := make([]string, tasks)
+	observations := makeQualityPlan(tasks)
 	var verifierSpec *commandcenter.VerifierSpec
 	if gated {
 		verifierSpec = &commandcenter.VerifierSpec{RequireArtifactContent: true, MinArtifactBytes: 8}
@@ -206,15 +210,12 @@ func runQualityArm(arm string, tasks, workers, workMS int) (qualityArmResult, er
 		result.ContractPrecheckPassed = runQualityContractPrecheck()
 		if !result.ContractPrecheckPassed {
 			result.Failure = "contract boundary or acceptance specificity precheck failed"
+			result.summarizeObservations(observations)
 			return result, nil
 		}
 	}
-	for i := 0; i < tasks; i++ {
-		sc := qualityScenarios[i%len(qualityScenarios)]
-		scenarios[i] = sc
-		result.Distribution[string(sc)]++
-		id := fmt.Sprintf("qtask-%03d", i)
-		taskIDs[i] = id
+	for i, sample := range observations {
+		sc, id := sample.Scenario, sample.TaskID
 		if _, err := store.CreateTask(ctx, operator, "create-"+id, "bench", commandcenter.NewTask{
 			ID:         id,
 			Title:      fmt.Sprintf("Quality sample %d (%s)", i, sc),
@@ -227,87 +228,26 @@ func runQualityArm(arm string, tasks, workers, workMS int) (qualityArmResult, er
 		}
 	}
 
-	outcomes := make([]qualityOutcome, tasks)
-	var execFailures int64
 	started := time.Now()
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(workerIdx int) {
-			defer wg.Done()
-			primary := agents[workerIdx]
-			contender := agents[(workerIdx+1)%workers]
-			for idx := workerIdx; idx < tasks; idx += workers {
-				out, err := runQualityTask(ctx, store, operator, primary, contender, taskIDs[idx], scenarios[idx], gated, workMS)
-				if err != nil {
-					atomic.AddInt64(&execFailures, 1)
-					return
-				}
-				outcomes[idx] = out
-			}
-		}(w)
-	}
-	wg.Wait()
+	runQualityWorkers(observations, workers, func(worker int, sample qualityObservation) (qualityOutcome, error) {
+		primary := agents[worker]
+		contender := agents[(worker+1)%workers]
+		return runQualityTask(ctx, store, operator, primary, contender, sample.TaskID, sample.Scenario, gated, workMS)
+	})
 	result.DurationMS = float64(time.Since(started).Microseconds()) / 1000
 
-	recoveries := make([]float64, 0)
-	for _, out := range outcomes {
-		if out.ErroneousApproval {
-			result.ErroneousApprovals++
-		}
-		if out.InvalidEvidenceCase {
-			result.InvalidEvidenceCases++
-		}
-		if out.InvalidEvidenceDetected {
-			result.InvalidEvidenceDetected++
-		}
-		result.ReworkCycles += out.ReworkCycles
-		result.HumanInterventions += out.HumanInterventions
-		result.DuplicateBusinessSideEffects += out.DuplicateBusinessSideEffects
-		if out.HasRecovery {
-			recoveries = append(recoveries, out.RecoveryMS)
-		}
-	}
-	if result.SampleSize > 0 {
-		result.ErroneousApprovalRate = float64(result.ErroneousApprovals) / float64(result.SampleSize)
-	}
-	if result.InvalidEvidenceCases > 0 {
-		result.InvalidEvidenceDetectionRate = float64(result.InvalidEvidenceDetected) / float64(result.InvalidEvidenceCases)
-	}
-	sort.Float64s(recoveries)
-	var recTotal float64
-	for _, r := range recoveries {
-		recTotal += r
-	}
-	result.RecoveryDurationMS = recoveryLatencySummary{
-		Count:   len(recoveries),
-		TotalMS: recTotal,
-		P50MS:   percentile(recoveries, 0.50),
-		P95MS:   percentile(recoveries, 0.95),
-	}
-	if len(recoveries) > 0 {
-		result.RecoveryDurationMS.MaxMS = recoveries[len(recoveries)-1]
-	}
-
-	failedSamples := make([]qualityFailedSample, 0)
-	for idx, id := range taskIDs {
-		t, err := store.GetTask(ctx, operator, "bench", id)
+	for idx := range observations {
+		sample := &observations[idx]
+		t, err := store.GetTask(ctx, operator, "bench", sample.TaskID)
 		if err != nil {
-			result.Failure = err.Error()
-			break
-		}
-		if t.State == commandcenter.Completed {
-			result.CompletedTasks++
+			sample.StateError = err.Error()
 			continue
 		}
-		failedSamples = append(failedSamples, qualityFailedSample{
-			TaskID:     id,
-			Scenario:   string(scenarios[idx]),
-			FinalState: string(t.State),
-			Reason:     t.FailureReason,
-		})
+		sample.StateObserved = true
+		sample.FinalState = t.State
+		sample.FailureReason = t.FailureReason
 	}
-	result.FailedSamples = failedSamples
+	result.summarizeObservations(observations)
 
 	budget, err := store.WorkspaceBudget(ctx, operator, commandcenter.DefaultWorkspace)
 	if err != nil {
@@ -333,7 +273,7 @@ func runQualityArm(arm string, tasks, workers, workMS int) (qualityArmResult, er
 	}
 
 	result.Correct = result.Failure == "" &&
-		execFailures == 0 &&
+		result.MetricsComplete &&
 		result.DuplicateBusinessSideEffects == 0 &&
 		!result.CapabilityReport.SideEffects &&
 		result.CapabilityReport.UntrustedClaimsExcluded

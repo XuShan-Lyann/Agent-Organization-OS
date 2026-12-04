@@ -78,9 +78,8 @@ func TestLocalAdapterMemoryQuotaTerminatesRealProcess(t *testing.T) {
 	}
 }
 
-// TestLocalAdapterMemoryQuotaDeclarationRejectsOtherPlatforms pins the
-// cross-platform contract: a quota that cannot be attached deterministically
-// is rejected instead of being silently ignored.
+// TestLocalAdapterQuotaDeclarations pins the CPU bounds, Windows attachment
+// behavior and the fail-closed declaration contract on other platforms.
 func TestLocalAdapterQuotaDeclarations(t *testing.T) {
 	s := setup(t)
 	root := t.TempDir()
@@ -93,14 +92,26 @@ func TestLocalAdapterQuotaDeclarations(t *testing.T) {
 			Local:        &LocalAdapterConfig{Root: root, Programs: []string{program}, MemoryLimitBytes: memory, CpuRatePercent: cpu},
 		}
 	}
-	// CPU rate bounds: 0 disables, 1 and 100 are accepted on Windows.
+	// A zero rate is portable. Preserve the combined memory/CPU registration
+	// assertions on Windows, but do not let an unsupported memory declaration
+	// mask the CPU result on another platform.
+	memory := int64(0)
+	if runtime.GOOS == "windows" {
+		memory = 64 << 20
+	}
 	for _, cpu := range []int{0, 1, 100} {
-		registered, err := s.RegisterAdapter(ctx, operator, fmt.Sprintf("quota-cpu-%d", cpu), DefaultWorkspace, newAdapter(fmt.Sprintf("local-quota-%d", cpu), 64<<20, cpu))
+		registered, err := s.RegisterAdapter(ctx, operator, fmt.Sprintf("quota-cpu-%d", cpu), DefaultWorkspace, newAdapter(fmt.Sprintf("local-quota-%d", cpu), memory, cpu))
+		if runtime.GOOS != "windows" && cpu != 0 {
+			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("cpu=%d err=%v, want %v", cpu, err, ErrUnsupported)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("cpu=%d err=%v", cpu, err)
 		}
-		if registered.Local.CpuRatePercent != cpu {
-			t.Fatalf("cpu=%d stored=%d", cpu, registered.Local.CpuRatePercent)
+		if registered.Local == nil || registered.Local.CpuRatePercent != cpu || registered.Local.MemoryLimitBytes != memory {
+			t.Fatalf("cpu=%d memory=%d stored=%+v", cpu, memory, registered.Local)
 		}
 	}
 	for _, cpu := range []int{-1, 101} {
@@ -108,10 +119,22 @@ func TestLocalAdapterQuotaDeclarations(t *testing.T) {
 			t.Fatalf("cpu=%d err=%v", cpu, err)
 		}
 	}
-	// A throttled tree still runs: the cap schedules, it does not kill.
-	registered, err := s.RegisterAdapter(ctx, operator, "quota-cpu-run", DefaultWorkspace, newAdapter("local-quota-run", 0, 80))
+	// On Windows a throttled tree still runs: the cap schedules, it does not
+	// kill. Other platforms must reject the very same declaration and may run
+	// only after an explicitly uncapped adapter has been registered.
+	runCPU := 80
+	if runtime.GOOS != "windows" {
+		if _, err := s.RegisterAdapter(ctx, operator, "quota-cpu-unsupported", DefaultWorkspace, newAdapter("local-quota-unsupported", 0, runCPU)); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("cpu=%d err=%v, want %v", runCPU, err, ErrUnsupported)
+		}
+		runCPU = 0
+	}
+	registered, err := s.RegisterAdapter(ctx, operator, "quota-cpu-run", DefaultWorkspace, newAdapter("local-quota-run", 0, runCPU))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if registered.Local == nil || registered.Local.CpuRatePercent != runCPU || registered.Local.MemoryLimitBytes != 0 {
+		t.Fatalf("cpu=%d stored=%+v", runCPU, registered.Local)
 	}
 	adapter := checkHealth(t, s, "health-quota", registered.ID)
 	task := create(t, s, "quota-task")
@@ -126,6 +149,8 @@ func TestLocalAdapterQuotaDeclarations(t *testing.T) {
 	}
 }
 
+// TestLocalAdapterMemoryQuotaDeclarationRejectsOtherPlatforms checks memory
+// bounds and fail-closed registration where the quota cannot be enforced.
 func TestLocalAdapterMemoryQuotaDeclarationRejectsOtherPlatforms(t *testing.T) {
 	s := setup(t)
 	root := t.TempDir()

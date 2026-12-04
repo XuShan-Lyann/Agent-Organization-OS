@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - master
+      - main
     paths:
       - "go.mod"
       - "go.sum"
@@ -41,7 +42,7 @@ jobs:
     name: License matrix and vulnerability gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-256 repository support)
 
       - uses: actions/setup-go@v5
         with:

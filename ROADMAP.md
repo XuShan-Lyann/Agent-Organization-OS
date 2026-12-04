@@ -72,7 +72,10 @@ invariants, or the open Phase 5–6 release gates:
      approvals, invalid evidence detection, rework, human interventions,
      zero duplicate business side effects, recovery times, budget/event cost,
      failed samples, and explicit unmeasurable metrics (see §3.36 / `docs/testing.md`
-     §3.26). Live-provider attribution, production query/scale acceptance and
+     §3.26). The v2 quality report identifies the workload and reconciles
+     per-scenario execution/observation coverage; incomplete arms emit null
+     rates and fail, and two local 40-task runs reproduced the deterministic
+     counts (see §3.38 / `docs/testing.md` §3.28). Live-provider attribution, production query/scale acceptance and
      remote CI remain open. Never auto-mutates permissions, budgets, roles or
      prompts.
 
@@ -122,18 +125,47 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    two independent local Chromium integration runs built the fixture and
    passed the HTTP preflight, but failed to launch the browser before any
    viewport assertions. The local preview browser connection also timed out.
-   See `docs/testing.md` §3.8; the dedicated CI run is still outstanding.
+   See `docs/testing.md` §3.8. The target-branch browser workflow ran but
+   failed at checkout before the viewport assertions (`docs/testing.md`
+   §3.27); a successful remote run is still outstanding.
    Rendered browser/device and screen reader acceptance remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
 4. Green CI runs of the configured `.github/workflows/build.yml`
-   (`go test -race -timeout 30m -count=1 ./internal/commandcenter`) and
+   (`go test -race -timeout 30m -count=1 -json ./internal/commandcenter`) and
    `.github/workflows/sdk-conformance.yml` jobs on the repository's target branch.
    The SDK gate runs on every PR and on pushes changing SDK or Go source,
    Go dependencies, package legal notices or the workflow itself. Its trigger
-   contract has a local regression test (see `docs/testing.md` §3.17);
-   target-branch CI acceptance remains open.
+   contract has a local regression test (see `docs/testing.md` §3.17).
+   On the fork's `main` commit `4e104a28f38c…`, the SDK and browser
+   workflows failed before testing at checkout, while Build did not trigger
+   with its `master`-only push filter. The local fix pins the ten ordinary
+   CI validation jobs to checkout v7.0.1 with SHA-256 initialization support
+   and covers both `master` and `main` in the Build and dependency-audit
+   push filters, leaving the upstream-only release jobs unchanged.
+   Local regression passed 81/81 tests and all four workflow structures
+   were checked against HEAD (`docs/testing.md` §3.27); remote verification
+   of the fix and target-branch CI acceptance remain open.
+   On 2026-12-04 the Linux race step was strengthened to retain its JSONL as
+   `command-center-race-evidence` and require run/pass records for a 28-name
+   minimum inventory (the nine invariants, concurrency regressions, quota
+   declarations, and all ten MockHarness scenarios). The entire package still
+   runs with the same 30-minute test timeout. The existing Windows-only
+   real-memory attachment test is reported separately when it skips for the
+   documented platform reason; missing required records or incomplete, failed
+   or unexpectedly skipped observed results reject the evidence. The CPU/memory
+   quota test now checks the existing unsupported-platform contract without dropping the Windows
+   assertions. See `docs/testing.md` §3.31. This is local gate implementation
+   evidence, not a successful remote Linux race run.
+   The Go SDK contract job now also runs the existing eight TypeScript/Python
+   conformance scenarios against the actual MCP/A2A handlers on a temporary
+   loopback server (`sdk/conformance/runner`). Two local runs each verified
+   8/8 scenarios per client, a single task/message, task version 1 and only
+   two new domain events; the second client caused no additional domain
+   writes. See `docs/testing.md` §3.32. The job uses Node 22/Python 3.12;
+   the successful local run used Node 24/Python 3.12, so target-runner and
+   full Beego host acceptance remain separate.
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).
@@ -142,6 +174,13 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    and the Python wheel passes offline installation in an independent virtual
    environment (`sdk/python/tests/package_test.py`). Both are configured in
    `.github/workflows/sdk-conformance.yml`; the npm package remains private.
+   The latest local regression built one wheel with Python 3.14.7 and
+   setuptools 83.0.0, then independently installed and verified it with
+   Python 3.14 and 3.12; the Python unit suite passed 36/36 on each runtime.
+   The Python CI job now also requires 3.9.25 unit and offline wheel-consumer
+   checks on `ubuntu-24.04`, using the unchanged 3.12 build backend rather than
+   an older setuptools release. The 3.9 CI run is still unverified (see
+   `docs/testing.md` §3.29).
    The Go adapter additionally passes a standalone local-module consumer
    build with an empty module cache and no network resolution
    (`TestExternalGoAdapterConsumerBuildsOffline`). Green target-branch CI and
