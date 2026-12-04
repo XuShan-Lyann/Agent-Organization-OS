@@ -2,6 +2,9 @@
 __pycache__/
 *.py[cod]
 
+# Local editor settings
+.vscode/
+
 # Binaries for programs and plugins
 *.exe
 *.exe~

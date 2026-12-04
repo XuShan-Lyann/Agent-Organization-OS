@@ -565,6 +565,21 @@ go run ./sdk/conformance/runner
 - **前端/SDK 回归**：Web `npm run test:command-center` **84/84 PASS**（5.425s、0 SKIP）；TypeScript `npm test` **23/23 PASS**（274.409ms）、`npm run typecheck` 退出 0；Python 3.12 `unittest` **36/36 OK**（1.583s）；使用已有 `js-yaml` 校验 SDK CI YAML 及原 Go 合同步骤和新增命令通过。未改软件 SDK 的运行时代码或生产权限/状态机，不新增依赖。
 - **尚未执行**：本地回环脚本走的是 SDK 源码客户端至 Go HTTP 处理器，并非安装包或整个 Beego 宿主会话/中间件；原独立 Wheel/tarball、真实 Beego、外部部署、目标 CI Node 22 / Linux 运行均需分别核验。2026-12-04 目标 `main` 仍停于 `4e104a28f38c…`，旧 SDK 和浏览器 run failure，未提交/推送任何新改动。
 
+## 3.33 增量 B 可移植恢复证据只读诊断回归（2026-12-05）
+
+按 `AGENTS.md` §8 确认的设计决策（现有预算状态机制、仅客观证据引用、人工接管单写者）实现只读诊断，不新增 schema/写面。
+
+```bash
+go test ./internal/commandcenter -run 'TestDiagnoseRecoveryEvidence|TestTaskRecoveryEvidence' -count=1 -v
+go vet ./internal/commandcenter
+go build ./...
+go test -vet=off ./... -tags skipCi -count=1 -p 1
+```
+
+- 九个具名测试 PASS：`TestDiagnoseRecoveryEvidenceAcceptsStableObjectiveReferences`、`TestDiagnoseRecoveryEvidenceRejectsChangedOrUnverifiedArtifact`、`TestDiagnoseRecoveryEvidenceRejectsStaleReviewAndMissingVerification`、`TestDiagnoseRecoveryEvidenceRejectsContextFileSnapshotsAndAgentClaims`、`TestDiagnoseRecoveryEvidenceEnforcesSingleWriterAndBudgetState`、`TestTaskRecoveryEvidenceIsReadOnlyAndObjectiveOnly`、`TestDiagnoseRecoveryEvidenceRejectsUnknownTaskState`、`TestDiagnoseRecoveryEvidenceRequiresAuditReferenceOnInterruption`、`TestTaskRecoveryEvidenceAuditRefsAreSortedAndDeduplicated`。覆盖稳定客观引用接受、成果身份变化/未验证成果拒绝、过期审查与缺失验证拒绝、上下文/文件快照/自述混入拒绝且不序列化、控制租约换主/配额状态变化/版本回退拒绝、未知任务状态拒绝、中断必须带审计引用、审计引用排序去重、Human-only 读取与事件/任务零副作用。
+- 实测：新增测试 9/9 PASS（3.463s）；`go vet ./internal/commandcenter` 退出 0；`go build ./...` 退出 0；全仓 CI 等价 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 退出 0（`internal/commandcenter` 134.156s、`routers` 11.463s、`internal/teamtemplate` 4.442s）。
+- 未验证：未运行 `-race`、真实浏览器矩阵、远程 CI、MockHarness 真实中断注入或跨 Harness 运行时；未接入 API/写面，不把只读诊断当作恢复执行或权威验收。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

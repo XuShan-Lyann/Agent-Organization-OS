@@ -472,6 +472,14 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **证据**：`TestClientReportsRequireEightNamedPassesAndAgree`、`TestClientReportRejectsMissingRepeatedMisboundOrFailedScenarios`、`TestClientReportRejectsInvalidTaskAndReplayDetails`、`TestClientReportsRejectDifferentPersistedMessageOrProtocolResult`、`TestDomainEventDeltaRequiresOnlyTheExpectedTwoWrites`、`TestFixtureEnvironmentDoesNotInheritCredentialsOrExternalEndpoint`、`TestDiagnosticRedactsFixtureCredentialBeforeTruncation` 7/7 PASS；最终两次独立真实 HTTP 对接均为 TS 8/8 + Python 8/8、task=1/message=1/version=1/project events=3/idempotent=true。缺解释器实跑退出 1，临时库目录无残留。Web 84/84、TS 23/23 + typecheck、Python 36/36、Go vet/YAML 校验通过（见 `docs/testing.md` §3.32）。
 - **边界**：本机 Windows、Node 24.20.0、Python 3.12.10；不替代已单独配置的 SDK 安装包验收或真实 Beego 宿主/远端 CI。2026-12-04 只读查看目标 `main` 仍为 `4e104a28f38c…`，两次旧 workflow failure，当前工作区未同步；Linux/Node 22 目标 runner、Chromium、包正式发布及真实外部环境依旧开放。无生产源码/schema/权限和新 FR 状态变更。
 
+## 3.42 增量 B：可移植恢复证据只读诊断（2026-12-05）
+
+- **设计门控已确认**：按 `AGENTS.md` §8 由用户确认三项决策——预算耗尽沿用现有 `deferred_until`/`failed_retryable` 机制，不新增状态或 schema；断点只保存客观证据引用（artifact version/hash、验收与审查身份、审计事件 ID），不保存对话上下文或文件快照；跨 Harness 沿用 `TakeControl`/`ReleaseControl` 人工单写者租约，不自动继承执行租约。涉及 §2 不变量的写面仍未获准。
+- **只读实现**：新增 `internal/commandcenter/recovery_evidence.go`，纯函数 `DiagnoseRecoveryEvidence` 比较 before/after 两个证据点，只接受稳定的客观引用，拒绝上下文/文件快照/自述混入客观层、成果身份变化、未验证成果、过期审查、缺失验收、控制租约换主、配额状态变化与任务版本回退。`Store.TaskRecoveryEvidence` 以 Human 读权限从 `GetTask` + `TaskFacts` 构造快照，审计引用仅取持久化事件 ID，不含租约 token、上下文、文件字节或 Agent 自述。
+- **非权威边界**：报告 `authority=diagnostic_only_non_authoritative`、`side_effects=false`；不调用 Adapter、不改状态/预算/租约/提示词，不替代 `VerifierSpec`/`VerifyTask`，不将诊断结果当作批准或恢复执行。
+- **证据**：`TestDiagnoseRecoveryEvidenceAcceptsStableObjectiveReferences`、`TestDiagnoseRecoveryEvidenceRejectsChangedOrUnverifiedArtifact`、`TestDiagnoseRecoveryEvidenceRejectsStaleReviewAndMissingVerification`、`TestDiagnoseRecoveryEvidenceRejectsContextFileSnapshotsAndAgentClaims`、`TestDiagnoseRecoveryEvidenceEnforcesSingleWriterAndBudgetState`、`TestTaskRecoveryEvidenceIsReadOnlyAndObjectiveOnly`、`TestDiagnoseRecoveryEvidenceRejectsUnknownTaskState`、`TestDiagnoseRecoveryEvidenceRequiresAuditReferenceOnInterruption`、`TestTaskRecoveryEvidenceAuditRefsAreSortedAndDeduplicated` 9/9 PASS（3.463s）；`go vet ./internal/commandcenter` 退出 0；`go build ./...` 退出 0；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 退出 0（`internal/commandcenter` 134.156s）。见 `docs/testing.md` §3.33。
+- **未验证/不做**：未接入真实跨 Harness 运行时、MockHarness 中断注入或 API/写面；未验证真实历史证据的可移植性；不新增 schema、依赖、FR 完成项或权限。目标分支远程 CI 与实际浏览器/设备验收仍开放。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

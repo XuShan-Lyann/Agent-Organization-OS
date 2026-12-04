@@ -163,7 +163,7 @@
 |---|---|---|---|
 | A | **已落地只读诊断层（2026-12-03）** | 协作契约与证据模型梳理 | 基于合成任务离线检查验收责任、版本错误及越界提议；保留现有命名不变量。已以 Apache-2.0 洁净 Go 实现落于 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go`（零外部依赖、零 schema/写面变更、严格只读非权威诊断；证据见 `08-Implementation-Status.md` §3.30 与 `docs/testing.md` §3.20） |
 | C | **独立与 Store 侧只读层均已落地（2026-12-03）** | 文件/版本冲突诊断 | 独立包 `internal/commandcenter/gitdiagnostics`（§3.31 / 测试 §3.21）与控制平面只读层 `internal/commandcenter/conflict_diagnostics.go`（`ParsePorcelainV1Records`、`ReadGitCommonDir`/`RepoKeyCache`、`IsFullGitObjectID`、`DiagnoseWorkspaceConflicts`、`(*Store).DiagnoseProjectConflicts`；§3.32 / 测试 §3.22），均保持零外部依赖、零 schema/写面变更、严格只读非权威 |
-| B | **受门控（P0，须先确认 AGENTS §8）** | 可移植恢复证据评审 | 先确认预算耗尽状态转移、断点格式与人工接管交接规则，再在 MockHarness 中比较中断前后的成果、证据及人工接管审计 |
+| B | **只读诊断层已落地（2026-12-05）；MockHarness 中断评审未实施** | 可移植恢复证据评审 | §8 三项决策已确认：沿用现有预算状态机制、断点只记录客观证据引用、沿用人工接管单写者；`recovery_evidence.go` 只做非权威只读比较（见 `08-Implementation-Status.md` §3.42） |
 | D | **只读统计与合成对照均已落地（2026-12-03）** | 能力统计与对照实验 | `Store.ProjectCapabilityStats` 依据持久化事实聚合项目/Agent，严格校验当前成果版本/摘要、最新客观验收和人工批准，披露样本、来源和缺失证据（状态 §3.34 / 测试 §3.24）；`benchmark/quality_bench.go`（`-suite quality-gate`）完成“契约/证据质量门 vs 普通编排”的合成对照实验，如实披露失败样本与不可测项（状态 §3.36 / 测试 §3.26）；不改变权限或分工 |
 
 演示建议：在虚构、隔离的软件工程任务中展示人授权的多个 Harness 角色，注入 Mock 中断和版本不一致，展示平台如何保留事实、要求复审和支持人工恢复。真实 CLI 接入、无人值守迁移、自动接管和组织策略学习未获验收前，只显示拟议能力，不作为可执行演示承诺。

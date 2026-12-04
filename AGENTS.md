@@ -1,6 +1,6 @@
 # AGENTS.md：项目规则（给 AI 编程助手）
 
-> 每次新开对话，先读这份文件。详细设计见 `01-PRD.md`–`07-Roadmap.md` 与 `docs/innovation-reuse-study.md`（A/C/D 的独立只读/合成实验层已落地，其他新方案仍须确认）。
+> 每次新开对话，先读这份文件。详细设计见 `01-PRD.md`–`07-Roadmap.md` 与 `docs/innovation-reuse-study.md`（A/B/C/D 的独立只读/合成实验层已落地，其他新方案仍须确认）。
 > 本文件与其他文档冲突时，以第 2 节"不可违反的约束"为准，并提醒我更新文档。
 > 标 ★ 的是 `06-Testing` 里的九条不可妥协不变量，每一条都必须有命名测试。
 
@@ -88,7 +88,7 @@ Local Runner | SSH Connector | Remote Connector
 2. **主线二（创新复用只读演进，基于 `docs/innovation-reuse-study.md`）**：
    - **增量 A（已落地只读诊断层）**：已在 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go` 以 Apache-2.0 纯 Go 洁净实现落地（零 schema/写面改动、不替代 `VerifierSpec`/`VerifyTask`，证据见 `08-Implementation-Status.md` §3.30 与 `docs/testing.md` §3.20）。
    - **增量 C（已落地只读诊断层）**：`internal/commandcenter/gitdiagnostics` 提供 Git porcelain v1 `-z` 解析、显式命名空间的 common dir 规范化、完整对象 ID 格式与文件范围/版本对照；`conflict_diagnostics.go` 复用严格状态解析和版本格式校验，对照项目任务及事实处理范围/过期 review。证据见 `08-Implementation-Status.md` §3.31–3.32、`docs/testing.md` §3.21–3.22。没有生产数据采集、API、自动合并或任务状态改变；不将诊断作为批准或权威验收。
-   - **受门控增量 — 增量 B（P0，须先确认 §8）**：可移植恢复证据与跨 Harness 中断恢复评审，须先明确预算耗尽状态转移、断点格式与交接规则后再实施。
+   - **增量 B（已落地只读诊断层，2026-12-05）**：三项 §8 设计决策已由用户确认——预算耗尽沿用现有 `deferred_until`/`failed_retryable` 机制、断点只记录客观证据引用（成果版本/哈希、验收与审查身份、审计事件 ID，不含上下文或文件快照）、跨 Harness 沿用人工接管单写者租约而不自动继承执行。`internal/commandcenter/recovery_evidence.go` 的 `DiagnoseRecoveryEvidence` 与 `Store.TaskRecoveryEvidence` 仅做非权威只读比较，不新增状态/schema/写面，不替代 `VerifierSpec`/`VerifyTask`。证据见 `08-Implementation-Status.md` §3.42、`docs/testing.md` §3.33；MockHarness 真实中断注入、API/写面与跨 Harness 运行时仍未实施。
    - **增量 D（只读能力统计与合成对照 Benchmark 均已落地）**：`Store.ProjectCapabilityStats`（`capability_stats.go`、`capability_evidence.go`）基于持久化任务/成果/验收/审查/执行事实统计样本与证据覆盖，严格排除未校验自述、区分来源与缺失数据；`benchmark/quality_bench.go`（`ccbench -suite quality-gate`）以合成故障工作负载对照“普通编排 vs 契约/证据质量门”，`quality_observations.go` 的 v2 报告保留逐场景覆盖与异常/预期失败，缺样本时比率不可用；两次 40 任务实验复现确定性计数（证据见 `08-Implementation-Status.md` §3.34/§3.36/§3.38、`docs/testing.md` §3.24/§3.26/§3.28）。不自动改写权限、预算、角色或提示词；真实生产统计、远程 CI 与真实模型评估仍待推进。
    - 其余新契约/交接/组织学习**写面**与 §8 未定规则仍属未批准范围，须先取得明确确认。
 

@@ -63,7 +63,7 @@
 2. **主线二（差异化复用演进，只读层优先）**：
    - **增量 A（已落地只读诊断层，2026-12-03）**：已在 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go` 实现契约边界、审查冲突码、验收特异性、无环图投影与证据/来源身份映射的纯 Go 只读诊断（不改 schema、不新增写面、不替代 `VerifierSpec`/`VerifyTask`；见 `08-Implementation-Status.md` §3.30 与 `docs/testing.md` §3.20）。
    - **增量 C（已落地只读诊断层，2026-12-03）**：`internal/commandcenter/gitdiagnostics` 实现 Git porcelain v1 `-z` 解析、显式命名空间下 common-dir 规范化、完整对象 ID 格式校验及文件范围/版本对照；项目层复用严格解析并对照任务/审查事实。合成、真实临时 Git worktree 及项目定向测试通过（见 `08-Implementation-Status.md` §3.31–3.32）。未接入真实工作区采集、API 或调度，不能判定合并安全或修改任务图。
-   - **条件前置 — 增量 B（P0，需先确认 `AGENTS.md` §8）**：可移植恢复证据与跨 Harness 中断恢复评审；必须先由用户确认预算耗尽状态转移、断点格式及上下文/交接规则后再编码，不直接采用 CodexHost LGPL-3.0 源码。
+   - **增量 B（已落地只读诊断层，2026-12-05）**：用户已确认 `AGENTS.md` §8 三项决策——沿用现有预算耗尽状态机制、断点只记录客观证据引用（不含上下文/文件快照）、沿用人工接管单写者租约；`recovery_evidence.go` 仅做非权威只读比较，不新增状态/schema/写面。MockHarness 中断注入、API/写面与跨 Harness 运行时仍未实施，不直接采用 CodexHost LGPL-3.0 源码（见 `08-Implementation-Status.md` §3.42）。
    - **增量 D（只读能力统计与合成对照实验均已落地，2026-12-03）**：`Store.ProjectCapabilityStats` 复用客观事实，输出项目/Agent 样本量、完成率、严格的当前成果证据覆盖率、来源、缺失证据及只读建议（见 `08-Implementation-Status.md` §3.34）；`benchmark/quality_bench.go`（`-suite quality-gate`）完成“契约/证据质量门 vs 普通编排”的合成故障对照实验，量化错误验收率、失效证据检出率、返工、人工介入、重复副作用、恢复耗时、资源成本、失败样本与不可测项（见 `08-Implementation-Status.md` §3.36 与 `docs/testing.md` §3.26）。仍未包含真实模型/生产历史归因，不自动修改权限、预算、角色或提示词。
 
 **明确边界**：避免把开发时间投入完整 IDE、过早重造原生壳或堆积连接器，但不变更既有三端与 API 协议承诺；严格排除 Multica 附加许可源码与 CodexHost LGPL-3.0 源码进入本项目 Apache-2.0 模块；新契约/交接/组织学习**写面**未获确认前不实施。

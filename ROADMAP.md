@@ -57,10 +57,16 @@ invariants, or the open Phase 5–6 release gates:
     Synthetic and real temporary Git worktree tests pass (see
     `08-Implementation-Status.md` §3.31–3.33 and `docs/testing.md` §3.21–3.23).
      No live data acquisition, API, task-graph mutation or merge-safety claim.
-   - **Gated — Increment B (P0, blocked on `AGENTS.md` §8 confirmation)**:
-     Portable recovery evidence and cross-harness handoff evaluation in
-     MockHarness; requires explicit design confirmation on budget-exhausted
-     transitions, checkpoint format, and handoff/context rules before coding.
+   - **Increment B (Landed 2026-12-05, read-only)**:
+     `internal/commandcenter/recovery_evidence.go` provides a non-authoritative
+     comparison of portable before/after objective-evidence points. The user
+     confirmed the three `AGENTS.md` §8 decisions: keep the existing
+     `deferred_until`/`failed_retryable` budget path, persist objective
+     references only (no context or file snapshots), and keep the existing
+     human single-writer take-control lease without automatic execution
+     inheritance. No schema or write surface; MockHarness interruption
+     injection, API and cross-Harness runtime evaluation remain unimplemented
+     (see `08-Implementation-Status.md` §3.42 and `docs/testing.md` §3.33).
    - **Increment D (Read-only stats & synthetic benchmark landed 2026-12-03)**:
      `Store.ProjectCapabilityStats` (`capability_stats.go`,
      `capability_evidence.go`) reports persisted task, artifact, verifier,
