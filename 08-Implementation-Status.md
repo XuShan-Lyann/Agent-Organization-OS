@@ -480,6 +480,13 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **证据**：`TestDiagnoseRecoveryEvidenceAcceptsStableObjectiveReferences`、`TestDiagnoseRecoveryEvidenceRejectsChangedOrUnverifiedArtifact`、`TestDiagnoseRecoveryEvidenceRejectsStaleReviewAndMissingVerification`、`TestDiagnoseRecoveryEvidenceRejectsContextFileSnapshotsAndAgentClaims`、`TestDiagnoseRecoveryEvidenceEnforcesSingleWriterAndBudgetState`、`TestTaskRecoveryEvidenceIsReadOnlyAndObjectiveOnly`、`TestDiagnoseRecoveryEvidenceRejectsUnknownTaskState`、`TestDiagnoseRecoveryEvidenceRequiresAuditReferenceOnInterruption`、`TestTaskRecoveryEvidenceAuditRefsAreSortedAndDeduplicated` 9/9 PASS（3.463s）；`go vet ./internal/commandcenter` 退出 0；`go build ./...` 退出 0；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 退出 0（`internal/commandcenter` 134.156s）。见 `docs/testing.md` §3.33。
 - **未验证/不做**：未接入真实跨 Harness 运行时、MockHarness 中断注入或 API/写面；未验证真实历史证据的可移植性；不新增 schema、依赖、FR 完成项或权限。目标分支远程 CI 与实际浏览器/设备验收仍开放。
 
+## 3.43 目标分支 Go-Linter 格式门禁修复（2026-12-04）
+
+- **远程失败定位**：目标 `main` 提交 `67587a5524…` 的 Build 运行中，Windows smoke、Running Go tests、Front-end、Back-end 均 success，仅 Go-Linter failure。Check run annotations 给出 10 处 `File is not properly formatted (gofumpt)`，全部位于 Command Center 新增/改动文件（`internal/commandcenter/` 八个文件、`controllers/commandcenter.go`、`cmd/cc-local-workbench/main.go`）。另一条 annotation 为 `actions/setup-go@v4` 的 Node.js 20 弃用告警，不是失败原因。
+- **修复**：按 `.golangci.yml` 的 gofumpt-only 配置，用缓存构建的 gofumpt v0.9.1 对 10 个文件应用确定性格式修改：八进制字面量改为 `0o` 前缀、相邻 const/var 声明分组、复合字面量切分逐行、`var status = 500` 改为 `status := 500`。v0.9.1 与 v0.12.0 对失败文件的输出逐字一致；修复后 10 个文件均无剩余差异。无语义、schema、权限或依赖变化。
+- **证据**：`go test ./internal/commandcenter ./controllers ./cmd/cc-local-workbench -tags skipCi -count=1` PASS（`internal/commandcenter` 123.812s）；`go build ./...` 退出 0；`go vet ./internal/commandcenter ./controllers ./cmd/cc-local-workbench` 退出 0。见 `docs/testing.md` §3.34。
+- **未验证**：修复后的远程 Go-Linter 重跑待推送后确认；Target 分支完整 Build 全绿与真实 Chromium 三视口验收仍未完成。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

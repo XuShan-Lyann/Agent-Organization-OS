@@ -117,7 +117,7 @@ func TestObservabilityForwarderDeliversReadOnlyExports(t *testing.T) {
 
 func TestObservabilityForwarderRecordsCollectorFailures(t *testing.T) {
 	fixture := newLocalFixture(t)
-	var status = 500
+	status := 500
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
 	}))

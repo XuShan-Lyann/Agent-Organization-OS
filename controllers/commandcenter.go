@@ -33,11 +33,13 @@ import (
 	"github.com/the-open-agent/openagent/object"
 )
 
-var commandCenterStore *commandcenter.Store
-var commandCenterHandler http.Handler
-var commandCenterMCPHandler http.Handler
-var commandCenterWebhookHandler http.Handler
-var commandCenterA2AHandler http.Handler
+var (
+	commandCenterStore          *commandcenter.Store
+	commandCenterHandler        http.Handler
+	commandCenterMCPHandler     http.Handler
+	commandCenterWebhookHandler http.Handler
+	commandCenterA2AHandler     http.Handler
+)
 
 type commandCenterSessionKey struct{}
 
@@ -55,7 +57,7 @@ func InitCommandCenter() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(location), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(location), 0o700); err != nil {
 		return err
 	}
 	// SSH adapters and HMAC webhooks resolve credentials through a host-held

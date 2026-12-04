@@ -261,8 +261,10 @@ func requireMessageAccess(ctx context.Context, tx *sql.Tx, p Principal, project,
 	return nil
 }
 
-const messageColumns = `m.sequence,m.id,m.project_id,m.task_id,m.message_type,m.actor_id,m.actor_kind,m.trace_id,m.causation_id,m.protocol_version,CASE WHEN r.message_id IS NULL THEN m.text ELSE '' END,CASE WHEN r.message_id IS NULL THEN m.payload ELSE '' END,m.created_at,COALESCE(r.redacted_at,0),COALESCE(r.redacted_by,''),COALESCE(r.reason,'')`
-const messageSource = ` FROM cc_message m LEFT JOIN cc_message_redaction r ON r.tenant_id=m.tenant_id AND r.project_id=m.project_id AND r.message_id=m.id`
+const (
+	messageColumns = `m.sequence,m.id,m.project_id,m.task_id,m.message_type,m.actor_id,m.actor_kind,m.trace_id,m.causation_id,m.protocol_version,CASE WHEN r.message_id IS NULL THEN m.text ELSE '' END,CASE WHEN r.message_id IS NULL THEN m.payload ELSE '' END,m.created_at,COALESCE(r.redacted_at,0),COALESCE(r.redacted_by,''),COALESCE(r.reason,'')`
+	messageSource  = ` FROM cc_message m LEFT JOIN cc_message_redaction r ON r.tenant_id=m.tenant_id AND r.project_id=m.project_id AND r.message_id=m.id`
+)
 
 func scanMessage(row rowScanner) (Message, error) {
 	var m Message

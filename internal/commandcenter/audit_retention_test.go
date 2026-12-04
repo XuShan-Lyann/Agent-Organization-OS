@@ -328,7 +328,7 @@ func TestMCPCallArchiveExportAndVerifiedPurge(t *testing.T) {
 
 	// Tampered cold file must fail verification before deleting any database rows.
 	tamperedPath := filepath.Join(t.TempDir(), "tampered.ndjson")
-	if err := os.WriteFile(tamperedPath, append(rawCold, []byte("\n")...), 0600); err != nil {
+	if err := os.WriteFile(tamperedPath, append(rawCold, []byte("\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stdout.Reset()

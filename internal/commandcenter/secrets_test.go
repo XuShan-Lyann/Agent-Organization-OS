@@ -30,7 +30,7 @@ import (
 func writeSecretDocument(t *testing.T, dir, reference, body string) string {
 	t.Helper()
 	scopeDir := filepath.Join(dir, "org-a", "workspace")
-	if err := os.MkdirAll(scopeDir, 0700); err != nil {
+	if err := os.MkdirAll(scopeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(scopeDir, reference+".json")
@@ -95,8 +95,12 @@ func TestDirectorySecretResolverIsolatesScopesAndRejectsUnsafeReferences(t *test
 		t.Fatalf("safe reference rejected: %v", err)
 	}
 	for _, brokenScope := range []SecretScope{
-		{}, {TenantID: "org-a"}, {TenantID: "org-a", WorkspaceID: "workspace"}, {TenantID: "", WorkspaceID: "workspace", ActorID: "operator"},
-		{TenantID: "org-a", WorkspaceID: "", ActorID: "operator"}, {TenantID: "org-a", WorkspaceID: "workspace", ActorID: ""},
+		{},
+		{TenantID: "org-a"},
+		{TenantID: "org-a", WorkspaceID: "workspace"},
+		{TenantID: "", WorkspaceID: "workspace", ActorID: "operator"},
+		{TenantID: "org-a", WorkspaceID: "", ActorID: "operator"},
+		{TenantID: "org-a", WorkspaceID: "workspace", ActorID: ""},
 		{TenantID: "bad id", WorkspaceID: "workspace", ActorID: "operator"},
 	} {
 		if _, err := resolver.Resolve(ctx, brokenScope, "safe"); err == nil {

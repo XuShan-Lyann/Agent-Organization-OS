@@ -30,8 +30,10 @@ import (
 	"strings"
 )
 
-const A2APrefix = HostPrefix + "/a2a"
-const A2AProtocolVersion = "a2a-draft/1.0"
+const (
+	A2APrefix          = HostPrefix + "/a2a"
+	A2AProtocolVersion = "a2a-draft/1.0"
+)
 
 // AgentCard describes one workspace team as a governed composite agent for
 // external A2A-compatible discovery. It never exposes credentials, local paths,

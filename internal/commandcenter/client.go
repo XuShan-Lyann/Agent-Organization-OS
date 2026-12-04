@@ -451,7 +451,7 @@ func runArchiveExportCLI(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	defer store.Close()
 
-	file, err := os.OpenFile(*outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	file, err := os.OpenFile(*outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

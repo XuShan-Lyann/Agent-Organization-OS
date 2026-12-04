@@ -236,7 +236,7 @@ func run() error {
 		return err
 	}
 	defer listener.Close()
-	if err := os.MkdirAll(filepath.Dir(*dataPath), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*dataPath), 0o700); err != nil {
 		return err
 	}
 	db, err := sql.Open("sqlite", *dataPath)

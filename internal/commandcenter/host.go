@@ -29,9 +29,11 @@ import (
 	"strings"
 )
 
-const HostPrefix = "/api/command-center"
-const MCPPath = HostPrefix + "/mcp"
-const MaxHostBodyBytes int64 = 64 << 10
+const (
+	HostPrefix             = "/api/command-center"
+	MCPPath                = HostPrefix + "/mcp"
+	MaxHostBodyBytes int64 = 64 << 10
+)
 
 var ErrHostBodyTooLarge = errors.New("host request body too large")
 

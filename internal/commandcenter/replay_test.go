@@ -264,8 +264,13 @@ func TestReplayValidationAndAuthorization(t *testing.T) {
 	_, err = s.Replay(ctx, outsider, "demo", ReplayRequest{})
 	requireError(t, err, ErrDenied)
 	for _, in := range []ReplayRequest{
-		{After: -1}, {Through: -1}, {MessageAfter: -1}, {MessageThrough: -1},
-		{Limit: -1}, {Limit: MaxReplayFrames + 1}, {Task: "bad id"},
+		{After: -1},
+		{Through: -1},
+		{MessageAfter: -1},
+		{MessageThrough: -1},
+		{Limit: -1},
+		{Limit: MaxReplayFrames + 1},
+		{Task: "bad id"},
 	} {
 		_, err := s.Replay(ctx, operator, "demo", in)
 		requireError(t, err, ErrInvalid)

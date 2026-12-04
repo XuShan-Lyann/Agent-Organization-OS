@@ -580,6 +580,22 @@ go test -vet=off ./... -tags skipCi -count=1 -p 1
 - 实测：新增测试 9/9 PASS（3.463s）；`go vet ./internal/commandcenter` 退出 0；`go build ./...` 退出 0；全仓 CI 等价 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 退出 0（`internal/commandcenter` 134.156s、`routers` 11.463s、`internal/teamtemplate` 4.442s）。
 - 未验证：未运行 `-race`、真实浏览器矩阵、远程 CI、MockHarness 真实中断注入或跨 Harness 运行时；未接入 API/写面，不把只读诊断当作恢复执行或权威验收。
 
+## 3.34 目标分支 Go-Linter gofumpt 格式回归（2026-12-04）
+
+目标 `main` 提交 `67587a5524…` 的 Build 中 Go-Linter failure，annotations 为 10 处 gofumpt 格式问题；其余四个验证 Job 均 success。按 `.golangci.yml`（version 2，仅启用 gofumpt formatter）执行确定性格式修复。
+
+```bash
+gofumpt -w <10 files>          # CI 等价：golangci-lint v2.11.4 --config .golangci.yml
+gofumpt -d <10 files>          # 修复后无差异
+go test ./internal/commandcenter ./controllers ./cmd/cc-local-workbench -tags skipCi -count=1
+go build ./...
+go vet ./internal/commandcenter ./controllers ./cmd/cc-local-workbench
+```
+
+- 修复内容仅为格式：八进制字面量 `0700`/`0600` → `0o700`/`0o600`，相邻 const/var 声明合并为分组，长复合字面量按元素逐行，`var status = 500` → `status := 500`。gofumpt v0.9.1 与 v0.12.0 输出逐字一致。
+- 实测：10 个文件 `gofumpt -d` 无剩余差异；受影响包测试 PASS（`internal/commandcenter` 123.812s，`cmd/cc-local-workbench` 0.386s，`controllers` 无测试文件）；`go build ./...` 与 `go vet` 均退出 0。
+- 未验证：修复后远程 Go-Linter 重跑待推送确认；真实 Chromium 三视口与 Linux `-race` 远程证据仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
