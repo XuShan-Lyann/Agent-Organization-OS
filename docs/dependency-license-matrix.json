@@ -533,16 +533,6 @@
       "direct": false
     },
     {
-      "path": "github.com/decred/dcrd/dcrec/secp256k1/v4",
-      "version": "v4.2.1-0.20230921164230-9754217aff8e",
-      "license": "ISC",
-      "license_files": [
-        "LICENSE"
-      ],
-      "notice": false,
-      "direct": false
-    },
-    {
       "path": "github.com/denisenkom/go-mssqldb",
       "version": "v0.10.0",
       "license": "BSD-3-Clause",
