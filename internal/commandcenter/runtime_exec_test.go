@@ -225,6 +225,50 @@ func TestExecutionReplayWhileRunningDoesNotStartTwice(t *testing.T) {
 	}
 }
 
+func TestTaskExecutionIdleGate(t *testing.T) {
+	fixture := newLocalFixture(t)
+	s := fixture.store
+	check := func(want error) {
+		t.Helper()
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := s.requireTaskExecutionIdle(ctx, tx, operator, "demo", fixture.task.ID); err != want {
+			t.Fatalf("idle gate=%v, want %v", err, want)
+		}
+	}
+	check(nil)
+	// Exercise the admission predicate on synthetic storage/handle states;
+	// no adapter is dispatched and no task is recovered or reassigned.
+	const executionID = "fixture-execution"
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO cc_execution(tenant_id,workspace_id,project_id,task_id,adapter_id,id,state,exit_code,output,output_truncated,duration_ms,requested_by,created_at,started_at) VALUES(?,?,?,?,?,?,?,0,'',0,0,?,1,1)`,
+		operator.TenantID, DefaultWorkspace, "demo", fixture.task.ID, fixture.adapter.ID, executionID, ExecutionRunning, "mock_harness:"+mock.ActorID); err != nil {
+		t.Fatal(err)
+	}
+	check(ErrBusy)
+	if _, err := s.db.ExecContext(ctx, `UPDATE cc_execution SET state=? WHERE id=?`, ExecutionCancelled, executionID); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	if s.running == nil {
+		s.running = make(map[string]*runningExecution)
+	}
+	s.running[executionID] = &runningExecution{done: make(chan struct{})}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, executionID)
+		s.mu.Unlock()
+	}()
+	check(ErrBusy)
+	s.mu.Lock()
+	delete(s.running, executionID)
+	s.mu.Unlock()
+	check(nil)
+}
+
 func TestLocalExecutionCompletionTerminatesDescendants(t *testing.T) {
 	fixture := newLocalFixture(t)
 	marker := filepath.Join(t.TempDir(), "child.pid")

@@ -271,7 +271,7 @@ The supported methods are `initialize` (negotiating `2025-06-18`, `2025-03-26` o
   - `GET /api/command-center/a2a/tasks/{project}/{task}` (`read`): retrieves composite task state alongside submitted deliverables.
   - `GET /api/command-center/a2a/projects/{project}/replay` (`read`): returns the same bounded, zero-side-effect reconstruction as the host replay route under an `a2a-draft/1.0` envelope. Query keys are restricted to `task`, `after`, `through`, `message_after`, `message_through` and `limit`; repeated values, unknown keys, foreign-workspace projects and missing read scope are rejected and audited.
   - `GET /api/command-center/a2a/projects/{project}/attention` (`read`): returns the same attention projection as MCP and the host route, accepting only `limit`; an unknown or repeated query key is 400 and an anonymous call is 401.
-- **CLI (`cmd/ccctl`)**: Zero-dependency Go CLI (`CC_BASE_URL`, `CC_TOKEN`) wrapping MCP and A2A composite team endpoints (`agent-card`, `workspace`, `projects`, `graph`, `task-create`, `task-get`, `message-send`, `events`, `facts`, `capability-stats`, `recovery-evidence`).
+- **CLI (`cmd/ccctl`)**: Zero-dependency Go CLI (`CC_BASE_URL`, `CC_TOKEN`) wrapping all MCP and A2A composite team endpoints (`agent-card`, `workspace`, `projects`, `graph`, `task-create`, `task-get`, `deliverables`, `message-send`, `messages`, `events`, `replay`, `traces`, `metrics`, `attention`, `facts`, `capability-stats`, `recovery-evidence`).
 
 ## Client SDKs
 

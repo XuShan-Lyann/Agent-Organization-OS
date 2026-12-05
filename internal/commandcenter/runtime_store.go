@@ -87,7 +87,10 @@ func (s *Store) RegisterAdapter(ctx context.Context, p Principal, key, workspace
 		if err := requireWorkspace(ctx, tx, p, workspace, writePermission); err != nil {
 			return err
 		}
-		return requireWorkspaceActive(ctx, tx, p, workspace)
+		if err := requireWorkspaceActive(ctx, tx, p, workspace); err != nil {
+			return err
+		}
+		return evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionAdapterRegister, PolicyEvalContext{AdapterKind: normalized.Kind})
 	}, func(tx *sql.Tx) (Adapter, error) {
 		present, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_adapter WHERE tenant_id=? AND workspace_id=? AND id=?)`, p.TenantID, workspace, normalized.ID)
 		if err != nil {
@@ -297,10 +300,10 @@ func (s *Store) probeAdapter(ctx context.Context, p Principal, adapter Adapter) 
 
 // executionStart is the committed pre-execution state.
 type executionStart struct {
-	Execution      Execution
-	Adapter        Adapter
-	Plan           adapterPlan
-	countTaskToday bool
+	Execution Execution
+	Adapter   Adapter
+	Plan      adapterPlan
+	timeout   time.Duration
 	// release returns the adapter and subscription concurrency slots. It is nil
 	// for an idempotent receipt replay, which starts no work.
 	release func()
@@ -346,6 +349,35 @@ func (s *Store) durableExecutionState(ctx context.Context, id string) (Execution
 	return state, err
 }
 
+// requireTaskExecutionIdle guards a new claim or an expired-lease recovery.
+// A cancellation row may already be terminal while its local runner is still
+// stopping. Neither that row nor a live execution is an admission grant.
+func (s *Store) requireTaskExecutionIdle(ctx context.Context, tx *sql.Tx, p Principal, project, task string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id,state FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND state IN (?,?)`,
+		p.TenantID, project, task, ExecutionRunning, ExecutionCancelled)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var state ExecutionState
+		if err := rows.Scan(&id, &state); err != nil {
+			return err
+		}
+		if state == ExecutionRunning {
+			return ErrBusy
+		}
+		s.mu.Lock()
+		tracked := s.running[id] != nil
+		s.mu.Unlock()
+		if tracked {
+			return ErrBusy
+		}
+	}
+	return rows.Err()
+}
+
 // Execute runs one bounded, synchronous command for the lease-owning mock. The
 // operation is at-most-once: a committed receipt is returned on replay and the
 // command is never started twice. A partial unique index allows only one
@@ -373,9 +405,16 @@ func (s *Store) Execute(ctx context.Context, p Principal, key, project, task str
 	if err != nil {
 		return Execution{}, err
 	}
+	// A receipt replay is a read of committed state, not a runtime action.
+	// Keep the entire runner lifecycle and its cancellation registry exclusive
+	// to newly admitted work.
+	if started.Plan.kind == "" {
+		return started.Execution, nil
+	}
 	if started.release != nil {
 		defer started.release()
 	}
+	timeout = min(timeout, started.timeout)
 	// The credential scope is bound to the principal and the durable execution's
 	// workspace, so a moved or re-scoped adapter cannot read another scope's
 	// material mid-flight.
@@ -388,21 +427,21 @@ func (s *Store) Execute(ctx context.Context, p Principal, key, project, task str
 // transaction. The pool connection is released before a caller waits on the
 // adapter queue; callers re-check the values in their main transaction and
 // reject concurrent configuration changes with ErrConflict.
-func (s *Store) adapterSlotLimits(ctx context.Context, p Principal, project, adapterID string) (int, int, error) {
+func (s *Store) adapterSlotLimits(ctx context.Context, p Principal, project, adapterID string) (string, int, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
 	defer tx.Rollback()
 	workspace, err := projectWorkspace(ctx, tx, p, project)
 	if err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
 	adapter, err := readAdapter(ctx, tx, p, workspace, adapterID)
 	if err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
-	return adapter.Capabilities.MaxConcurrency, adapter.Capabilities.QueueDepth, nil
+	return workspace, adapter.Capabilities.MaxConcurrency, adapter.Capabilities.QueueDepth, nil
 }
 
 // executionReceipt returns a committed execution result for an identical
@@ -447,14 +486,13 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	// A bounded adapter queue wait must not hold the single SQLite connection.
 	// Acquire the slot before the main transaction; any later failure releases
 	// it through the deferred guard below.
-	adapterLimit, adapterDepth, limitErr := s.adapterSlotLimits(ctx, p, project, request.AdapterID)
-	adapterRelease := func() {}
-	if limitErr == nil {
-		var err error
-		adapterRelease, err = s.acquireAdapterSlot(ctx, request.AdapterID, adapterLimit, adapterDepth)
-		if err != nil {
-			return executionStart{}, err
-		}
+	slotWorkspace, adapterLimit, adapterDepth, err := s.adapterSlotLimits(ctx, p, project, request.AdapterID)
+	if err != nil {
+		return executionStart{}, err
+	}
+	adapterRelease, err := s.acquireAdapterSlot(ctx, p.TenantID, slotWorkspace, request.AdapterID, adapterLimit, adapterDepth)
+	if err != nil {
+		return executionStart{}, err
 	}
 	subRelease := func() {}
 	handoff := false
@@ -520,8 +558,14 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	if err != nil {
 		return executionStart{}, err
 	}
-	if limitErr == nil && (adapter.Capabilities.MaxConcurrency != adapterLimit || adapter.Capabilities.QueueDepth != adapterDepth) {
+	if workspace != slotWorkspace || adapter.Capabilities.MaxConcurrency != adapterLimit || adapter.Capabilities.QueueDepth != adapterDepth {
 		return executionStart{}, ErrConflict
+	}
+	if err := evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionExecutionStart, PolicyEvalContext{
+		BudgetCents: t.Budget,
+		AdapterKind: adapter.Kind,
+	}); err != nil {
+		return executionStart{}, err
 	}
 	if err := checkAdapterAdmissible(adapter, s.now().Unix()); err != nil {
 		return executionStart{}, err
@@ -551,15 +595,20 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 			return executionStart{}, err
 		}
 	}
-	subLimit, countTaskToday, err := checkSubscriptionAdmissionInTx(ctx, tx, p.TenantID, workspace, project, task, adapter, s.now())
-	if err != nil {
-		return executionStart{}, err
-	}
 	id, err := newID()
 	if err != nil {
 		return executionStart{}, err
 	}
-	now := s.now().Unix()
+	_, requestedTimeout, _, err := normalizeExecutionRequest(request)
+	if err != nil {
+		return executionStart{}, err
+	}
+	admittedAt := s.now()
+	subLimit, timeout, err := reserveSubscriptionAdmissionInTx(ctx, tx, p.TenantID, workspace, project, task, adapter, "execution", id, requestedTimeout, admittedAt)
+	if err != nil {
+		return executionStart{}, err
+	}
+	now := admittedAt.Unix()
 	pending := Execution{
 		ID: id, WorkspaceID: workspace, ProjectID: project, TaskID: task, AdapterID: adapter.ID,
 		State: ExecutionRunning, RequestedBy: string(p.Kind) + ":" + p.ActorID, CreatedAt: now, StartedAt: now,
@@ -598,7 +647,7 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 		return executionStart{}, err
 	}
 	handoff = true
-	return executionStart{Execution: pending, Adapter: adapter, Plan: plan, countTaskToday: countTaskToday, release: release}, nil
+	return executionStart{Execution: pending, Adapter: adapter, Plan: plan, timeout: timeout, release: release}, nil
 }
 
 func isUniqueViolation(err error) bool {
@@ -658,6 +707,12 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 	if err != nil {
 		return Execution{}, err
 	}
+	// Even when cancellation already committed the execution's terminal state,
+	// settle its original admission exactly once using the observed outcome.
+	// An unknown/crashed outcome retains its conservative reservation.
+	if err := settleSubscriptionAdmissionInTx(base, tx, p.TenantID, final.WorkspaceID, started.Adapter.SubscriptionID, "execution", final.ID, contract.Usage, outcome.Duration.Milliseconds(), contract.State == ExecutionQuotaExhausted || contract.State == ExecutionAuthRequired); err != nil {
+		return Execution{}, err
+	}
 	if affected == 0 {
 		// A concurrent cancel already recorded a terminal state. Keep it and
 		// report what the platform recorded, not what this goroutine observed.
@@ -667,13 +722,6 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 		}
 		final = stored
 	} else {
-		// Attribute usage to the day the execution was admitted, not the day
-		// it happened to finish, so a cross-midnight run cannot consume two
-		// daily windows.
-		admittedAt := time.Unix(started.Execution.CreatedAt, 0).UTC()
-		if err := recordSubscriptionUsageInTx(base, tx, p.TenantID, final.WorkspaceID, started.Adapter.SubscriptionID, final.Usage, final.DurationMS, started.countTaskToday, admittedAt); err != nil {
-			return Execution{}, err
-		}
 		switch {
 		case final.State == ExecutionAuthRequired:
 			if _, err := tx.ExecContext(base, `UPDATE cc_adapter SET health=?, health_detail=?, health_error_class=?, health_retry_after=?, health_checked_at=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND id=?`, HealthAuthRequired, healthDetail(final.Error), "auth_required", 0, nowUnix, nowUnix, p.TenantID, final.WorkspaceID, started.Adapter.ID); err != nil {

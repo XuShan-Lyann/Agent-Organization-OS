@@ -57,7 +57,7 @@
 阶段 5–6 仍以关闭 [ROADMAP.md](ROADMAP.md) 的近端发布门禁为第一优先级；同时按 [创新与模块复用调研](docs/innovation-reuse-study.md) 以“只读优先、洁净 Apache-2.0、零破坏现有不变量”的原则推进 Agent Organization OS 差异化增量：
 
 1. **主线一（P0，发布前门禁收口）**：
-   - 在目标分支同一候选提交跑通远程 GitHub Actions（Linux 全包 `-race`、Python 3.12 wheel 离线打包、`command-center-browser.yml` 三视口真实 Chromium 渲染矩阵）。截至 2026-12-04，`a329f7d4` 已确认 Build/SDK/浏览器/依赖审计同 SHA 全绿；元数据对账与具名 runner 事件复算亦通过（`08-Implementation-Status.md` §3.47–3.48）。后续新候选仍需相同验收；真实设备、低权限 OS 与外部部署门禁不因此关闭。
+   - 在目标分支同一候选提交跑通远程 GitHub Actions（Linux 全包 `-race`、Python 3.12 wheel 离线打包、`command-center-browser.yml` 三视口真实 Chromium 渲染矩阵）。截至 2026-12-04，`a329f7d4` 已确认 Build/SDK/浏览器/依赖审计同 SHA 全绿；元数据对账与具名 runner 事件复算亦通过（`08-Implementation-Status.md` §3.47–3.48）。2026-12-05 本地进一步将依赖审计纳入 `main`/`master` 每次 push 和所有 PR 的无路径过滤触发契约（见 §3.52）；后续新候选仍需相同远程验收，真实设备、低权限 OS 与外部部署门禁不因此关闭。
    - 完成独立 OS 用户/容器隔离、人工登录恢复与锁定版本兼容性验收，再开放真实 CLI/SSH 执行环境。
    - 完成外部 Connector/OTLP 联调、包发布决策，以及 Web/PWA 与原生端壳范围确认。
 2. **主线二（差异化复用演进，只读层优先）**：

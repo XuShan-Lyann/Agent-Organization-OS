@@ -78,7 +78,7 @@ func TestDiagnoseRecoveryEvidenceRejectsStaleReviewAndMissingVerification(t *tes
 	stale := base
 	stale.Review = &RecoveryReviewRef{ArtifactVersion: 0, ArtifactHash: "sha256:old", Approved: true}
 	report := DiagnoseRecoveryEvidence(RecoveryEvidenceInput{Before: base, After: stale})
-	if report.Passed || !hasRecoveryFinding(report, FindingRecoveryStaleReview) {
+	if report.Passed || report.ObjectiveReady || !hasRecoveryFinding(report, FindingRecoveryStaleReview) {
 		t.Fatalf("stale review report = %+v", report)
 	}
 
@@ -185,6 +185,9 @@ func TestTaskRecoveryEvidenceIsReadOnlyAndObjectiveOnly(t *testing.T) {
 	if before.TaskState != running.State || before.TaskVersion != running.Version {
 		t.Fatalf("snapshot = %+v, want state/version %s/%d", before, running.State, running.Version)
 	}
+	if before.SchemaVersion != RecoveryEvidenceSchema || before.ProjectID != "demo" || before.TaskID != running.ID || before.SideEffects || before.Authority != DiagnosticAuthorityNonAuthoritative || before.ArtifactVersion != 0 || before.AuditRefs == nil {
+		t.Fatalf("snapshot contract = %+v", before)
+	}
 	if before.ContextText != "" || len(before.FileSnapshot) != 0 || before.AgentClaimInObjective {
 		t.Fatalf("snapshot contains forbidden payload: %+v", before)
 	}
@@ -204,6 +207,14 @@ func TestTaskRecoveryEvidenceIsReadOnlyAndObjectiveOnly(t *testing.T) {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("snapshot leaks %q: %s", forbidden, raw)
 		}
+	}
+	// Both authorized readers observe the same control fact, while the
+	// underlying session-control lease remains private to its owner.
+	taken := mustTask(t)(s.TakeControl(ctx, operator, "recovery-contract-handoff", "demo", running.ID, HandoffRequest{Version: running.Version, Reason: "inspect fixture"}))
+	ownerPoint := okVal[RecoveryEvidencePoint](t)(s.TaskRecoveryEvidence(ctx, operator, "demo", taken.ID))
+	viewerPoint := okVal[RecoveryEvidencePoint](t)(s.TaskRecoveryEvidence(ctx, viewer, "demo", taken.ID))
+	if !ownerPoint.ControlHeld || !viewerPoint.ControlHeld || ownerPoint.ControlOwner != operator.ActorID || viewerPoint.ControlOwner != operator.ActorID {
+		t.Fatalf("inconsistent control facts: owner=%+v viewer=%+v", ownerPoint, viewerPoint)
 	}
 }
 
@@ -432,7 +443,7 @@ func TestMockHarnessCrossHarnessRecoveryPreservesPortableObjectiveReferences(t *
 	if driftReport.Passed {
 		t.Fatalf("driftReport unexpectedly passed: %+v", driftReport)
 	}
-	for _, code := range []string{FindingRecoveryArtifactChanged, FindingRecoveryNoVerification, FindingRecoveryStaleReview} {
+	for _, code := range []string{FindingRecoveryArtifactChanged, FindingRecoveryUnverifiedArtifact, FindingRecoveryNoVerification, FindingRecoveryStaleReview} {
 		if !hasRecoveryFinding(driftReport, code) {
 			t.Fatalf("expected finding %q in %+v", code, driftReport.Findings)
 		}

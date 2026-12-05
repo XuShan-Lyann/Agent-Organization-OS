@@ -18,6 +18,7 @@
 package commandcenter
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,12 +28,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	maxRoleTools             = 32
 	maxRoleIOTerms           = 16
 	maxImportedRoleTemplates = 64
+	// Leave transport headroom under the existing 64 KiB host body cap.
+	maxRoleTemplatePageBytes = 60 << 10
 )
 
 func normalizeRoleTerms(items []string, maxItems, maxBytes int) ([]string, error) {
@@ -43,7 +47,7 @@ func normalizeRoleTerms(items []string, maxItems, maxBytes int) ([]string, error
 	clean := make([]string, 0, len(items))
 	for _, raw := range items {
 		term := strings.TrimSpace(raw)
-		if !validText(term, maxBytes) {
+		if !utf8.ValidString(term) || !validText(term, maxBytes) {
 			return nil, ErrInvalid
 		}
 		if seen[term] {
@@ -58,7 +62,7 @@ func normalizeRoleTerms(items []string, maxItems, maxBytes int) ([]string, error
 func normalizeRoleSpec(name, objective string, tools []string, maxBudget int64, ioContract RoleIOContract) (string, string, []string, string, RoleIOContract, string, error) {
 	cleanName := strings.TrimSpace(name)
 	cleanObjective := strings.TrimSpace(objective)
-	if !validText(cleanName, 200) || !validText(cleanObjective, 2000) || maxBudget < 0 {
+	if !utf8.ValidString(cleanName) || !utf8.ValidString(cleanObjective) || !validText(cleanName, 200) || !validText(cleanObjective, 2000) || maxBudget < 0 {
 		return "", "", nil, "", RoleIOContract{}, "", ErrInvalid
 	}
 	cleanTools, err := normalizeRoleTerms(tools, maxRoleTools, 300)
@@ -547,14 +551,34 @@ func checkAgentMessageRoleInTx(ctx context.Context, tx *sql.Tx, tenantID, projec
 	return nil
 }
 
-// ExportRoleTemplates returns all active workspace agent roles as a portable,
-// read-only template bundle ordered by role id.
+// ExportRoleTemplates returns the first portable page of active workspace
+// roles. Every page fits the import count and host body limits.
 func (s *Store) ExportRoleTemplates(ctx context.Context, p Principal, workspace string) (RoleTemplateBundle, error) {
+	return s.ExportRoleTemplatesPage(ctx, p, workspace, "", 0)
+}
+
+// roleTemplateWireSize uses the same compact JSON encoding as the export
+// response. JSON is not rendered as HTML, so avoid unnecessary HTML escaping
+// that could otherwise turn a legal single role into an oversized page.
+func roleTemplateWireSize(bundle RoleTemplateBundle) (int, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(bundle); err != nil {
+		return 0, err
+	}
+	return buf.Len(), nil
+}
+
+func (s *Store) ExportRoleTemplatesPage(ctx context.Context, p Principal, workspace, after string, limit int) (RoleTemplateBundle, error) {
 	if err := authorize(p, Human); err != nil {
 		return RoleTemplateBundle{}, err
 	}
-	if !validID(workspace) {
+	if !validID(workspace) || (after != "" && !validID(after)) || limit < 0 || limit > maxImportedRoleTemplates {
 		return RoleTemplateBundle{}, ErrInvalid
+	}
+	if limit == 0 {
+		limit = maxImportedRoleTemplates
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -564,18 +588,22 @@ func (s *Store) ExportRoleTemplates(ctx context.Context, p Principal, workspace 
 	if err := requireWorkspace(ctx, tx, p, workspace, readPermission); err != nil {
 		return RoleTemplateBundle{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+agentRoleColumns+` FROM cc_role WHERE tenant_id=? AND workspace_id=? AND active=1 ORDER BY id`, p.TenantID, workspace)
+	rows, err := tx.QueryContext(ctx, `SELECT `+agentRoleColumns+` FROM cc_role WHERE tenant_id=? AND workspace_id=? AND active=1 AND id>? ORDER BY id LIMIT ?`, p.TenantID, workspace, after, limit+1)
 	if err != nil {
 		return RoleTemplateBundle{}, err
 	}
 	defer rows.Close()
-	roles := make([]NewAgentRole, 0)
+	bundle := RoleTemplateBundle{Schema: RoleTemplateSchema, WorkspaceID: workspace, ExportedAt: s.now().Unix(), Roles: make([]NewAgentRole, 0)}
 	for rows.Next() {
+		if len(bundle.Roles) == limit {
+			bundle.HasMore = true
+			break
+		}
 		role, err := scanAgentRole(rows)
 		if err != nil {
 			return RoleTemplateBundle{}, err
 		}
-		roles = append(roles, NewAgentRole{
+		entry := NewAgentRole{
 			ID:             role.ID,
 			Name:           role.Name,
 			Objective:      role.Objective,
@@ -585,18 +613,31 @@ func (s *Store) ExportRoleTemplates(ctx context.Context, p Principal, workspace 
 				RequiredInputTerms:  slices.Clone(role.IOContract.RequiredInputTerms),
 				RequiredOutputTerms: slices.Clone(role.IOContract.RequiredOutputTerms),
 			},
-		})
+		}
+		candidate := bundle
+		candidate.Roles = append(candidate.Roles, entry)
+		candidate.HasMore = true
+		candidate.NextAfter = entry.ID
+		size, err := roleTemplateWireSize(candidate)
+		if err != nil {
+			return RoleTemplateBundle{}, err
+		}
+		if size > maxRoleTemplatePageBytes {
+			if len(bundle.Roles) == 0 {
+				return RoleTemplateBundle{}, ErrInvalid
+			}
+			bundle.HasMore = true
+			break
+		}
+		bundle.Roles = candidate.Roles
 	}
 	if err := rows.Err(); err != nil {
 		return RoleTemplateBundle{}, err
 	}
-	return RoleTemplateBundle{
-		Schema:      RoleTemplateSchema,
-		WorkspaceID: workspace,
-		ExportedAt:  s.now().Unix(),
-		SideEffects: false,
-		Roles:       roles,
-	}, nil
+	if bundle.HasMore {
+		bundle.NextAfter = bundle.Roles[len(bundle.Roles)-1].ID
+	}
+	return bundle, nil
 }
 
 type preparedRoleTemplate struct {

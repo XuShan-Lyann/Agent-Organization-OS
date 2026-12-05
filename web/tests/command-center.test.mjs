@@ -1524,7 +1524,10 @@ test("read-only diagnostics and capability endpoints fail closed on authority, s
   };
   const recoveryPoint = {
     schema_version: "openagent.recovery-evidence/v1",
+    project_id: demoProject.id,
     task_id: "task-one",
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
     task_state: "completed",
     task_version: 4,
     artifact_version: 1,
@@ -1574,6 +1577,7 @@ test("read-only diagnostics and capability endpoints fail closed on authority, s
     }
     if (path.endsWith("/recovery-evidence")) {
       if (tamper === "rec-leak") {return json({...recoveryPoint, context_text: "secret"});}
+      if (tamper === "rec-empty") {return json({...recoveryPoint, task_state: "ready", artifact_version: 0, artifact_hash: undefined, verified: false, audit_refs: []});}
       return json(recoveryPoint);
     }
     if (path.endsWith("/recovery-evidence/compare")) {
@@ -1600,6 +1604,9 @@ test("read-only diagnostics and capability endpoints fail closed on authority, s
   assert.equal((await Backend.diagnoseTaskEvidence("org-one", demoProject.id, "task-one", {acceptance_items: [], worker_report: null})).passed, true);
   assert.equal((await Backend.diagnoseProjectConflicts("org-one", demoProject.id, {snapshots: []})).clean, true);
 
+  tamper = "rec-empty";
+  assert.equal((await Backend.taskRecoveryEvidence("org-one", demoProject.id, "task-one")).artifact_version, 0);
+
   for (const mode of ["cap-side-effects", "cap-authority", "cap-claims"]) {
     tamper = mode;
     await assert.rejects(Backend.capabilityStats("org-one", demoProject.id), (error) => error.code === "invalid_response");
@@ -1612,6 +1619,24 @@ test("read-only diagnostics and capability endpoints fail closed on authority, s
   await assert.rejects(Backend.diagnoseTaskEvidence("org-one", demoProject.id, "task-one", {acceptance_items: [], worker_report: null}), (error) => error.code === "invalid_response");
   tamper = "conf-side-effects";
   await assert.rejects(Backend.diagnoseProjectConflicts("org-one", demoProject.id, {snapshots: []}), (error) => error.code === "invalid_response");
+});
+
+test("role template export cursor advances one independently importable page", async (t) => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    seen.push(path);
+    const next = path.endsWith("?after=role-a");
+    return json({schema: "openagent.role-templates/v1", workspace_id: demoWorkspace.id, side_effects: false,
+      roles: [{id: next ? "role-b" : "role-a", name: "Fixture role", objective: "Fixture objective"}],
+      has_more: !next, ...(next ? {} : {next_after: "role-a"})});
+  });
+  const first = await Backend.exportRoleTemplates("org-one", demoWorkspace.id);
+  assert.equal(first.has_more, true);
+  const second = await Backend.exportRoleTemplates("org-one", demoWorkspace.id, undefined, first.next_after);
+  assert.deepEqual(second.roles.map((role) => role.id), ["role-b"]);
+  assert.equal(second.has_more, false);
+  assert.equal(seen.length, 2);
+  assert.ok(seen[1].endsWith("?after=role-a"));
 });
 
 test("role template export and import validate schema, workspace scope, idempotency, and side_effects fail-closed", async (t) => {

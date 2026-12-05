@@ -299,37 +299,106 @@ def _checked_attention(value: Dict[str, Any]) -> Dict[str, Any]:
     return value
 
 
-def _checked_task_facts(value: Dict[str, Any]) -> Dict[str, Any]:
-    if value.get("side_effects") is not False:
+_DIAGNOSTIC_STATES = frozenset({"draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "cancelled", "handoff"})
+_DIAGNOSTIC_AUTHORITY = "diagnostic_only_non_authoritative"
+
+
+def _safe_integer(value: Any, minimum: int) -> bool:
+    return type(value) is int and minimum <= value <= 9007199254740991
+
+
+def _diagnostic_state(value: Any) -> bool:
+    return isinstance(value, str) and value in _DIAGNOSTIC_STATES
+
+
+def _evidence_hash(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _diagnostic_rows(value: Any, what: str) -> List[Dict[str, Any]]:
+    if not isinstance(value, list):
+        raise _invalid(what)
+    return [_as_object(item, what) for item in value]
+
+
+def _checked_task_facts(value: Dict[str, Any], project: str, task: str) -> Dict[str, Any]:
+    if (value.get("side_effects") is not False or value.get("project_id") != project or value.get("task_id") != task
+        or not _diagnostic_state(value.get("task_state")) or not _safe_integer(value.get("task_version"), 1)
+        or not _safe_integer(value.get("generated_at"), 1)):
         raise _invalid("task facts")
-    _as_string(value.get("project_id"), "task facts project_id")
-    _as_string(value.get("task_id"), "task facts task_id")
-    _as_object(value.get("agent_claims"), "task facts agent_claims")
-    _as_object(value.get("harness_events"), "task facts harness_events")
-    _as_object(value.get("objective_evidence"), "task facts objective_evidence")
+    claims = _as_object(value.get("agent_claims"), "task facts agent_claims")
+    harness = _as_object(value.get("harness_events"), "task facts harness_events")
+    evidence = _as_object(value.get("objective_evidence"), "task facts objective_evidence")
+    if claims.get("trust") != "untrusted_agent_claim" or harness.get("trust") != "platform_harness_event" or evidence.get("trust") != "verified_objective_evidence":
+        raise _invalid("task fact trust tiers")
+    flags = [claims.get("truncated", False), harness.get("truncated", False), evidence.get("truncated", False)]
+    if any(not isinstance(flag, bool) for flag in [value.get("truncated", False), *flags]) or value.get("truncated", False) != any(flags):
+        raise _invalid("task facts truncation")
+    if any(item.get("trust") != claims["trust"] for item in _diagnostic_rows(claims.get("artifact_claims"), "artifact claims")):
+        raise _invalid("artifact claims")
+    for item in _diagnostic_rows(claims.get("message_claims"), "message claims"):
+        if item.get("trust") != claims["trust"] or item.get("actor_kind") != "mock_harness" or (item.get("redacted") is True and (item.get("text") or "payload" in item)):
+            raise _invalid("message claims")
+    for item in _diagnostic_rows(harness.get("events"), "harness events"):
+        if item.get("project_id") != project or item.get("task_id") != task or item.get("protocol_version") != PROTOCOL_VERSION or not _safe_integer(item.get("sequence"), 1):
+            raise _invalid("harness events")
+    if any(item.get("trust") != harness["trust"] for item in _diagnostic_rows(harness.get("executions"), "harness executions")):
+        raise _invalid("harness executions")
+    for item in _diagnostic_rows(evidence.get("verified_artifacts"), "verified artifacts"):
+        if item.get("trust") != evidence["trust"] or not isinstance(item.get("digest_matches"), bool) or not _evidence_hash(item.get("hash")):
+            raise _invalid("verified artifacts")
+    _diagnostic_rows(evidence.get("verifications"), "verification records")
+    _diagnostic_rows(evidence.get("reviews"), "review records")
     return value
 
 
-def _checked_capability_stats(value: Dict[str, Any]) -> Dict[str, Any]:
+def _checked_capability_stats(value: Dict[str, Any], project: str) -> Dict[str, Any]:
+    summary = _as_object(value.get("summary"), "capability summary")
     if (
         value.get("side_effects") is not False
-        or value.get("authority") != "diagnostic_only_non_authoritative"
+        or value.get("authority") != _DIAGNOSTIC_AUTHORITY
         or value.get("untrusted_claims_excluded") is not True
+        or value.get("project_id") != project
+        or value.get("statistics_version") != "openagent.capability-stats/v1"
+        or not _safe_integer(value.get("schema_version"), 1)
+        or not _safe_integer(value.get("generated_at"), 1)
+        or not _safe_integer(value.get("min_recommended_samples"), 1)
+        or not _safe_integer(summary.get("total_tasks"), 0)
+        or not isinstance(summary.get("insufficient_sample"), bool)
         or not isinstance(value.get("agents"), list)
         or not isinstance(value.get("advisories"), list)
     ):
         raise _invalid("capability stats")
-    _as_string(value.get("project_id"), "capability stats project_id")
+    _as_string(value.get("workspace_id"), "capability stats workspace_id")
     return value
 
 
-def _checked_recovery_evidence(value: Dict[str, Any]) -> Dict[str, Any]:
-    for forbidden in ("context_text", "file_snapshot", "agent_claim_in_objective"):
+def _checked_recovery_evidence(value: Dict[str, Any], project: str, task: str) -> Dict[str, Any]:
+    for forbidden in ("context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id", "control_lease_id", "lease_id"):
         if forbidden in value:
             raise _invalid("recovery evidence snapshot field")
-    if not isinstance(value.get("verified"), bool) or not isinstance(value.get("control_held"), bool):
+    if (value.get("schema_version") != "openagent.recovery-evidence/v1" or value.get("project_id") != project or value.get("task_id") != task
+        or value.get("side_effects") is not False or value.get("authority") != _DIAGNOSTIC_AUTHORITY
+        or not _diagnostic_state(value.get("task_state")) or not _safe_integer(value.get("task_version"), 1)
+        or not _safe_integer(value.get("artifact_version"), 0) or not isinstance(value.get("verified"), bool)
+        or not isinstance(value.get("control_held"), bool) or not isinstance(value.get("quota_deferred"), bool)):
         raise _invalid("recovery evidence")
-    _as_string(value.get("task_state"), "recovery evidence task_state")
+    if value["artifact_version"] == 0:
+        if value.get("artifact_hash") or value["verified"]:
+            raise _invalid("recovery artifact")
+    elif not _evidence_hash(value.get("artifact_hash")):
+        raise _invalid("recovery artifact")
+    if value["control_held"]:
+        _as_string(value.get("control_owner"), "recovery control owner")
+    elif value.get("control_owner"):
+        raise _invalid("recovery control owner")
+    if not isinstance(value.get("audit_refs"), list) or any(not isinstance(ref, str) or not ref for ref in value["audit_refs"]):
+        raise _invalid("recovery audit references")
+    for key, status in (("verification", "passed"), ("review", "approved")):
+        if key in value:
+            ref = _as_object(value[key], key)
+            if ref.get(status) is not True or ref.get("artifact_version") != value["artifact_version"] or ref.get("artifact_hash") != value.get("artifact_hash"):
+                raise _invalid(key)
     return value
 
 
@@ -415,6 +484,7 @@ class CommandCenterClient:
         dependencies: Optional[List[str]] = None,
         dependency_gates: Optional[Sequence[Mapping[str, str]]] = None,
         max_rounds: Optional[int] = None,
+        draft: bool = False,
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a governed task. The key survives every transport retry."""
@@ -452,6 +522,8 @@ class CommandCenterClient:
             isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or not 1 <= max_rounds <= 100
         ):
             raise CommandCenterError("max_rounds must be 1-100", category="validation", code="validation")
+        if not isinstance(draft, bool):
+            raise CommandCenterError("draft must be a boolean", category="validation", code="validation")
         key = idempotency_key or new_idempotency_key("sdk-task")
         payload: Dict[str, Any] = {
             "project": project,
@@ -469,12 +541,16 @@ class CommandCenterClient:
             payload["dependency_gates"] = normalized_gates
         if max_rounds is not None:
             payload["max_rounds"] = max_rounds
+        if draft:
+            payload["draft"] = True
         body = _as_object(
             self._request("POST", _A2A_PATH + "/tasks", True, payload, {"Idempotency-Key": key}),
             "task creation",
         )
         task = _as_object(body.get("task"), "task creation")
         _as_string(task.get("id"), "task creation")
+        if draft and task.get("state") != "draft":
+            raise _invalid("draft creation")
         return body
 
     def get_task(self, project: str, task_id: str) -> Dict[str, Any]:
@@ -773,20 +849,20 @@ class CommandCenterClient:
         """Read the three-tier fact projection for one task (side-effect free)."""
         if not isinstance(project, str) or not project.strip() or not isinstance(task_id, str) or not task_id.strip():
             raise CommandCenterError("project and task_id are required", category="validation", code="validation")
-        return _checked_task_facts(_as_object(self.call_tool("task.facts", {"project": project, "task": task_id}), "task facts"))
+        return _checked_task_facts(_as_object(self.call_tool("task.facts", {"project": project, "task": task_id}), "task facts"), project, task_id)
 
     def capability_stats(self, project: str) -> Dict[str, Any]:
         """Read non-authoritative capability statistics built from objective persisted facts."""
         if not isinstance(project, str) or not project.strip():
             raise CommandCenterError("project is required", category="validation", code="validation")
-        return _checked_capability_stats(_as_object(self.call_tool("capability_stats.get", {"project": project}), "capability stats"))
+        return _checked_capability_stats(_as_object(self.call_tool("capability_stats.get", {"project": project}), "capability stats"), project)
 
     def recovery_evidence(self, project: str, task_id: str) -> Dict[str, Any]:
         """Read portable objective recovery references for one task (no context or file snapshots)."""
         if not isinstance(project, str) or not project.strip() or not isinstance(task_id, str) or not task_id.strip():
             raise CommandCenterError("project and task_id are required", category="validation", code="validation")
         return _checked_recovery_evidence(
-            _as_object(self.call_tool("recovery_evidence.get", {"project": project, "task": task_id}), "recovery evidence")
+            _as_object(self.call_tool("recovery_evidence.get", {"project": project, "task": task_id}), "recovery evidence"), project, task_id
         )
 
     # -- transport -------------------------------------------------------

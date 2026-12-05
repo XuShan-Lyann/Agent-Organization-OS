@@ -162,7 +162,7 @@ type A2AHandler struct {
 }
 
 func NewA2AHandler(store *Store) *A2AHandler {
-	return &A2AHandler{store: store, limiter: &mcpRateLimiter{}}
+	return &A2AHandler{store: store, limiter: &mcpRateLimiter{store: store, prefix: "a2a:"}}
 }
 
 func (h *A2AHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +207,7 @@ func (h *A2AHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if !h.limiter.allow(token.ID, h.store.now().Unix()) {
+	if !h.limiter.allow(r.Context(), p.TenantID, token.ID, h.store.now().Unix()) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "rate_limit")
 		return
@@ -284,6 +284,7 @@ func (h *A2AHandler) serveCreateTask(w http.ResponseWriter, r *http.Request, p P
 		DependencyGates []DependencyGate `json:"dependency_gates,omitempty"`
 		Budget          int64            `json:"budget"`
 		MaxRounds       int              `json:"max_rounds,omitempty"`
+		Draft           bool             `json:"draft,omitempty"`
 		IdempotencyKey  string           `json:"idempotency_key,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -341,6 +342,7 @@ func (h *A2AHandler) serveCreateTask(w http.ResponseWriter, r *http.Request, p P
 		DependencyGates: in.DependencyGates,
 		Budget:          in.Budget,
 		MaxRounds:       in.MaxRounds,
+		Draft:           in.Draft,
 	})
 	if err != nil {
 		_ = h.store.finishMCPCall(r.Context(), p.TenantID, seq, webhookErrorCode(err))

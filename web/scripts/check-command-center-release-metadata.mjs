@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenAgent Authors. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {readFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {lstatSync, readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
@@ -29,6 +30,12 @@ const requirements = [
     workflow: "command-center-browser", name: "Command Center browser acceptance", events: ["push", "workflow_dispatch"], artifact: "command-center-browser-evidence",
     jobs: {
       "rendered-viewports": ["Require an installed Chromium-family browser", "Install locked frontend dependencies", "Verify fail-closed acceptance evidence parser", "Render all three browser viewports (integration layer)", "Retain browser test evidence"],
+    },
+  },
+  {
+    workflow: "dependency-audit", name: "dependency-audit", events: ["push", "workflow_dispatch"],
+    jobs: {
+      "License matrix and vulnerability gate": ["Verify Beego compensating controls", "Verify generated license matrix is current", "Run govulncheck", "Enforce vulnerability allowlist", "Upload scan output"],
     },
   },
 ];
@@ -98,12 +105,36 @@ function matchArtifact(page, run, candidate, spec, seenIDs) {
   return {name: spec.artifact, id: artifact.id, run_id: run.id, size_in_bytes: artifact.size_in_bytes, digest: artifact.digest};
 }
 
+function verifyArtifactArchive(artifact, artifactsDir) {
+  const filePath = resolve(artifactsDir, `${artifact.name}.zip`);
+  let stats;
+  try {
+    stats = lstatSync(filePath);
+  } catch {
+    fail(artifact.name, `missing archive file ${filePath}`);
+  }
+  if (!stats.isFile() || stats.isSymbolicLink()) {
+    fail(artifact.name, "archive path must be a regular file");
+  }
+  const bytes = readFileSync(filePath);
+  if (bytes.byteLength !== artifact.size_in_bytes) {
+    fail(artifact.name, `archive size mismatch: expected ${artifact.size_in_bytes}, got ${bytes.byteLength}`);
+  }
+  const actualDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  if (actualDigest !== artifact.digest) {
+    fail(artifact.name, `archive digest mismatch: expected ${artifact.digest}, got ${actualDigest}`);
+  }
+  return {...artifact, verified_from_file: true};
+}
+
 // Receives REST run, latest-attempt job and artifact-list responses (or
-// projections preserving every checked field) from the operator.
-// This is an offline consistency check, not
-// authentication of those inputs, a test runner, or artifact byte validation.
+// projections preserving every checked field) from the operator. By default
+// this is an offline metadata consistency check (`artifact_contents_verified: false`).
+// Pass `{artifactsDir}` (or `--artifacts-dir <dir>`) to additionally verify the
+// exact byte length and SHA-256 digest of each downloaded `<name>.zip` file.
 // The existing race/browser JSONL verifiers remain independently mandatory.
-export function verifyReleaseMetadata(manifest) {
+// The dependency-audit run and its gate steps are checked as metadata only.
+export function verifyReleaseMetadata(manifest, options = {}) {
   const input = manifest?.candidate;
   if (!record(manifest) || !record(input) || typeof input.repository !== "string" ||
     !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository) || !["main", "master"].includes(input.branch) ||
@@ -112,8 +143,11 @@ export function verifyReleaseMetadata(manifest) {
   }
   const candidate = {repository: input.repository, branch: input.branch, sha: input.sha};
   if (!Array.isArray(manifest.workflows) || manifest.workflows.length !== requirements.length) {
-    fail("workflows", "require exactly one Build, SDK and browser record");
+    fail("workflows", "require exactly one Build, SDK, browser and dependency-audit record");
   }
+  const artifactsDir = typeof options.artifactsDir === "string" && options.artifactsDir.trim() !== ""
+    ? options.artifactsDir
+    : undefined;
   let repositoryID;
   const runIDs = new Set();
   const jobIDs = new Set();
@@ -134,19 +168,33 @@ export function verifyReleaseMetadata(manifest) {
     if (run.repository.id !== repositoryID) {fail(spec.workflow, "inconsistent repository identity");}
     runIDs.add(run.id);
     const requiredJobs = matchJobs(jobs, run, candidate, spec, jobIDs);
-    if (spec.artifact) {artifacts.push(matchArtifact(artifactPage, run, candidate, spec, artifactIDs));}
+    if (spec.artifact) {
+      const checked = matchArtifact(artifactPage, run, candidate, spec, artifactIDs);
+      artifacts.push(artifactsDir ? verifyArtifactArchive(checked, artifactsDir) : checked);
+    }
     return {workflow: spec.workflow, run_id: run.id, run_attempt: run.run_attempt, event: run.event, required_jobs: requiredJobs};
   });
-  return {schema: "openagent.release-metadata/v1", metadata_consistent: true, artifact_contents_verified: false, candidate, workflows, artifacts};
+  return {
+    schema: "openagent.release-metadata/v2",
+    metadata_consistent: true,
+    artifact_contents_verified: Boolean(artifactsDir && artifacts.length > 0),
+    candidate,
+    workflows,
+    artifacts,
+  };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    if (process.argv.length !== 3) {throw new Error("usage: node check-command-center-release-metadata.mjs <manifest.json|->");}
-    const input = readFileSync(process.argv[2] === "-" ? 0 : process.argv[2], "utf8");
+    const args = process.argv.slice(2);
+    if (args.length !== 1 && (args.length !== 3 || args[1] !== "--artifacts-dir")) {
+      throw new Error("usage: node check-command-center-release-metadata.mjs <manifest.json|-> [--artifacts-dir <dir>]");
+    }
+    const input = readFileSync(args[0] === "-" ? 0 : args[0], "utf8");
     let manifest;
     try {manifest = JSON.parse(input.replace(/^\uFEFF/, ""));} catch {throw new Error("invalid release metadata JSON");}
-    console.log(JSON.stringify(verifyReleaseMetadata(manifest)));
+    const options = args.length === 3 ? {artifactsDir: args[2]} : {};
+    console.log(JSON.stringify(verifyReleaseMetadata(manifest, options)));
   } catch (error) {
     console.error(`Release metadata rejected: ${error.message}`);
     process.exitCode = 1;

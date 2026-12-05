@@ -1,0 +1,86 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import http from "node:http";
+import test from "node:test";
+import { MobileShell, sanitizeDeepLinkPath } from "../src/shell.ts";
+
+function startMockServer(handler) {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+test("MobileShell registers mobile device, polls foreground deliveries, routes deep link, and acks", async () => {
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && req.url === "/v1/workspaces/ws-1/devices") {
+      res.end(JSON.stringify({ id: body.id, workspace_id: "ws-1", actor_id: "user-1", label: body.label, platform: body.platform, created_at: 1, last_seen_at: 1 }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/workspaces/ws-1/devices/mob-1/deliveries?limit=5") {
+      res.end(JSON.stringify({
+        workspace_id: "ws-1",
+        device_id: "mob-1",
+        generated_at: 2,
+        counts: { approval: 0, takeover: 1, alert: 0, total: 1 },
+        items: [{ id: "del-mob-1", project_id: "proj-1", kind: "takeover", reason: "handoff", task_id: "task-9", title: "Take over", state: "handoff", version: 5, actions: ["release_control"], path: "/projects/proj-1/tasks/task-9", updated_at: 2 }],
+        truncated: false,
+        side_effects: false,
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/workspaces/ws-1/devices/mob-1/deliveries/ack") {
+      res.end(JSON.stringify({ device_id: "mob-1", acknowledged: body.ids.length }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+
+  try {
+    const opened = [];
+    const shell = new MobileShell({
+      baseUrl: server.baseUrl,
+      token: "mob-token",
+      workspaceId: "ws-1",
+      deviceId: "mob-1",
+      deviceLabel: "iPhone 16",
+      bridge: {
+        openDeepLink: (p) => { opened.push(p); },
+      },
+    });
+    const device = await shell.register();
+    assert.equal(device.platform, "mobile");
+
+    const deliveries = await shell.onAppForeground(5);
+    assert.equal(deliveries.items.length, 1);
+
+    const safe = await shell.openDeliveryPointer(deliveries.items[0]);
+    assert.equal(safe, "/projects/proj-1/tasks/task-9");
+    assert.deepEqual(opened, ["/projects/proj-1/tasks/task-9"]);
+
+    const ack = await shell.ackDeliveryPointers(["del-mob-1"], "idem-mob-1");
+    assert.equal(ack.acknowledged, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("sanitizeDeepLinkPath rejects external URLs and scheme injections", () => {
+  assert.throws(() => sanitizeDeepLinkPath("https://evil.example/phish"), /unsafe deep link/);
+  assert.throws(() => sanitizeDeepLinkPath("//evil.example/phish"), /unsafe deep link/);
+  assert.throws(() => sanitizeDeepLinkPath("javascript:alert(1)"), /unsafe deep link/);
+  assert.equal(sanitizeDeepLinkPath("/projects/p1/tasks/t1?tab=review"), "/projects/p1/tasks/t1?tab=review");
+});

@@ -429,6 +429,26 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	if version < 31 {
+		for _, query := range strings.Split(subscriptionAdmissionSchema, ";") {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			if _, err := tx.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
+	if version < 32 {
+		for _, query := range strings.Split(sharedQuotaAndPolicySchema, ";") {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			if _, err := tx.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
 	var violations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
 		return err
@@ -987,35 +1007,14 @@ func (s *Store) CreateTask(ctx context.Context, p Principal, key, project string
 	if err := authorize(p, Human); err != nil {
 		return Task{}, err
 	}
-	if !validID(project) || !validID(in.ID) || !validText(in.Title, 300) || !validText(in.Objective, 4000) || !validText(in.Acceptance, 4000) || in.Budget <= 0 || in.MaxAttempts < 0 || in.MaxAttempts > MaxTaskAttempts || in.MaxRounds < 0 || in.MaxRounds > MaxTaskMessageRounds {
+	if !validID(project) {
 		return Task{}, ErrInvalid
 	}
-	gates, depIDs, err := normalizeTaskDependencies(in.ID, in.Dependencies, in.DependencyGates)
+	prepared, err := prepareTaskSpecification(in)
 	if err != nil {
 		return Task{}, err
 	}
-	maxAttempts := in.MaxAttempts
-	if maxAttempts == 0 {
-		maxAttempts = 1
-	}
-	in.MaxAttempts = maxAttempts
-	maxRounds := in.MaxRounds
-	if maxRounds == 0 {
-		maxRounds = DefaultTaskMessageRounds
-	}
-	in.MaxRounds = maxRounds
-	var (
-		verifierSpec *VerifierSpec
-		verifierJSON string
-	)
-	if in.Verifier != nil {
-		normalized, encoded, err := normalizeVerifierSpec(*in.Verifier)
-		if err != nil {
-			return Task{}, err
-		}
-		verifierSpec, verifierJSON = &normalized, encoded
-		in.Verifier = verifierSpec
-	}
+	in = prepared.input
 	return mutate(ctx, s, p, key, "task.create", struct {
 		Project string
 		Task    NewTask
@@ -1023,68 +1022,58 @@ func (s *Store) CreateTask(ctx context.Context, p Principal, key, project string
 		if err := requireProject(ctx, tx, p, project, writePermission); err != nil {
 			return err
 		}
-		return requireProjectActive(ctx, tx, p, project)
+		if err := requireProjectActive(ctx, tx, p, project); err != nil {
+			return err
+		}
+		ws, err := projectWorkspace(ctx, tx, p, project)
+		if err != nil {
+			return err
+		}
+		return evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, ws, PolicyActionTaskCreate, PolicyEvalContext{BudgetCents: in.Budget})
 	}, func(tx *sql.Tx) (Task, error) {
 		if _, err := readTask(ctx, tx, p, project, in.ID); err == nil {
 			return Task{}, ErrConflict
 		} else if !errors.Is(err, ErrNotFound) {
 			return Task{}, err
 		}
-		if verifierSpec != nil && verifierSpec.AdapterCheck != nil {
-			workspace, err := projectWorkspace(ctx, tx, p, project)
-			if err != nil {
-				return Task{}, err
-			}
-			if err := validateVerifierAdapter(ctx, tx, p, workspace, verifierSpec.AdapterCheck); err != nil {
-				return Task{}, err
-			}
+		if err := validateTaskVerifierInTx(ctx, tx, p, project, in.Verifier); err != nil {
+			return Task{}, err
 		}
-		state := Ready
-		for _, gate := range gates {
-			d, err := readTask(ctx, tx, p, project, gate.DependsOn)
-			if err != nil {
-				return Task{}, err
-			}
-			if dependencyConditionUnsatisfiable(gate.Condition, d.State) {
-				return Task{}, ErrConflict
-			}
-			if !dependencyConditionSatisfied(gate.Condition, d.State) {
-				state = Blocked
-			}
+		state, err := taskAdmissionState(ctx, tx, p, project, prepared.gates, in.Draft)
+		if err != nil {
+			return Task{}, err
 		}
-		// Pre-write DAG guard. The public API is create-only, so a cycle cannot
-		// be authored through it; this check catches a graph that is already
-		// cyclic in stored data (legacy rows, manual repair) so a corrupt edge is
-		// never inherited by a new task. A project in that state rejects new
-		// tasks until the bad edge is removed.
-		cyclic, err := dependencyCycle(ctx, tx, p, project, in.ID, depIDs)
+		// Check every new edge before writing it; published edges remain fixed.
+		cyclic, err := dependencyCycle(ctx, tx, p, project, in.ID, prepared.depIDs)
 		if err != nil {
 			return Task{}, err
 		}
 		if cyclic {
 			return Task{}, ErrInvalid
 		}
-		t := Task{ProjectID: project, ID: in.ID, Title: in.Title, Objective: in.Objective, Acceptance: in.Acceptance, State: state, Version: 1, Budget: in.Budget, MaxAttempts: maxAttempts, MaxRounds: maxRounds, Idempotent: in.Idempotent, Verifier: verifierSpec}
+		t := Task{ProjectID: project, ID: in.ID, Title: in.Title, Objective: in.Objective, Acceptance: in.Acceptance, State: state, Version: 1, Budget: in.Budget, MaxAttempts: in.MaxAttempts, MaxRounds: in.MaxRounds, Idempotent: in.Idempotent, Verifier: in.Verifier}
 		idempotentInt := 0
 		if in.Idempotent {
 			idempotentInt = 1
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO cc_task(tenant_id,project_id,id,title,objective,acceptance,state,version,budget,attempt_no,max_attempts,max_rounds,idempotent) VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)`, p.TenantID, project, t.ID, t.Title, t.Objective, t.Acceptance, t.State, t.Version, t.Budget, maxAttempts, maxRounds, idempotentInt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO cc_task(tenant_id,project_id,id,title,objective,acceptance,state,version,budget,attempt_no,max_attempts,max_rounds,idempotent) VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)`, p.TenantID, project, t.ID, t.Title, t.Objective, t.Acceptance, t.State, t.Version, t.Budget, in.MaxAttempts, in.MaxRounds, idempotentInt)
 		if err != nil {
 			return Task{}, err
 		}
-		if verifierSpec != nil {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO cc_task_verifier(tenant_id,project_id,task_id,spec_json,created_at) VALUES(?,?,?,?,?)`, p.TenantID, project, t.ID, verifierJSON, s.now().Unix()); err != nil {
+		if in.Verifier != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO cc_task_verifier(tenant_id,project_id,task_id,spec_json,created_at) VALUES(?,?,?,?,?)`, p.TenantID, project, t.ID, prepared.verifierJSON, s.now().Unix()); err != nil {
 				return Task{}, err
 			}
 		}
-		for _, gate := range gates {
+		for _, gate := range prepared.gates {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO cc_dependency(tenant_id,project_id,task_id,depends_on,condition) VALUES(?,?,?,?,?)`, p.TenantID, project, t.ID, gate.DependsOn, gate.Condition); err != nil {
 				return Task{}, err
 			}
 		}
-		if err := s.reserveNewTask(ctx, tx, p, t); err != nil {
-			return Task{}, err
+		if !in.Draft {
+			if err := s.reserveNewTask(ctx, tx, p, t); err != nil {
+				return Task{}, err
+			}
 		}
 		return t, s.event(ctx, tx, p, project, t.ID, "task.created", t.State, t.Version)
 	})
@@ -1147,7 +1136,7 @@ func (s *Store) transition(ctx context.Context, p Principal, key, project, id, o
 		if err := requireProjectOpen(ctx, tx, p, project); err != nil {
 			return err
 		}
-		if operation == "task.claimed" || operation == "task.started" {
+		if operation == "task.claimed" || operation == "task.started" || operation == "task.published" {
 			return requireProjectActive(ctx, tx, p, project)
 		}
 		return nil
@@ -1198,6 +1187,9 @@ func (s *Store) Claim(ctx context.Context, p Principal, key, project, id string,
 	return s.transition(ctx, p, key, project, id, "task.claimed", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != Ready {
 			return ErrConflict
+		}
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		if t.AssignedClaimant != "" && t.AssignedClaimant != p.ActorID {
 			return ErrDenied
@@ -1346,7 +1338,11 @@ func (s *Store) Cancel(ctx context.Context, p Principal, key, project, id string
 		if t.State == Completed || t.State == Cancelled || t.State == Rejected || t.State == FailedTerminal {
 			return ErrConflict
 		}
-		if err := s.releaseTaskBudget(ctx, tx, p, *t); err != nil {
+		if t.State == Draft {
+			if err := ensureUnallocatedDraft(ctx, tx, p, *t); err != nil {
+				return err
+			}
+		} else if err := s.releaseTaskBudget(ctx, tx, p, *t); err != nil {
 			return err
 		}
 		ids, err := s.cancelTaskExecutions(ctx, tx, p, *t, "cancelled by "+string(p.Kind)+":"+p.ActorID)
@@ -1368,14 +1364,18 @@ func (s *Store) Cancel(ctx context.Context, p Principal, key, project, id string
 }
 
 // RecoverExpired is an explicit human action; it never launches work or
-// automatically replays side effects from an expired record.
+// automatically replays side effects from an expired record. An outstanding
+// execution must settle (or be explicitly cancelled and stopped) first.
 func (s *Store) RecoverExpired(ctx context.Context, p Principal, key, project, id string, in Versioned) (Task, error) {
 	if err := authorize(p, Human); err != nil {
 		return Task{}, err
 	}
-	return s.transition(ctx, p, key, project, id, "task.lease_recovered", in.Version, in, func(_ *sql.Tx, t *Task) error {
+	return s.transition(ctx, p, key, project, id, "task.lease_recovered", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if (t.State != Claimed && t.State != Running) || t.LeaseExpires > s.now().Unix() {
 			return ErrConflict
+		}
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		t.State, t.Claimant, t.LeaseID, t.LeaseExpires = Ready, "", "", 0
 		return nil
@@ -1388,6 +1388,10 @@ func (s *Store) RecoverExpired(ctx context.Context, p Principal, key, project, i
 // would leave the project without a DAG. Callers run this inside the create
 // transaction, before the task row and its edges are inserted.
 func dependencyCycle(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string, dependencies []string) (bool, error) {
+	return dependencyCycleAfter(ctx, tx, p, project, taskID, dependencies, false)
+}
+
+func dependencyCycleAfter(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string, dependencies []string, replaceDraftEdges bool) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT task_id,depends_on FROM cc_dependency WHERE tenant_id=? AND project_id=?`, p.TenantID, project)
 	if err != nil {
 		return false, err
@@ -1398,6 +1402,9 @@ func dependencyCycle(ctx context.Context, tx *sql.Tx, p Principal, project, task
 		var task, dependsOn string
 		if err := rows.Scan(&task, &dependsOn); err != nil {
 			return false, err
+		}
+		if replaceDraftEdges && task == taskID {
+			continue
 		}
 		adjacent[task] = append(adjacent[task], dependsOn)
 	}

@@ -142,12 +142,17 @@ export function createReadOnlyFixtureFetch(origin: string): typeof fetch {
       if (task) {
         const snapshot: RecoveryEvidencePoint = {
           schema_version: "openagent.recovery-evidence/v1",
+          project_id: demoProject.id,
           task_id: task.id,
+          side_effects: false,
+          authority: "diagnostic_only_non_authoritative",
           task_state: task.state,
           task_version: task.version,
-          artifact_version: task.state === "completed" || task.state === "awaiting_review" ? 1 : 0,
+          artifact_version: task.artifact_version ?? 0,
+          artifact_hash: task.artifact_hash || undefined,
           verified: task.state === "completed",
-          control_held: task.state === "handoff",
+          control_held: Boolean(task.control_owner),
+          control_owner: task.control_owner || undefined,
           quota_deferred: Boolean(task.quota_deferred),
           audit_refs: demoSnapshot.events.filter((event) => event.task_id === task.id).map((event) => event.event_id),
         };

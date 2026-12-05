@@ -1,0 +1,121 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import http from "node:http";
+import test from "node:test";
+import { DesktopShell } from "../src/shell.ts";
+import { SurfaceClientError } from "../../shared/src/surface-client.ts";
+
+function startMockServer(handler) {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+test("DesktopShell registers desktop device, navigates webview, polls and acks deliveries", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, idempotency: req.headers["idempotency-key"], body });
+
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && req.url === "/v1/workspaces/ws-1/devices") {
+      res.end(JSON.stringify({ id: body.id, workspace_id: "ws-1", actor_id: "user-1", label: body.label, platform: body.platform, created_at: 1, last_seen_at: 1 }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/workspaces/ws-1/devices/desk-1/deliveries?limit=10") {
+      res.end(JSON.stringify({
+        workspace_id: "ws-1",
+        device_id: "desk-1",
+        generated_at: 2,
+        counts: { approval: 1, takeover: 0, alert: 0, total: 1 },
+        items: [{ id: "del-1", project_id: "proj-1", kind: "approval", reason: "awaiting_review", task_id: "task-1", title: "Review PR", state: "awaiting_review", version: 3, actions: ["approve"], path: "/projects/proj-1/tasks/task-1", updated_at: 2 }],
+        truncated: false,
+        side_effects: false,
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/workspaces/ws-1/devices/desk-1/deliveries/ack") {
+      res.end(JSON.stringify({ device_id: "desk-1", acknowledged: body.ids.length }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+
+  try {
+    const navigated = [];
+    const notified = [];
+    const shell = new DesktopShell({
+      baseUrl: server.baseUrl,
+      token: "secret-bearer-token",
+      workspaceId: "ws-1",
+      deviceId: "desk-1",
+      deviceLabel: "MacBook Pro",
+      bridge: {
+        navigateWebView: (url) => { navigated.push(url); },
+        notifyPointer: (ptr) => { notified.push(ptr); },
+      },
+    });
+
+    const boot = await shell.bootstrap("proj-1");
+    assert.equal(boot.device.platform, "desktop");
+    assert.equal(navigated[0], `${server.baseUrl}/command-center?workspace=ws-1&project=proj-1`);
+
+    const deliveries = await shell.onWindowFocus(10);
+    assert.equal(deliveries.items.length, 1);
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].path, "/projects/proj-1/tasks/task-1");
+
+    const ack = await shell.ackDeliveryPointers(["del-1"], "idem-desk-1");
+    assert.equal(ack.acknowledged, 1);
+    assert.equal(calls[2].idempotency, "idem-desk-1");
+    assert.equal(calls[0].auth, "Bearer secret-bearer-token");
+    assert.equal(shell.buildStreamUrl("proj-1", 42), `${server.baseUrl.replace("http://", "ws://")}/v1/projects/proj-1/stream?after=42`);
+    assert.equal(JSON.stringify(shell.client.describe()).includes("secret-bearer-token"), false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("DesktopShell rejects remote insecure http and surfaces HTTP errors", async () => {
+  assert.throws(
+    () => new DesktopShell({
+      baseUrl: "http://remote.example.com",
+      token: "tok",
+      workspaceId: "ws-1",
+      deviceId: "desk-1",
+      deviceLabel: "Desktop",
+    }),
+    /insecure baseUrl/,
+  );
+
+  const server = await startMockServer((_req, res) => {
+    res.statusCode = 401;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ error: "unauthorized" }));
+  });
+
+  try {
+    const shell = new DesktopShell({
+      baseUrl: server.baseUrl,
+      token: "expired",
+      workspaceId: "ws-1",
+      deviceId: "desk-1",
+      deviceLabel: "Desktop",
+    });
+    await assert.rejects(() => shell.fetchAttention("proj-1"), (err) => err instanceof SurfaceClientError && err.status === 401 && err.code === "unauthorized");
+  } finally {
+    await server.close();
+  }
+});

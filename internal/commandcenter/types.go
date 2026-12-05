@@ -94,6 +94,7 @@ type Principal struct {
 type State string
 
 const (
+	Draft           State = "draft"
 	Blocked         State = "blocked"
 	Ready           State = "ready"
 	Claimed         State = "claimed"
@@ -107,6 +108,16 @@ const (
 	Cancelled       State = "cancelled"
 	Handoff         State = "handoff"
 )
+
+func validTaskState(state State) bool {
+	switch state {
+	case Draft, Blocked, Ready, Claimed, Running, AwaitingReview, Completed, Rejected,
+		FailedRetryable, FailedTerminal, CancelRequested, Cancelled, Handoff:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	MaxTaskAttempts           = 5
@@ -246,6 +257,8 @@ type RoleTemplateBundle struct {
 	ExportedAt  int64          `json:"exported_at,omitempty"`
 	SideEffects bool           `json:"side_effects"`
 	Roles       []NewAgentRole `json:"roles"`
+	HasMore     bool           `json:"has_more"`
+	NextAfter   string         `json:"next_after,omitempty"`
 }
 
 // RoleTemplateImportResult reports the workspace roles created in one atomic import.
@@ -327,6 +340,14 @@ type NewTask struct {
 	MaxRounds       int              `json:"max_rounds,omitempty"`
 	Idempotent      bool             `json:"idempotent,omitempty"`
 	Verifier        *VerifierSpec    `json:"verifier,omitempty"`
+	Draft           bool             `json:"draft,omitempty"`
+}
+
+// DraftTaskUpdate replaces the unpublished specification under an optimistic
+// version. The path owns the task ID; an optional body ID must agree with it.
+type DraftTaskUpdate struct {
+	Version int64 `json:"version"`
+	NewTask
 }
 
 type Dependency struct {
@@ -646,6 +667,7 @@ type ObjectiveEvidenceTier struct {
 	VerifiedArtifacts []VerifiedArtifactFact `json:"verified_artifacts"`
 	Verifications     []VerificationRecord   `json:"verifications"`
 	Reviews           []ReviewRecord         `json:"reviews"`
+	Truncated         bool                   `json:"truncated,omitempty"`
 }
 
 // TaskFactModel separates untrusted agent self-reports, platform/harness events,
@@ -657,6 +679,7 @@ type TaskFactModel struct {
 	TaskVersion       int64                 `json:"task_version"`
 	GeneratedAt       int64                 `json:"generated_at"`
 	SideEffects       bool                  `json:"side_effects"`
+	Truncated         bool                  `json:"truncated,omitempty"`
 	AgentClaims       AgentClaimsTier       `json:"agent_claims"`
 	HarnessEvents     HarnessEventsTier     `json:"harness_events"`
 	ObjectiveEvidence ObjectiveEvidenceTier `json:"objective_evidence"`

@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenAgent Authors. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-export type TaskState = "blocked" | "ready" | "claimed" | "running" | "awaiting_review" | "completed" | "rejected" | "failed_retryable" | "failed_terminal" | "cancel_requested" | "handoff" | "cancelled";
+export type TaskState = "draft" | "blocked" | "ready" | "claimed" | "running" | "awaiting_review" | "completed" | "rejected" | "failed_retryable" | "failed_terminal" | "cancel_requested" | "handoff" | "cancelled";
 export type TaskStateFilter = TaskState | "all";
 export type WorkspaceRole = "owner" | "operator" | "reviewer" | "viewer";
 export type LifecycleState = "active" | "paused" | "archived" | "cancelled";
@@ -759,6 +759,7 @@ export interface ObjectiveEvidenceTier {
   verified_artifacts: VerifiedArtifactFact[];
   verifications: VerificationRecord[];
   reviews: ReviewRecord[];
+  truncated?: boolean;
 }
 
 export interface TaskFactModel {
@@ -768,6 +769,7 @@ export interface TaskFactModel {
   task_version: number;
   generated_at: number;
   side_effects: false;
+  truncated?: boolean;
   agent_claims: AgentClaimsTier;
   harness_events: HarnessEventsTier;
   objective_evidence: ObjectiveEvidenceTier;
@@ -1046,12 +1048,14 @@ export interface ProjectCapabilityReport {
 }
 
 export interface RecoveryVerificationRef {
+  verification_id?: string;
   artifact_version: number;
   artifact_hash: string;
   passed: boolean;
 }
 
 export interface RecoveryReviewRef {
+  reviewer_id?: string;
   artifact_version: number;
   artifact_hash: string;
   approved: boolean;
@@ -1059,7 +1063,10 @@ export interface RecoveryReviewRef {
 
 export interface RecoveryEvidencePoint {
   schema_version: string;
-  task_id?: string;
+  project_id: string;
+  task_id: string;
+  side_effects: false;
+  authority: DiagnosticAuthority;
   task_state: TaskState;
   task_version: number;
   artifact_version: number;
@@ -1213,6 +1220,8 @@ export interface RoleTemplateBundle {
   exported_at?: number;
   side_effects: false;
   roles: NewAgentRole[];
+  has_more?: boolean;
+  next_after?: string;
 }
 
 export interface RoleTemplateImportResult {

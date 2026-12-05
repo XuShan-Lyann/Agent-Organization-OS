@@ -180,12 +180,14 @@ type adapterMetric struct {
 // AdapterBackpressure is a process-local snapshot. Counters are monotonic for
 // rejected and completed waits; active and waiting are instantaneous.
 type AdapterBackpressure struct {
-	AdapterID string `json:"adapter_id"`
-	Active    int    `json:"active"`
-	Waiting   int    `json:"waiting"`
-	Rejected  uint64 `json:"rejected"`
-	Waited    uint64 `json:"waited"`
-	MaxWaitMS int64  `json:"max_wait_ms"`
+	TenantID    string `json:"tenant_id"`
+	WorkspaceID string `json:"workspace_id"`
+	AdapterID   string `json:"adapter_id"`
+	Active      int    `json:"active"`
+	Waiting     int    `json:"waiting"`
+	Rejected    uint64 `json:"rejected"`
+	Waited      uint64 `json:"waited"`
+	MaxWaitMS   int64  `json:"max_wait_ms"`
 }
 
 func (s *Store) adapterMetricLocked(id string) *adapterMetric {
@@ -215,20 +217,34 @@ func (s *Store) Backpressure() []AdapterBackpressure {
 	}
 	for id := range ids {
 		metric := s.adapterMetricLocked(id)
+		parts := strings.SplitN(id, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
 		out = append(out, AdapterBackpressure{
-			AdapterID: id, Active: s.adapterRunning[id], Waiting: s.adapterWaiters[id],
+			TenantID: parts[0], WorkspaceID: parts[1], AdapterID: parts[2], Active: s.adapterRunning[id], Waiting: s.adapterWaiters[id],
 			Rejected: metric.Rejected, Waited: metric.Waited, MaxWaitMS: metric.MaxWaitMS,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].AdapterID < out[j].AdapterID })
+	sort.Slice(out, func(i, j int) bool {
+		return adapterSlotKey(out[i].TenantID, out[i].WorkspaceID, out[i].AdapterID) < adapterSlotKey(out[j].TenantID, out[j].WorkspaceID, out[j].AdapterID)
+	})
 	return out
 }
 
 // acquireAdapterSlot admits one in-flight execution for an adapter. The caller
 // may wait for a bounded queue declared by the adapter; an over-limit or timed
 // out wait is rejected with ErrBusy and never moves task state.
-func (s *Store) acquireAdapterSlot(ctx context.Context, adapterID string, limit, depth int) (func(), error) {
-	return s.acquirePoolSlot(ctx, &s.adapterRunning, &s.adapterWaiters, &s.queueChanged, adapterID, limit, depth, true)
+func adapterSlotKey(tenantID, workspaceID, adapterID string) string {
+	// validID excludes the separator from every component.
+	return tenantID + ":" + workspaceID + ":" + adapterID
+}
+
+func (s *Store) acquireAdapterSlot(ctx context.Context, tenantID, workspaceID, adapterID string, limit, depth int) (func(), error) {
+	if !validID(tenantID) || !validID(workspaceID) || !validID(adapterID) {
+		return nil, ErrInvalid
+	}
+	return s.acquirePoolSlot(ctx, &s.adapterRunning, &s.adapterWaiters, &s.queueChanged, adapterSlotKey(tenantID, workspaceID, adapterID), limit, depth, true)
 }
 
 func (s *Store) acquireSubscriptionSlot(ctx context.Context, subscriptionKey string, limit int) (func(), error) {
@@ -333,8 +349,8 @@ func (s *Store) acquirePoolSlot(ctx context.Context, runningMap, waitersMap *map
 
 // reserveAdapterSlot is the immediate-admission form used by diagnostics and
 // tests; production execution acquisition goes through acquireAdapterSlot.
-func (s *Store) reserveAdapterSlot(adapterID string, limit int) (func(), bool) {
-	release, err := s.acquireAdapterSlot(context.Background(), adapterID, limit, 0)
+func (s *Store) reserveAdapterSlot(tenantID, workspaceID, adapterID string, limit int) (func(), bool) {
+	release, err := s.acquireAdapterSlot(context.Background(), tenantID, workspaceID, adapterID, limit, 0)
 	if err != nil {
 		return nil, false
 	}
@@ -453,6 +469,9 @@ func runLocalWithSecrets(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 	command := exec.CommandContext(ctx, program, argv[1:]...)
 	command.Dir = root
 	command.Env = isolatedEnvironment(runtimeHome)
+	if err := applyOSUserIsolation(command, cfg.Isolation); err != nil {
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+	}
 	output := &boundedBuffer{limit: int(maxOutput)}
 	command.Stdout, command.Stderr = output, output
 	// WaitDelay bounds a child that keeps inherited pipes open after exit.

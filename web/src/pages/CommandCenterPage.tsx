@@ -45,6 +45,7 @@ function scrollToWorkbenchSection(element: HTMLElement | null) {
 
 function statusText(state: TaskState, l: Labels) {
   const labels: Record<TaskState, [string, string]> = {
+    draft: ["Draft", "草稿"],
     blocked: ["Blocked", "等待依赖"], ready: ["Ready", "待处理"], claimed: ["Claimed", "已认领"], running: ["Running", "处理中"],
     awaiting_review: ["Awaiting review", "待验收"], completed: ["Completed", "已完成"], rejected: ["Rejected", "已拒绝"],
     failed_retryable: ["Failed (retryable)", "失败（可重试）"], failed_terminal: ["Failed (terminal)", "失败（终态）"],
@@ -135,6 +136,9 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   const canRetry = task.state === "failed_retryable";
   const canReassign = (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
   const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && task.artifact_version > 0 && Boolean(task.artifact_hash);
+  if (task.state === "draft") {
+    return <DraftTaskPanel key={`${task.id}:${task.version}`} organization={organization} project={project} task={task} graph={graph} disabled={disabled || (project.state ?? "active") !== "active"} l={l} onDone={onDone} />;
+  }
   if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign)) {return null;}
   const cascadeCancelCount = graph && (active || pendingCancel) ? countCascadeCancelDependents(task.id, graph) : 0;
   const key = (kind: string) => `workbench-task:${project.id}:${task.id}:${task.version}:${kind}:${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
@@ -513,7 +517,7 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
             <CardContent className="min-w-0 px-3 sm:px-6">
               <div className="mb-3 grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(110px,auto)]">
                 <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Search tasks", "搜索任务")}<input className={selectClass} value={query} maxLength={200} onChange={(event) => setQuery(event.target.value)} placeholder={l("Title, ID or objective", "标题、编号或目标")} /></label>
-                <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Task status", "任务状态")}<select className={selectClass} value={stateFilter} onChange={(event) => setStateFilter(event.target.value as TaskStateFilter)}><option value="all">{l("All statuses", "全部状态")}</option>{(["blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"] as TaskState[]).map((state) => <option key={state} value={state}>{statusText(state, l)}</option>)}</select></label>
+                <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Task status", "任务状态")}<select className={selectClass} value={stateFilter} onChange={(event) => setStateFilter(event.target.value as TaskStateFilter)}><option value="all">{l("All statuses", "全部状态")}</option>{(["draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"] as TaskState[]).map((state) => <option key={state} value={state}>{statusText(state, l)}</option>)}</select></label>
               </div>
               <p className="mb-3 text-xs text-muted-foreground">{l(`${matching.size} of ${stats.total} tasks · original layers preserved`, `${matching.size}/${stats.total} 项任务 · 保留原始依赖层级`)}</p>
               <div data-testid="task-layers" className="flex min-w-0 flex-col gap-3 pb-2 md:flex-row md:overflow-x-auto">{visibleLayers.map((layer, index) => <React.Fragment key={layer.index}><div className="w-full min-w-0 shrink-0 space-y-2 md:w-[225px]"><div className="flex items-center justify-between text-xs font-medium text-muted-foreground"><span>{l("Layer", "层级")} {layer.index + 1}</span><span>{layer.tasks.length}</span></div>{layer.tasks.map(taskCard)}</div>{index < visibleLayers.length - 1 && <ArrowRight aria-hidden="true" className="mt-14 hidden h-4 w-4 shrink-0 text-muted-foreground/60 md:block" />}</React.Fragment>)}</div>
@@ -528,6 +532,7 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
               {activeTask.verifier && <div className="rounded-md border p-2.5 text-xs"><p className="font-medium">{l("Independent verifier", "独立验收器")}</p><div className="mt-1 space-y-1 text-[11px] text-muted-foreground">{activeTask.verifier.require_artifact_content && <p>{l("Requires uploaded verified artifact content", "需上传并校验成果内容")}{activeTask.verifier.min_artifact_bytes ? ` (≥ ${formatNumber(activeTask.verifier.min_artifact_bytes)} ${l("bytes", "字节")})` : ""}</p>}{activeTask.verifier.required_evidence_terms && activeTask.verifier.required_evidence_terms.length > 0 && <p className="break-words">{l("Required evidence terms", "必需证据词条")}：{activeTask.verifier.required_evidence_terms.join(", ")}</p>}{activeTask.verifier.adapter_check && <p className="break-all font-mono">{activeTask.verifier.adapter_check.adapter_id}: {activeTask.verifier.adapter_check.argv.join(" ")}</p>}</div></div>}
               <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/60 p-3 text-xs"><span className="text-muted-foreground">{l("Task version", "任务版本")}</span><span className="break-all text-right font-mono">{activeTask.version}</span><span className="text-muted-foreground">{l("Usage / budget", "累计消耗 / 预算")}</span><span className="break-all text-right font-mono">{activeTask.usage} / {activeTask.budget}</span>{activeTask.max_attempts !== undefined && <><span className="text-muted-foreground">{l("Attempts", "尝试次数")}</span><span className="break-all text-right font-mono">{activeTask.attempt_no ?? 0} / {activeTask.max_attempts}{activeTask.idempotent ? ` · ${l("idempotent", "幂等")}` : ""}</span></>}{activeTask.assigned_claimant && <><span className="text-muted-foreground">{l("Assigned to", "指定认领者")}</span><span className="break-all text-right font-mono">{activeTask.assigned_claimant}</span></>}{activeTask.failure_reason && <><span className="text-muted-foreground">{l("Last failure", "失败原因")}</span><span className="break-words text-right text-destructive">{activeTask.failure_reason}</span></>}{activeTask.quota_deferred && <><span className="text-muted-foreground">{l("Quota deferral", "配额延迟退回")}</span><span className="break-all text-right font-mono">{l("Retry exemption pending", "待豁免重试")}{activeTask.deferred_until ? ` · ${l("Cooldown until", "冷却至")} ${new Date(activeTask.deferred_until * 1000).toLocaleString()}` : ""}</span></>}</div>
               {taskControls?.(activeTask)}
+              {facts?.truncated && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{l("The fact model is a bounded summary; see the detailed history for omitted records and full output.", "三层事实模型为有界摘要；省略记录与完整输出请查看详细历史。")}</p>}
               <div className="border-t pt-3"><h4 className="mb-2 text-xs font-semibold">{l("Artifact & review history", "成果与审批历史")}</h4>{historyError ? <ErrorNotice error={historyError} l={l} /> : !history ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading history…", "加载历史记录…")}</p> : history.artifacts.length === 0 ? <p className="text-xs text-muted-foreground">{l("No submitted artifacts.", "暂无已提交成果。")}</p> : <div className="space-y-2">{history.artifacts.map((artifact) => {const review = history.reviews.find((item) => item.artifact_version === artifact.version); const verifications = (history.verifications || []).filter((item) => item.artifact_version === artifact.version); const latestVerification = verifications.at(-1); return <div key={artifact.version} className="rounded-md border p-2.5"><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-medium">v{artifact.version}</span><div className="flex flex-wrap items-center gap-1">{latestVerification && <Badge variant="outline">{latestVerification.passed ? l("Verified", "已验收") : l("Verification failed", "验收未通过")}</Badge>}<Badge variant="outline">{review ? review.approved ? l("Approved", "通过") : l("Rejected", "拒绝") : l("Pending", "待验收")}</Badge></div></div><p className="mt-1 break-all font-mono text-[10px] text-muted-foreground" title={artifact.hash}>{artifact.hash}</p>{artifact.content_stored && <p className="mt-1 text-[11px] text-muted-foreground">{l("Verified content stored", "已保存校验内容")} · {formatNumber(artifact.content_size || 0)} {l("bytes", "字节")}</p>}<p className="mt-2 whitespace-pre-wrap break-words text-xs">{artifact.evidence}</p>{latestVerification && <div className="mt-2 space-y-1 border-t pt-2 text-[11px] text-muted-foreground"><p className="font-medium text-foreground">{latestVerification.summary} ({verifications.length})</p>{latestVerification.checks.map((check) => <p key={check.name} className="break-words">{check.passed ? "✓" : "✗"} {check.name}: {check.detail}</p>)}{latestVerification.output && <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-muted/60 p-1.5 font-mono text-[10px]">{latestVerification.output}</pre>}</div>}{review && <p className="mt-2 break-words border-t pt-2 text-xs text-muted-foreground">{review.reason}</p>}</div>;})}</div>}{history && history.revisions.length > 0 && <p className="mt-3 text-[11px] text-muted-foreground">{history.revisions.length} {l("recorded revision requests", "条修订请求")}</p>}</div>
               {(facts || factsError) && <div className="border-t pt-3 space-y-2"><h4 className="text-xs font-semibold">{l("Three-tier fact model", "三层事实验证模型")}</h4>{factsError ? <ErrorNotice error={factsError} l={l} /> : facts && <div className="space-y-2 text-[11px]"><div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("1. Agent self-claims (untrusted)", "1. Agent 自述（未验证）")}</span><Badge variant="outline">{facts.agent_claims.artifact_claims.length + facts.agent_claims.message_claims.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.agent_claims.artifact_claims.length} {l("artifact claims", "条成果自述")} · {facts.agent_claims.message_claims.length} {l("agent messages", "条 Agent 消息")}</p></div><div className="rounded-md border p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("2. Harness & platform events", "2. Harness 与平台事件")}</span><Badge variant="outline">{facts.harness_events.events.length + facts.harness_events.executions.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.harness_events.events.length} {l("events", "条平台事件")} · {facts.harness_events.executions.length} {l("executions", "次执行记录")}</p></div><div className="rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2"><div className="flex items-center justify-between gap-2 font-medium"><span>{l("3. Objective verified evidence", "3. 客观验证证据")}</span><Badge variant="outline">{facts.objective_evidence.verified_artifacts.length + facts.objective_evidence.verifications.length + facts.objective_evidence.reviews.length}</Badge></div><p className="mt-1 text-muted-foreground">{facts.objective_evidence.verified_artifacts.filter((item) => item.digest_matches).length}/{facts.objective_evidence.verified_artifacts.length} {l("digest-verified blobs", "个 SHA-256 实测一致内容")} · {facts.objective_evidence.verifications.filter((item) => item.passed).length}/{facts.objective_evidence.verifications.length} {l("passed verifier checks", "次独立验收通过")} · {facts.objective_evidence.reviews.length} {l("human reviews", "条人工审批")}</p></div></div>}</div>}
               {(recoveryEvidence || recoveryError) && <div className="border-t pt-3 space-y-2"><h4 className="text-xs font-semibold">{l("Objective recovery snapshot", "恢复客观证据快照")}</h4>{recoveryError ? <ErrorNotice error={recoveryError} l={l} /> : recoveryEvidence && <div className="space-y-1.5 rounded-md border p-2.5 text-[11px]"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-[10px] text-muted-foreground">{recoveryEvidence.schema_version}</span><Badge variant="outline">{recoveryEvidence.verified ? l("Verified", "已验证") : l("Unverified", "未验证")}</Badge></div><p className="text-muted-foreground">{l("Artifact", "成果")} v{recoveryEvidence.artifact_version}{recoveryEvidence.artifact_hash ? ` · ${recoveryEvidence.artifact_hash.slice(0, 12)}…` : ""} · {l("Audit refs", "审计引用")}: {recoveryEvidence.audit_refs.length}</p>{recoveryEvidence.control_held && <p className="text-violet-700 dark:text-violet-300">{l("Single-writer control held by", "单写者控制权持有者")}: {recoveryEvidence.control_owner || l("unknown", "未知")}</p>}{recoveryEvidence.quota_deferred && <p className="text-amber-700 dark:text-amber-300">{l("Quota deferral flag active", "配额退回标志生效")}</p>}</div>}</div>}
@@ -590,12 +595,13 @@ function RecordSetupForm({title, description, needsID, submit, l}: {title: strin
 
 function TaskRecordForm({snapshot, submit, onFailure, l}: {snapshot: ProjectSnapshot; submit: (value: Backend.NewTaskRecord, key: string) => Promise<void>; onFailure: (reason: unknown) => void; l: Labels}) {
   const [busy, setBusy] = React.useState(false);
+  const [draft, setDraft] = React.useState(false);
   const [error, setError] = React.useState<unknown>(null);
   const pending = React.useRef(false);
   const receipt = React.useRef<{fingerprint: string; key: string} | undefined>(undefined);
   const available = snapshot.budget.available;
   return <details className="rounded-lg border bg-card p-4"><summary className="cursor-pointer text-sm font-semibold">{l("Add a human-managed task record", "添加人工管理的任务记录")}</summary>
-    <p className="my-3 text-xs text-muted-foreground">{l("This reserves synthetic budget and creates a record; it does not dispatch or execute work.", "仅预留模拟预算并添加任务记录，不会派发或执行任务。")}</p>
+    <p className="my-3 text-xs text-muted-foreground">{l("Ordinary creation reserves synthetic budget; a draft reserves nothing until human publication. Neither dispatches or executes work.", "普通创建会预留模拟预算；草稿在人工发布前不预留预算。两者均不会派发或执行任务。")}</p>
     <form className="space-y-3" onSubmit={async (event) => {
       event.preventDefault();
       if (pending.current) {return;}
@@ -616,11 +622,13 @@ function TaskRecordForm({snapshot, submit, onFailure, l}: {snapshot: ProjectSnap
           max_attempts: Number(data.get("max_attempts") || 1),
           max_rounds: Number(data.get("max_rounds") || 100),
           idempotent: data.get("idempotent") === "on",
+          ...(draft ? {draft: true} : {}),
         };
         const fingerprint = JSON.stringify(value);
         if (receipt.current?.fingerprint !== fingerprint) {receipt.current = {fingerprint, key: taskCommandKey()};}
         await submit(value, receipt.current.key);
         receipt.current = undefined;
+        setDraft(false);
         form.reset();
       } catch (reason) {setError(reason); onFailure(reason);} finally {pending.current = false; setBusy(false);}
     }}>
@@ -629,7 +637,8 @@ function TaskRecordForm({snapshot, submit, onFailure, l}: {snapshot: ProjectSnap
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Title", "标题")}<input className={selectClass} name="title" required maxLength={100} disabled={busy} /></label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Objective", "目标")}<textarea className="min-h-20 rounded-md border border-input bg-background p-2 text-sm" name="objective" required maxLength={1000} disabled={busy} /></label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Acceptance criteria", "验收标准")}<textarea className="min-h-20 rounded-md border border-input bg-background p-2 text-sm" name="acceptance" required maxLength={1000} disabled={busy} /></label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Synthetic budget", "模拟预算")}{` (≤ ${formatNumber(available)})`}<input className={selectClass} type="number" name="budget" required min={1} max={available} step={1} disabled={busy || available < 1} /></label>
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Synthetic budget", "模拟预算")}{draft ? "" : ` (≤ ${formatNumber(available)})`}<input className={selectClass} type="number" name="budget" required min={1} max={draft ? undefined : available} step={1} disabled={busy || (!draft && available < 1)} /></label>
+        <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={draft} onChange={(event) => setDraft(event.target.checked)} disabled={busy} />{l("Save as unpublished draft", "保存为未发布草稿")}</label>
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Max attempts (1–5)", "最大尝试次数（1–5）")}<input className={`${selectClass} w-28`} type="number" name="max_attempts" defaultValue={1} min={1} max={5} step={1} disabled={busy} /></label>
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Max rounds (1–100)", "最大协作轮数（1–100）")}<input className={`${selectClass} w-28`} type="number" name="max_rounds" defaultValue={100} min={1} max={100} step={1} disabled={busy} /></label>
@@ -646,9 +655,55 @@ function TaskRecordForm({snapshot, submit, onFailure, l}: {snapshot: ProjectSnap
         </>}
       </div>
       {Boolean(error) && <ErrorNotice error={error} l={l} />}
-      <Button type="submit" size="sm" disabled={busy || available < 1}>{busy ? l("Saving…", "保存中…") : l("Create task record", "创建任务记录")}</Button>
+      <Button type="submit" size="sm" disabled={busy || (!draft && available < 1)}>{busy ? l("Saving…", "保存中…") : draft ? l("Save draft", "保存草稿") : l("Create task record", "创建任务记录")}</Button>
     </form>
   </details>;
+}
+
+function DraftTaskPanel({organization, project, task, graph, disabled, l, onDone}: {organization: string; project: Project; task: Task; graph?: Graph; disabled?: boolean; l: Labels; onDone: () => void}) {
+  const original = JSON.stringify({
+    id: task.id, title: task.title, objective: task.objective, acceptance: task.acceptance, budget: task.budget,
+    dependencies: [], dependency_gates: (graph?.dependencies || []).filter((edge) => edge.task_id === task.id).map((edge) => ({depends_on: edge.depends_on, condition: edge.condition || "on_completed"})),
+    max_attempts: task.max_attempts ?? 1, max_rounds: task.max_rounds ?? 100, idempotent: Boolean(task.idempotent), verifier: task.verifier,
+  }, null, 2);
+  const [source, setSource] = React.useState(original);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<unknown>(null);
+  const pending = React.useRef(false);
+  const editAttempt = React.useRef<{fingerprint: string; key: string} | null>(null);
+  const publishKey = React.useRef(taskCommandKey());
+  const dirty = source !== original;
+  const save = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending.current || disabled || !graph || !dirty) return;
+    pending.current = true; setBusy(true); setError(null);
+    try {
+      let value: Backend.NewTaskRecord;
+      try {value = JSON.parse(source) as Backend.NewTaskRecord;} catch {throw new Backend.CommandCenterError(200, "invalid_response");}
+      editAttempt.current = idempotencyAttempt("workbench-draft-edit", `${project.id}:${task.id}:${task.version}`, JSON.stringify(value), editAttempt.current);
+      await Backend.editDraftTaskRecord(organization, project.id, task.id, task.version, value, editAttempt.current.key);
+      editAttempt.current = null;
+      onDone();
+    } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
+  };
+  const publish = async () => {
+    if (pending.current || disabled || dirty) return;
+    pending.current = true; setBusy(true); setError(null);
+    try {await Backend.publishDraftTask(organization, project.id, task.id, task.version, publishKey.current); onDone();}
+    catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
+  };
+  return <div className="space-y-2 rounded-md border p-3">
+    <h4 className="text-xs font-semibold">{l("Unpublished draft", "未发布草稿")}</h4>
+    <p className="text-xs text-muted-foreground">{l("No budget is reserved. Publication revalidates the DAG and reserves the requested budget atomically.", "当前未预留预算；发布时平台会原子校验依赖图并预留所需预算。")}</p>
+    <form className="space-y-2" onSubmit={save}>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Draft specification (JSON)", "草稿规格（JSON）")}<textarea className="min-h-40 w-full rounded-md border border-input bg-background p-2 font-mono text-xs" value={source} onChange={(event) => setSource(event.target.value)} disabled={disabled || busy || !graph} /></label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={disabled || busy || !graph || !dirty}>{l("Save draft changes", "保存草稿修改")}</Button>
+        <Button type="button" size="sm" disabled={disabled || busy || dirty} onClick={() => void publish()}>{l("Publish task", "正式发布任务")}</Button>
+      </div>
+    </form>
+    {Boolean(error) && <ErrorNotice error={error} l={l} />}
+  </div>;
 }
 
 function taskCommandKey(): string {
@@ -1799,6 +1854,7 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [templateJSON, setTemplateJSON] = React.useState("");
+  const [templateNextAfter, setTemplateNextAfter] = React.useState("");
   const [templateNotice, setTemplateNotice] = React.useState("");
   const [error, setError] = React.useState<unknown>(null);
   const pending = React.useRef(false);
@@ -1860,13 +1916,14 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
       setRoles((previous) => previous.map((item) => item.id === updated.id ? updated : item));
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
-  const exportTemplates = async () => {
+  const exportTemplates = async (after = "") => {
     if (pending.current) {return;}
     pending.current = true; setBusy(true); setError(null); setTemplateNotice("");
     try {
-      const bundle = await Backend.exportRoleTemplates(organization, workspace.id);
+      const bundle = await Backend.exportRoleTemplates(organization, workspace.id, undefined, after);
       setTemplateJSON(JSON.stringify(bundle, null, 2));
-      setTemplateNotice(l(`Exported ${bundle.roles.length} active role template(s).`, `已导出 ${bundle.roles.length} 个活跃角色模板。`));
+      setTemplateNextAfter(bundle.has_more ? bundle.next_after || "" : "");
+      setTemplateNotice(bundle.has_more ? l(`Exported ${bundle.roles.length} roles in this page. Copy this bundle before loading the next page.`, `本页已导出 ${bundle.roles.length} 个角色，请复制当前模板包后再加载下一页。`) : l(`Exported ${bundle.roles.length} active role template(s).`, `已导出 ${bundle.roles.length} 个活跃角色模板。`));
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
   const importTemplates = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1895,13 +1952,14 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
     <CardContent className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void exportTemplates()}>{l("Export role templates", "导出角色模板")}</Button>
+        {templateNextAfter && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void exportTemplates(templateNextAfter)}>{l("Export next page", "导出下一页")}</Button>}
         {templateNotice && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{templateNotice}</p>}
       </div>
       {canManage && (workspace.state ?? "active") === "active" && <form className="space-y-2 rounded-md border bg-muted/20 p-3" onSubmit={importTemplates}>
         <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Role template bundle JSON", "角色模板包 JSON")}<textarea aria-label={l("Role template bundle JSON", "角色模板包 JSON")} className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" value={templateJSON} disabled={busy} onChange={(event) => setTemplateJSON(event.target.value)} placeholder='{"schema":"openagent.role-templates/v1","side_effects":false,"roles":[...]}' /></label>
         <Button size="sm" type="submit" variant="outline" disabled={busy || !templateJSON.trim()}>{busy ? l("Importing…", "导入中…") : l("Import role templates", "导入角色模板")}</Button>
       </form>}
-      {!canManage && templateJSON && <pre className="max-h-48 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]">{templateJSON}</pre>}
+      {(!canManage || (workspace.state ?? "active") !== "active") && templateJSON && <pre className="max-h-48 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]">{templateJSON}</pre>}
       {canManage && (workspace.state ?? "active") === "active" && <form className="space-y-3 rounded-md border bg-muted/30 p-3" onSubmit={create}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Role ID", "角色 ID")}<input className={selectClass} value={id} maxLength={100} disabled={busy} onChange={(event) => setId(event.target.value)} placeholder="coder" /></label>

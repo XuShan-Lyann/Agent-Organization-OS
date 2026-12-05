@@ -639,3 +639,78 @@ func TestMCPReadOnlyDiagnosticsToolsAndCLI(t *testing.T) {
 		t.Fatalf("cli recovery-evidence=%s err=%v", stdout.String(), err)
 	}
 }
+
+func TestCCCTLReadMCPParity(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	created := mustTask(t)(s.CreateTask(ctx, operator, "ccctl-parity-create", "demo", NewTask{
+		ID:         "ccctl-parity-task",
+		Title:      "CCCTL Read Parity",
+		Objective:  "Verify remaining MCP read subcommands",
+		Acceptance: "Zero side effects across CLI read commands",
+		Budget:     10,
+	}))
+	if _, err := s.SendMessage(ctx, operator, "ccctl-parity-msg", "demo", NewMessage{
+		TaskID: created.ID,
+		Type:   MessageSend,
+		Text:   "Parity check note",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly := createToken(t, s, operator, "ccctl-parity-read", NewAccessToken{
+		Name: "parity-read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
+	})
+	getenv := func(key string) string {
+		switch key {
+		case "CC_BASE_URL":
+			return server.URL
+		case "CC_TOKEN":
+			if secret != "" {
+				return readOnly.Secret
+			}
+			return ""
+		default:
+			return ""
+		}
+	}
+
+	var stdout, stderr strings.Builder
+	runJSON := func(args ...string) map[string]any {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		if code := RunCLI(ctx, args, getenv, &stdout, &stderr, server.Client()); code != 0 {
+			t.Fatalf("RunCLI(%v) failed (%d): %s", args, code, stderr.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(stdout.String()), &out); err != nil {
+			t.Fatalf("RunCLI(%v) bad json=%s err=%v", args, stdout.String(), err)
+		}
+		return out
+	}
+
+	deliv := runJSON("deliverables", "--project", "demo", "--task", created.ID)
+	if _, ok := deliv["artifacts"].([]any); !ok {
+		t.Fatalf("deliverables=%+v", deliv)
+	}
+	msgs := runJSON("messages", "--project", "demo", "--task", created.ID, "--limit", "10")
+	if items, ok := msgs["messages"].([]any); !ok || len(items) == 0 {
+		t.Fatalf("messages=%+v", msgs)
+	}
+	replay := runJSON("replay", "--project", "demo", "--task", created.ID, "--limit", "10")
+	if replay["side_effects"] != false {
+		t.Fatalf("replay=%+v", replay)
+	}
+	traces := runJSON("traces", "--project", "demo", "--limit", "10")
+	if traces["side_effects"] != false {
+		t.Fatalf("traces=%+v", traces)
+	}
+	metrics := runJSON("metrics", "--project", "demo")
+	if metrics["side_effects"] != false {
+		t.Fatalf("metrics=%+v", metrics)
+	}
+	attention := runJSON("attention", "--project", "demo", "--limit", "10")
+	if attention["side_effects"] != false {
+		t.Fatalf("attention=%+v", attention)
+	}
+}

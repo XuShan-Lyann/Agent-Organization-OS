@@ -22,7 +22,15 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
 )
+
+// MCP carries both structuredContent and its JSON text representation. A
+// one-MiB projection leaves room for both copies, JSON string escaping and the
+// JSON-RPC envelope under every SDK's four-MiB transport boundary.
+const maxTaskFactsJSONBytes = 1 << 20
 
 // TaskFacts returns an explicit, read-only three-tier projection for one task,
 // separating untrusted agent self-reports from platform/harness events and from
@@ -54,11 +62,11 @@ func (s *Store) TaskFacts(ctx context.Context, p Principal, project, id string) 
 	if err != nil {
 		return TaskFactModel{}, err
 	}
-	objective, err := s.readObjectiveEvidence(ctx, tx, p, project, id)
+	objective, err := s.readObjectiveEvidenceLimited(ctx, tx, p, project, id, MaxTaskFactEntries)
 	if err != nil {
 		return TaskFactModel{}, err
 	}
-	return TaskFactModel{
+	return boundTaskFacts(TaskFactModel{
 		ProjectID:         project,
 		TaskID:            id,
 		TaskState:         task.State,
@@ -68,7 +76,111 @@ func (s *Store) TaskFacts(ctx context.Context, p Principal, project, id string) 
 		AgentClaims:       claims,
 		HarnessEvents:     harness,
 		ObjectiveEvidence: objective,
-	}, nil
+	})
+}
+
+// limitFactRows keeps an ordered prefix (or suffix for current objective
+// references) within an encoded byte budget. Truncation is explicit, with
+// no changes to persisted claims, reports or execution output.
+func limitFactRows[T any](rows []T, budget int, latest bool) ([]T, bool, error) {
+	if len(rows) == 0 {
+		return make([]T, 0), false, nil
+	}
+	used, kept := 2, 0
+	for kept < len(rows) {
+		i := kept
+		if latest {
+			i = len(rows) - 1 - kept
+		}
+		encoded, err := json.Marshal(rows[i])
+		if err != nil {
+			return nil, false, err
+		}
+		if used+len(encoded)+1 > budget {
+			break
+		}
+		used += len(encoded) + 1
+		kept++
+	}
+	if latest {
+		return rows[len(rows)-kept:], kept != len(rows), nil
+	}
+	return rows[:kept], kept != len(rows), nil
+}
+
+func factOutputPreview(output string) (string, bool) {
+	const previewBytes = 2048
+	if len(output) <= previewBytes {
+		return output, false
+	}
+	return strings.ToValidUTF8(output[:previewBytes], "\uFFFD"), true
+}
+
+func boundTaskFacts(model TaskFactModel) (TaskFactModel, error) {
+	claims, harness, evidence := &model.AgentClaims, &model.HarnessEvents, &model.ObjectiveEvidence
+	for i := range harness.Executions {
+		if preview, clipped := factOutputPreview(harness.Executions[i].Output); clipped {
+			harness.Executions[i].Output = preview
+			harness.Executions[i].OutputTruncated = true
+			harness.Truncated = true
+		}
+	}
+	for i := range evidence.Verifications {
+		if preview, clipped := factOutputPreview(evidence.Verifications[i].Output); clipped {
+			evidence.Verifications[i].Output = preview
+			evidence.Verifications[i].OutputTruncated = true
+			evidence.Truncated = true
+		}
+	}
+	// Fixed per-list budgets sum to 928 KiB, leaving ample room for tier
+	// metadata. Independent budgets prevent one verbose log from hiding all
+	// objective evidence or self-claims.
+	var truncated bool
+	var err error
+	claims.ArtifactClaims, truncated, err = limitFactRows(claims.ArtifactClaims, 128<<10, true)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	claims.Truncated = claims.Truncated || truncated
+	claims.MessageClaims, truncated, err = limitFactRows(claims.MessageClaims, 192<<10, false)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	claims.Truncated = claims.Truncated || truncated
+	harness.Events, truncated, err = limitFactRows(harness.Events, 128<<10, false)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	harness.Truncated = harness.Truncated || truncated
+	harness.Executions, truncated, err = limitFactRows(harness.Executions, 128<<10, false)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	harness.Truncated = harness.Truncated || truncated
+	evidence.VerifiedArtifacts, truncated, err = limitFactRows(evidence.VerifiedArtifacts, 64<<10, true)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	evidence.Truncated = evidence.Truncated || truncated
+	evidence.Verifications, truncated, err = limitFactRows(evidence.Verifications, 192<<10, true)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	evidence.Truncated = evidence.Truncated || truncated
+	evidence.Reviews, truncated, err = limitFactRows(evidence.Reviews, 96<<10, true)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	evidence.Truncated = evidence.Truncated || truncated
+	model.Truncated = claims.Truncated || harness.Truncated || evidence.Truncated
+	encoded, err := json.Marshal(model)
+	if err != nil {
+		return TaskFactModel{}, err
+	}
+	if len(encoded) > maxTaskFactsJSONBytes {
+		return TaskFactModel{}, fmt.Errorf("task facts projection exceeds bounded encoding")
+	}
+	return model, nil
 }
 
 func readAgentClaims(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string) (AgentClaimsTier, error) {
@@ -198,6 +310,10 @@ func readHarnessEvents(ctx context.Context, tx *sql.Tx, p Principal, project, ta
 }
 
 func (s *Store) readObjectiveEvidence(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string) (ObjectiveEvidenceTier, error) {
+	return s.readObjectiveEvidenceLimited(ctx, tx, p, project, taskID, 0)
+}
+
+func (s *Store) readObjectiveEvidenceLimited(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string, limit int) (ObjectiveEvidenceTier, error) {
 	tier := ObjectiveEvidenceTier{
 		Trust:             TrustObjectiveEvidence,
 		VerifiedArtifacts: make([]VerifiedArtifactFact, 0),
@@ -229,9 +345,17 @@ func (s *Store) readObjectiveEvidence(ctx context.Context, tx *sql.Tx, p Princip
 		return ObjectiveEvidenceTier{}, err
 	}
 
-	verifications, err := s.taskVerifications(ctx, tx, p, project, taskID)
+	queryLimit := 0
+	if limit > 0 {
+		queryLimit = limit + 1
+	}
+	verifications, err := s.taskVerificationsLimited(ctx, tx, p, project, taskID, queryLimit)
 	if err != nil {
 		return ObjectiveEvidenceTier{}, err
+	}
+	if limit > 0 && len(verifications) > limit {
+		verifications = verifications[len(verifications)-limit:]
+		tier.Truncated = true
 	}
 	tier.Verifications = verifications
 

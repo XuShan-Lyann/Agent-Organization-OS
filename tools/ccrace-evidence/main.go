@@ -227,16 +227,22 @@ func summarizeEvidence(states map[string]*observation) (evidenceReport, error) {
 
 func main() {
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: ccrace-evidence <go-test-json-log>")
+		fmt.Fprintln(os.Stderr, "usage: ccrace-evidence <go-test-json-log|->")
 		os.Exit(1)
 	}
-	file, err := os.Open(os.Args[1])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	file := os.Stdin
+	if os.Args[1] != "-" {
+		var err error
+		file, err = os.Open(os.Args[1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	report, err := verifyEvidence(file)
-	_ = file.Close()
+	if file != os.Stdin {
+		_ = file.Close()
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Command Center race evidence rejected:", err)
 		os.Exit(1)

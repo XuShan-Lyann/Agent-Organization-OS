@@ -119,6 +119,32 @@ type LocalAdapterConfig struct {
 	// the task workspace and host user's credential directories. When empty,
 	// each execution provisions an ephemeral isolated runtime home.
 	RuntimeHome string `json:"runtime_home,omitempty"`
+	// Isolation declares stronger OS-user or hardened container boundaries
+	// beyond process-level RuntimeHome isolation. Unsupported platforms or
+	// unconfigured container runtimes fail closed with ErrUnsupported.
+	Isolation *OSIsolationConfig `json:"isolation,omitempty"`
+}
+
+// OSIsolationMode identifies the execution isolation boundary for local
+// adapters.
+type OSIsolationMode string
+
+const (
+	IsolationProcessHome OSIsolationMode = "process_home"
+	IsolationOSUser      OSIsolationMode = "os_user"
+	IsolationContainer   OSIsolationMode = "container"
+)
+
+// OSIsolationConfig declares low-privilege OS user or hardened container
+// execution constraints. Privileged UID/GID 0 and unhardened containers are
+// rejected at registration time.
+type OSIsolationConfig struct {
+	Mode                OSIsolationMode `json:"mode"`
+	RunAsUID            int             `json:"run_as_uid,omitempty"`
+	RunAsGID            int             `json:"run_as_gid,omitempty"`
+	ContainerImage      string          `json:"container_image,omitempty"`
+	ReadOnlyRootFS      bool            `json:"read_only_root_fs,omitempty"`
+	DropAllCapabilities bool            `json:"drop_all_capabilities,omitempty"`
 }
 
 // CLIAdapterContract locks one CLI harness adapter to an expected binary
@@ -445,7 +471,11 @@ func normalizeAdapter(in NewAdapter) (NewAdapter, string, string, error) {
 				return NewAdapter{}, "", "", err
 			}
 		}
-		normalized.Local = &LocalAdapterConfig{Root: root, ResolvedRoot: resolvedRoot, Programs: programs, MemoryLimitBytes: in.Local.MemoryLimitBytes, CpuRatePercent: in.Local.CpuRatePercent, RuntimeHome: runtimeHome}
+		isolation, err := normalizeOSIsolation(in.Local.Isolation)
+		if err != nil {
+			return NewAdapter{}, "", "", err
+		}
+		normalized.Local = &LocalAdapterConfig{Root: root, ResolvedRoot: resolvedRoot, Programs: programs, MemoryLimitBytes: in.Local.MemoryLimitBytes, CpuRatePercent: in.Local.CpuRatePercent, RuntimeHome: runtimeHome, Isolation: isolation}
 	case AdapterSSH:
 		if in.SSH == nil || in.Local != nil || in.Remote != nil || !validID(normalized.CredentialRef) {
 			return NewAdapter{}, "", "", ErrInvalid
@@ -603,8 +633,64 @@ func validRemoteUser(value string) bool {
 	if len(value) == 0 || len(value) > 64 {
 		return false
 	}
+	switch strings.ToLower(value) {
+	case "root", "administrator", "system":
+		return false
+	}
 	for _, c := range value {
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func normalizeOSIsolation(in *OSIsolationConfig) (*OSIsolationConfig, error) {
+	if in == nil {
+		return nil, nil
+	}
+	mode := OSIsolationMode(strings.TrimSpace(string(in.Mode)))
+	if mode == "" {
+		mode = IsolationProcessHome
+	}
+	image := strings.TrimSpace(in.ContainerImage)
+	switch mode {
+	case IsolationProcessHome:
+		if in.RunAsUID != 0 || in.RunAsGID != 0 || image != "" || in.ReadOnlyRootFS || in.DropAllCapabilities {
+			return nil, ErrInvalid
+		}
+		return &OSIsolationConfig{Mode: IsolationProcessHome}, nil
+	case IsolationOSUser:
+		if in.RunAsUID <= 0 || in.RunAsGID <= 0 || image != "" || in.ReadOnlyRootFS || in.DropAllCapabilities {
+			return nil, ErrInvalid
+		}
+		if runtime.GOOS == "windows" {
+			return nil, ErrUnsupported
+		}
+		return &OSIsolationConfig{
+			Mode:     IsolationOSUser,
+			RunAsUID: in.RunAsUID,
+			RunAsGID: in.RunAsGID,
+		}, nil
+	case IsolationContainer:
+		if !validContainerImage(image) || !in.ReadOnlyRootFS || !in.DropAllCapabilities || in.RunAsUID < 0 || in.RunAsGID < 0 {
+			return nil, ErrInvalid
+		}
+		// No external container runtime is wired in-process; fail closed
+		// instead of silently executing on the host.
+		return nil, ErrUnsupported
+	default:
+		return nil, ErrInvalid
+	}
+}
+
+func validContainerImage(image string) bool {
+	if len(image) == 0 || len(image) > 256 {
+		return false
+	}
+	for _, c := range image {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '/' || c == ':' || c == '@' {
 			continue
 		}
 		return false

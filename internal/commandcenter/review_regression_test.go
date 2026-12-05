@@ -172,7 +172,7 @@ func TestQueuedAdapterSlotDoesNotBlockDatabase(t *testing.T) {
 		ID: "review-queue-task", Title: "Queue", Objective: "Connection isolation", Acceptance: "Done", Budget: 10,
 	}))
 	running := start(t, s, created)
-	holder, err := s.acquireAdapterSlot(context.Background(), adapter.ID, 1, 0)
+	holder, err := s.acquireAdapterSlot(context.Background(), operator.TenantID, DefaultWorkspace, adapter.ID, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

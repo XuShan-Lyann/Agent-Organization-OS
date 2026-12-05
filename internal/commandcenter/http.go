@@ -175,7 +175,16 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		return store.UpdateRole(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("role"), in)
 	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/role-templates", a.route(func(r *http.Request, p Principal) (any, error) {
-		return store.ExportRoleTemplates(r.Context(), p, r.PathValue("workspace"))
+		for name := range r.URL.Query() {
+			if name != "after" && name != "limit" {
+				return nil, ErrInvalid
+			}
+		}
+		after, limit, err := stringPage(r, maxImportedRoleTemplates)
+		if err != nil {
+			return nil, err
+		}
+		return store.ExportRoleTemplatesPage(r.Context(), p, r.PathValue("workspace"), after, limit)
 	}))
 	mux.HandleFunc("POST /v1/workspaces/{workspace}/role-templates/import", a.route(func(r *http.Request, p Principal) (any, error) {
 		var in RoleTemplateBundle
@@ -428,6 +437,10 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		if in.Before.TaskState == "" && in.Before.TaskVersion == 0 && len(in.Before.AuditRefs) == 0 {
 			return nil, ErrInvalid
 		}
+		if !recoveryPointMatchesTask(in.Before, r.PathValue("project"), r.PathValue("task")) ||
+			(in.After != nil && !recoveryPointMatchesTask(*in.After, r.PathValue("project"), r.PathValue("task"))) {
+			return nil, ErrInvalid
+		}
 		live, err := store.TaskRecoveryEvidence(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
 		if err != nil {
 			return nil, err
@@ -624,6 +637,9 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		return store.AcknowledgeSubscription(r.Context(), p, key(r), r.PathValue("project"), r.PathValue("subscription"), in)
 	}))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/claim", a.route(taskCommand(store.Claim)))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/draft/edit", a.route(taskCommand(store.EditDraftTask)))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/publish", a.route(taskCommand(store.PublishDraftTask)))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/dependencies", a.route(taskCommand(store.UpdateTaskDependencies)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/start", a.route(taskCommand(store.Start)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/result", a.route(taskCommand(store.SubmitResult)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/review", a.route(taskCommand(store.Review)))
@@ -1028,7 +1044,12 @@ func (a *HTTP) route(run endpoint) http.HandlerFunc {
 			writeStoreError(w, err)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(result)
+		encoder := json.NewEncoder(w)
+		if _, ok := result.(RoleTemplateBundle); ok {
+			// Preserve the export page's compact byte-budget guarantee.
+			encoder.SetEscapeHTML(false)
+		}
+		_ = encoder.Encode(result)
 	}
 }
 

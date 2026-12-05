@@ -164,6 +164,9 @@ func (c *Client) CreateCompositeTask(ctx context.Context, project, key string, i
 	if in.MaxRounds != 0 {
 		payload["max_rounds"] = in.MaxRounds
 	}
+	if in.Draft {
+		payload["draft"] = true
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return CompositeTaskCreated{}, err
@@ -284,7 +287,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|message-send|events|facts|capability-stats|recovery-evidence|audit-archive-export|audit-archive-purge> [flags]")
+		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|audit-archive-export|audit-archive-purge> [flags]")
 		return 2
 	}
 	switch rest[0] {
@@ -326,6 +329,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 		objective := sub.String("objective", "", "Task objective")
 		acceptance := sub.String("acceptance", "", "Acceptance criteria")
 		budget := sub.Int64("budget", 100, "Synthetic budget")
+		draft := sub.Bool("draft", false, "Save an unpublished task specification")
 		deps := sub.String("deps", "", "Comma-separated dependency task ids")
 		key := sub.String("key", "", "Idempotency key")
 		if err := sub.Parse(rest[1:]); err != nil {
@@ -338,7 +342,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 			}
 		}
 		out, err = client.CreateCompositeTask(ctx, *project, *key, NewTask{
-			ID: *id, Title: *title, Objective: *objective, Acceptance: *acceptance, Dependencies: depList, Budget: *budget,
+			ID: *id, Title: *title, Objective: *objective, Acceptance: *acceptance, Dependencies: depList, Budget: *budget, Draft: *draft,
 		})
 	case "task-get":
 		sub := flag.NewFlagSet("task-get", flag.ContinueOnError)
@@ -403,19 +407,89 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 		}
 		out, err = client.CallMCP(ctx, "task.facts", map[string]any{"project": project, "task": task})
 	case "capability-stats":
-		sub := flag.NewFlagSet("capability-stats", flag.ContinueOnError)
-		sub.SetOutput(stderr)
-		project := sub.String("project", "", "Project id")
-		if err := sub.Parse(rest[1:]); err != nil {
+		project, ok := parseProjectOnlyFlag("capability-stats", rest[1:], stderr)
+		if !ok {
 			return 2
 		}
-		out, err = client.CallMCP(ctx, "capability_stats.get", map[string]any{"project": *project})
+		out, err = client.CallMCP(ctx, "capability_stats.get", map[string]any{"project": project})
 	case "recovery-evidence":
 		project, task, ok := parseProjectTaskFlags("recovery-evidence", rest[1:], stderr)
 		if !ok {
 			return 2
 		}
 		out, err = client.CallMCP(ctx, "recovery_evidence.get", map[string]any{"project": project, "task": task})
+	case "deliverables":
+		project, task, ok := parseProjectTaskFlags("deliverables", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "task.deliverables", map[string]any{"project": project, "task": task})
+	case "messages":
+		sub := flag.NewFlagSet("messages", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		task := sub.String("task", "", "Optional task id")
+		after := sub.Int64("after", 0, "Message sequence cursor")
+		limit := sub.Int("limit", 50, "Page size")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		argsMap := map[string]any{"project": *project, "after": *after, "limit": *limit}
+		if *task != "" {
+			argsMap["task"] = *task
+		}
+		out, err = client.CallMCP(ctx, "messages.list", argsMap)
+	case "replay":
+		sub := flag.NewFlagSet("replay", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		task := sub.String("task", "", "Optional task id")
+		after := sub.Int64("after", 0, "Event sequence lower bound")
+		through := sub.Int64("through", 0, "Event sequence upper bound")
+		msgAfter := sub.Int64("message-after", 0, "Message sequence lower bound")
+		msgThrough := sub.Int64("message-through", 0, "Message sequence upper bound")
+		limit := sub.Int("limit", 50, "Frame page size")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		argsMap := map[string]any{
+			"project": *project, "after": *after, "through": *through,
+			"message_after": *msgAfter, "message_through": *msgThrough, "limit": *limit,
+		}
+		if *task != "" {
+			argsMap["task"] = *task
+		}
+		out, err = client.CallMCP(ctx, "replay.get", argsMap)
+	case "traces":
+		sub := flag.NewFlagSet("traces", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		after := sub.Int64("after", 0, "Trace start timestamp cursor")
+		afterID := sub.String("after-id", "", "Keyset execution id cursor")
+		limit := sub.Int("limit", 50, "Span page size")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		argsMap := map[string]any{"project": *project, "after": *after, "limit": *limit}
+		if *afterID != "" {
+			argsMap["after_id"] = *afterID
+		}
+		out, err = client.CallMCP(ctx, "traces.get", argsMap)
+	case "metrics":
+		project, ok := parseProjectOnlyFlag("metrics", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "metrics.get", map[string]any{"project": project})
+	case "attention":
+		sub := flag.NewFlagSet("attention", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		limit := sub.Int("limit", 50, "Page size")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "attention.get", map[string]any{"project": *project, "limit": *limit})
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
 		return 2
@@ -431,6 +505,16 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 		return 1
 	}
 	return 0
+}
+
+func parseProjectOnlyFlag(name string, args []string, stderr io.Writer) (string, bool) {
+	sub := flag.NewFlagSet(name, flag.ContinueOnError)
+	sub.SetOutput(stderr)
+	project := sub.String("project", "", "Project id")
+	if err := sub.Parse(args); err != nil {
+		return "", false
+	}
+	return *project, true
 }
 
 func parseProjectTaskFlags(name string, args []string, stderr io.Writer) (string, string, bool) {

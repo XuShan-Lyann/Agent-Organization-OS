@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -62,6 +63,34 @@ func readSubscriptionQuota(ctx context.Context, tx *sql.Tx, tenantID, workspaceI
 		return SubscriptionQuota{}, false, err
 	}
 	return q, true, nil
+}
+
+func addQuotaCounter(a, b int64) int64 {
+	if b > math.MaxInt64-a {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// quotaUsageForDay combines the frozen pre-v31 counters (if they belong to
+// this day) and the durable admissions for exactly one UTC day. An in-flight
+// row contributes its reservation; a settled row contributes actual usage.
+func quotaUsageForDay(ctx context.Context, tx *sql.Tx, tenantID string, q SubscriptionQuota, day string) (SubscriptionQuota, error) {
+	if q.WindowDay != day {
+		q.CallsToday, q.DurationMSToday, q.TasksToday = 0, 0, 0
+	}
+	q.WindowDay = day
+	var calls, duration, tasks int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(calls),0),COALESCE(SUM(duration_ms),0),COALESCE(SUM(counted_task),0)
+		FROM cc_subscription_admission WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND day=?`,
+		tenantID, q.WorkspaceID, q.SubscriptionID, day).Scan(&calls, &duration, &tasks)
+	if err != nil {
+		return SubscriptionQuota{}, err
+	}
+	q.CallsToday = addQuotaCounter(q.CallsToday, calls)
+	q.DurationMSToday = addQuotaCounter(q.DurationMSToday, duration)
+	q.TasksToday = addQuotaCounter(q.TasksToday, tasks)
+	return q, nil
 }
 
 // SetSubscriptionQuota defines or updates concurrency and daily observable
@@ -106,13 +135,9 @@ func (s *Store) SetSubscriptionQuota(ctx context.Context, p Principal, key, work
 			if existing.Version != in.Version {
 				return SubscriptionQuota{}, ErrConflict
 			}
-			calls, dur, tasks := existing.CallsToday, existing.DurationMSToday, existing.TasksToday
-			if existing.WindowDay != day {
-				calls, dur, tasks = 0, 0, 0
-			}
 			res, err := tx.ExecContext(ctx,
-				`UPDATE cc_subscription_quota SET max_concurrency=?, max_calls_per_day=?, max_rounds_per_task=?, max_duration_ms_per_day=?, max_tasks_per_day=?, max_calls_per_task=?, max_duration_ms_per_task=?, window_day=?, calls_today=?, duration_ms_today=?, tasks_today=?, version=version+1, updated_by=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND version=?`,
-				in.MaxConcurrency, in.MaxCallsPerDay, in.MaxRoundsPerTask, in.MaxDurationMSPerDay, in.MaxTasksPerDay, in.MaxCallsPerTask, in.MaxDurationMSPerTask, day, calls, dur, tasks, p.ActorID, nowUnix, p.TenantID, workspace, subscriptionID, in.Version,
+				`UPDATE cc_subscription_quota SET max_concurrency=?, max_calls_per_day=?, max_rounds_per_task=?, max_duration_ms_per_day=?, max_tasks_per_day=?, max_calls_per_task=?, max_duration_ms_per_task=?, version=version+1, updated_by=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND version=?`,
+				in.MaxConcurrency, in.MaxCallsPerDay, in.MaxRoundsPerTask, in.MaxDurationMSPerDay, in.MaxTasksPerDay, in.MaxCallsPerTask, in.MaxDurationMSPerTask, p.ActorID, nowUnix, p.TenantID, workspace, subscriptionID, in.Version,
 			)
 			if err != nil {
 				return SubscriptionQuota{}, err
@@ -123,6 +148,10 @@ func (s *Store) SetSubscriptionQuota(ctx context.Context, p Principal, key, work
 			}
 		}
 		updated, _, err := readSubscriptionQuota(ctx, tx, p.TenantID, workspace, subscriptionID)
+		if err != nil {
+			return SubscriptionQuota{}, err
+		}
+		updated, err = quotaUsageForDay(ctx, tx, p.TenantID, updated, day)
 		if err != nil {
 			return SubscriptionQuota{}, err
 		}
@@ -159,13 +188,21 @@ func (s *Store) SubscriptionQuotas(ctx context.Context, p Principal, workspace s
 		if err != nil {
 			return nil, err
 		}
-		if q.WindowDay != day {
-			q.WindowDay = day
-			q.CallsToday, q.DurationMSToday, q.TasksToday = 0, 0, 0
-		}
 		out = append(out, q)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i], err = quotaUsageForDay(ctx, tx, p.TenantID, out[i], day)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func ensureSubscriptionQuotaOnAdapterRegister(ctx context.Context, tx *sql.Tx, p Principal, workspace, subscriptionID string, adapterConcurrency, requestedSubConcurrency int, now time.Time) error {
@@ -200,69 +237,96 @@ func ensureSubscriptionQuotaOnAdapterRegister(ctx context.Context, tx *sql.Tx, p
 	return err
 }
 
-func checkSubscriptionAdmissionInTx(ctx context.Context, tx *sql.Tx, tenantID, workspaceID, projectID, taskID string, adapter Adapter, now time.Time) (int, bool, error) {
+// reserveSubscriptionAdmissionInTx atomically checks and reserves observable
+// quota before the caller releases its admission transaction. A reservation
+// has a fixed UTC day and a bounded runtime deadline; later settlement adjusts
+// only that row, never the quota configuration's calendar window.
+func reserveSubscriptionAdmissionInTx(ctx context.Context, tx *sql.Tx, tenantID, workspaceID, projectID, taskID string, adapter Adapter, source, operationID string, requestedTimeout time.Duration, now time.Time) (int, time.Duration, error) {
 	if adapter.SubscriptionID == "" {
-		return 0, false, nil
+		return 0, requestedTimeout, nil
 	}
 	q, found, err := readSubscriptionQuota(ctx, tx, tenantID, workspaceID, adapter.SubscriptionID)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	if !found {
-		return adapter.Capabilities.MaxConcurrency, false, nil
+		return 0, 0, ErrConflict
 	}
 	day, dayStart := utcDayWindow(now)
-	calls, dur, tasks := q.CallsToday, q.DurationMSToday, q.TasksToday
-	if q.WindowDay != day {
-		calls, dur, tasks = 0, 0, 0
+	hasLegacyUsage := q.WindowDay == day && q.TasksToday > 0
+	q, err = quotaUsageForDay(ctx, tx, tenantID, q, day)
+	if err != nil {
+		return 0, 0, err
 	}
-	if q.MaxCallsPerDay > 0 && calls >= q.MaxCallsPerDay {
-		return 0, false, ErrQuotaExhausted
+	if q.MaxCallsPerDay > 0 && q.CallsToday >= q.MaxCallsPerDay {
+		return 0, 0, ErrQuotaExhausted
 	}
-	if q.MaxDurationMSPerDay > 0 && dur >= q.MaxDurationMSPerDay {
-		return 0, false, ErrQuotaExhausted
+	reservedMS := requestedTimeout.Milliseconds()
+	if q.MaxDurationMSPerDay > 0 {
+		reservedMS = min(reservedMS, q.MaxDurationMSPerDay-q.DurationMSToday)
 	}
 	if q.MaxRoundsPerTask > 0 {
 		rounds, err := countActiveTaskMessagesInTx(ctx, tx, tenantID, projectID, taskID)
 		if err != nil {
-			return 0, false, err
+			return 0, 0, err
 		}
 		if rounds >= q.MaxRoundsPerTask {
-			return 0, false, ErrQuotaExhausted
+			return 0, 0, ErrQuotaExhausted
 		}
 	}
 	if q.MaxCallsPerTask > 0 || q.MaxDurationMSPerTask > 0 {
 		taskCalls, taskDurMS, err := taskSubscriptionConsumptionInTx(ctx, tx, tenantID, projectID, taskID, adapter.SubscriptionID)
 		if err != nil {
-			return 0, false, err
+			return 0, 0, err
 		}
 		if q.MaxCallsPerTask > 0 && taskCalls >= q.MaxCallsPerTask {
-			return 0, false, ErrQuotaExhausted
+			return 0, 0, ErrQuotaExhausted
 		}
-		if q.MaxDurationMSPerTask > 0 && taskDurMS >= q.MaxDurationMSPerTask {
-			return 0, false, ErrQuotaExhausted
+		if q.MaxDurationMSPerTask > 0 {
+			reservedMS = min(reservedMS, q.MaxDurationMSPerTask-taskDurMS)
 		}
+	}
+	if reservedMS <= 0 {
+		return 0, 0, ErrQuotaExhausted
 	}
 	priorToday, err := exists(ctx, tx,
-		`SELECT EXISTS(SELECT 1 FROM cc_execution e JOIN cc_adapter a ON a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id AND a.id=e.adapter_id WHERE e.tenant_id=? AND e.project_id=? AND e.task_id=? AND a.subscription_id=? AND e.created_at>=?)`,
-		tenantID, projectID, taskID, adapter.SubscriptionID, dayStart,
+		`SELECT EXISTS(SELECT 1 FROM cc_subscription_admission WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND day=? AND project_id=? AND task_id=?)`,
+		tenantID, workspaceID, adapter.SubscriptionID, day, projectID, taskID,
 	)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
-	if q.MaxTasksPerDay > 0 && !priorToday && tasks >= q.MaxTasksPerDay {
-		return 0, false, ErrQuotaExhausted
+	// Preserve the v30 current-day baseline without charging a known legacy
+	// task a second time. New executions and verification checks use the same
+	// durable task/day identity regardless of completion order.
+	if !priorToday && hasLegacyUsage {
+		priorToday, err = exists(ctx, tx, `SELECT EXISTS(
+			SELECT 1 FROM cc_execution e JOIN cc_adapter a ON a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id AND a.id=e.adapter_id WHERE e.tenant_id=? AND e.workspace_id=? AND e.project_id=? AND e.task_id=? AND a.subscription_id=? AND e.created_at>=? AND e.created_at<?
+			UNION ALL SELECT 1 FROM cc_verification_record v JOIN cc_adapter a ON a.tenant_id=v.tenant_id AND a.workspace_id=? AND a.id=v.adapter_id WHERE v.tenant_id=? AND v.project_id=? AND v.task_id=? AND a.subscription_id=? AND v.created_at>=? AND v.created_at<?)`,
+			tenantID, workspaceID, projectID, taskID, adapter.SubscriptionID, dayStart, dayStart+86400,
+			workspaceID, tenantID, projectID, taskID, adapter.SubscriptionID, dayStart, dayStart+86400)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	if q.MaxTasksPerDay > 0 && !priorToday && q.TasksToday >= q.MaxTasksPerDay {
+		return 0, 0, ErrQuotaExhausted
 	}
 	effectiveCap := adapter.Capabilities.MaxConcurrency
 	if q.MaxConcurrency < effectiveCap {
 		effectiveCap = q.MaxConcurrency
 	}
-	return effectiveCap, !priorToday, nil
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cc_subscription_admission(tenant_id,workspace_id,subscription_id,source,operation_id,project_id,task_id,day,calls,duration_ms,counted_task) VALUES(?,?,?,?,?,?,?,?,1,?,?)`,
+		tenantID, workspaceID, adapter.SubscriptionID, source, operationID, projectID, taskID, day, reservedMS, boolInt(!priorToday)); err != nil {
+		return 0, 0, err
+	}
+	return effectiveCap, time.Duration(reservedMS) * time.Millisecond, nil
 }
 
 func taskSubscriptionConsumptionInTx(ctx context.Context, tx *sql.Tx, tenantID, projectID, taskID, subscriptionID string) (int64, int64, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT e.duration_ms, e.usage_json FROM cc_execution e JOIN cc_adapter a ON a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id AND a.id=e.adapter_id WHERE e.tenant_id=? AND e.project_id=? AND e.task_id=? AND a.subscription_id=? AND e.state NOT IN (?,?)`,
+		`SELECT e.duration_ms, e.usage_json FROM cc_execution e JOIN cc_adapter a ON a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id AND a.id=e.adapter_id WHERE e.tenant_id=? AND e.project_id=? AND e.task_id=? AND a.subscription_id=? AND e.state NOT IN (?,?)
+		AND NOT EXISTS(SELECT 1 FROM cc_subscription_admission r WHERE r.tenant_id=e.tenant_id AND r.workspace_id=e.workspace_id AND r.subscription_id=a.subscription_id AND r.source='execution' AND r.operation_id=e.id)`,
 		tenantID, projectID, taskID, subscriptionID, ExecutionQuotaExhausted, ExecutionAuthRequired,
 	)
 	if err != nil {
@@ -292,47 +356,70 @@ func taskSubscriptionConsumptionInTx(ctx context.Context, tx *sql.Tx, tenantID, 
 				}
 			}
 		}
-		totalCalls += rowCalls
-		totalDurMS += rowDur
+		totalCalls = addQuotaCounter(totalCalls, rowCalls)
+		totalDurMS = addQuotaCounter(totalDurMS, rowDur)
 	}
-	return totalCalls, totalDurMS, rows.Err()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, 0, err
+	}
+	var calls, duration int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(calls),0),COALESCE(SUM(duration_ms),0) FROM cc_subscription_admission WHERE tenant_id=? AND project_id=? AND task_id=? AND subscription_id=? AND task_exempt=0`,
+		tenantID, projectID, taskID, subscriptionID).Scan(&calls, &duration); err != nil {
+		return 0, 0, err
+	}
+	totalCalls, totalDurMS = addQuotaCounter(totalCalls, calls), addQuotaCounter(totalDurMS, duration)
+	// Adapter verification records from before v31 also consumed the shared
+	// subscription. Count them once, excluding records with a ledger row.
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(v.duration_ms),0) FROM cc_verification_record v JOIN cc_project_workspace pw ON pw.tenant_id=v.tenant_id AND pw.project_id=v.project_id JOIN cc_adapter a ON a.tenant_id=v.tenant_id AND a.workspace_id=pw.workspace_id AND a.id=v.adapter_id WHERE v.tenant_id=? AND v.project_id=? AND v.task_id=? AND a.subscription_id=? AND NOT EXISTS(SELECT 1 FROM cc_subscription_admission r WHERE r.tenant_id=v.tenant_id AND r.workspace_id=pw.workspace_id AND r.subscription_id=a.subscription_id AND r.source='verification' AND r.operation_id=v.id)`,
+		tenantID, projectID, taskID, subscriptionID).Scan(&calls, &duration); err != nil {
+		return 0, 0, err
+	}
+	return addQuotaCounter(totalCalls, calls), addQuotaCounter(totalDurMS, duration), nil
 }
 
-func recordSubscriptionUsageInTx(ctx context.Context, tx *sql.Tx, tenantID, workspaceID, subscriptionID string, usage *CLIUsage, measuredMS int64, countTaskToday bool, now time.Time) error {
+func settleSubscriptionAdmissionInTx(ctx context.Context, tx *sql.Tx, tenantID, workspaceID, subscriptionID, source, operationID string, usage *CLIUsage, measuredMS int64, taskExempt bool) error {
 	if subscriptionID == "" {
 		return nil
 	}
-	q, found, err := readSubscriptionQuota(ctx, tx, tenantID, workspaceID, subscriptionID)
-	if err != nil || !found {
+	calls, duration := int64(1), max(int64(0), measuredMS)
+	if usage != nil {
+		calls = max(calls, usage.Calls)
+		duration = max(duration, usage.DurationMS)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE cc_subscription_admission SET calls=?,duration_ms=?,task_exempt=?,settled=1 WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND source=? AND operation_id=? AND settled=0`,
+		calls, duration, boolInt(taskExempt), tenantID, workspaceID, subscriptionID, source, operationID)
+	if err != nil {
 		return err
 	}
-	day, _ := utcDayWindow(now)
-	calls, dur, tasks := q.CallsToday, q.DurationMSToday, q.TasksToday
-	if q.WindowDay != day {
-		calls, dur, tasks = 0, 0, 0
+	n, err := result.RowsAffected()
+	if err != nil || n == 1 {
+		return err
 	}
-	addCalls := int64(1)
-	addDur := measuredMS
-	if addDur < 0 {
-		addDur = 0
+	settled, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_subscription_admission WHERE tenant_id=? AND workspace_id=? AND subscription_id=? AND source=? AND operation_id=? AND settled=1)`, tenantID, workspaceID, subscriptionID, source, operationID)
+	if err != nil {
+		return err
 	}
-	if usage != nil {
-		if usage.Calls > 0 {
-			addCalls = usage.Calls
-		}
-		if usage.DurationMS > 0 {
-			addDur = usage.DurationMS
-		}
+	if !settled {
+		return ErrConflict
 	}
-	var addTasks int64
-	if countTaskToday {
-		addTasks = 1
+	return nil
+}
+
+func (s *Store) settleVerifierSubscription(ctx context.Context, p Principal, workspace, subscription, id string, measuredMS int64) error {
+	base, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(base, nil)
+	if err != nil {
+		return err
 	}
-	_, err = tx.ExecContext(ctx,
-		`UPDATE cc_subscription_quota SET window_day=?, calls_today=?, duration_ms_today=?, tasks_today=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND subscription_id=?`,
-		day, calls+addCalls, dur+addDur, tasks+addTasks, now.Unix(), tenantID, workspaceID, subscriptionID,
-	)
-	return err
+	defer tx.Rollback()
+	if err := settleSubscriptionAdmissionInTx(base, tx, p.TenantID, workspace, subscription, "verification", id, nil, measuredMS, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeferTaskOnQuota returns a claimed or running task back to ready without

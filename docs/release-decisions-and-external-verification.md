@@ -1,0 +1,54 @@
+# 发布决策与外部环境验收手册
+
+> 状态：**拟定方案 / 待外部环境验收**（2026-12-05）。本文汇总 [ROADMAP.md](../ROADMAP.md) 近端发布门禁中**无法在离线沙盒单独完成**的外部联调、真实运行时隔离与发包决策边界。
+
+## 1. 真实运行时安全隔离（Gate #7）
+
+### 仓库内已落地（源码与本地测试级）
+- 进程级隔离：`runtime_home` 隔离 `HOME`/`USERPROFILE`/`CODEX_HOME`/`XDG_*`/`APPDATA`，工作区与命令行参数路径拒绝凭证目录，已知凭证自动脱敏。
+- OS 用户与容器强隔离抽象（`internal/commandcenter/runtime_types.go`、`runtime_isolation_unix.go`、`runtime_isolation_windows.go`）：
+  - `os_user` 模式强制 `RunAsUID > 0`、`RunAsGID > 0`，Unix 下注入 `syscall.Credential{NoSetGroups: true}`；Windows 等不支持平台 fail-closed 返回 `ErrUnsupported`。
+  - `container` 模式强制 `ReadOnlyRootFS: true` 与 `DropAllCapabilities: true`，且镜像名拒绝空白与 shell 元字符；未接入外部容器运行时时 fail-closed 返回 `ErrUnsupported`。
+  - SSH 配置强制 `HostKeySHA256` 钉扎，并拒绝 `root` / `administrator` / `system` 等高权限账号。
+
+### 仍需在目标宿主机/容器环境完成的外部验收
+1. **独立低权限 OS 用户与只读容器端到端验收**（Linux 宿主机）：使用非特权 UID/GID 与真实只读容器运行时执行受限 CLI，验证工作区外只读/不可访问、进程树内存/CPU 限制与取消信号终止。
+2. **真实人工登录恢复演练**：在 `auth_required` 触发后由人工在终端完成登录，确认平台不代存明文登录态、不自动驱动登录流程。
+3. **锁定版本兼容性长期验证**：针对目标真实 CLI 二进制验证 `LockedVersion` 探测、结构化输出格式漂移 fail-closed 及订阅配额恢复。
+4. **真实生产 SSH 主机联调**：在受控测试 SSH 宿主机验证密钥引用解析、非特权账号执行、在途取消与审计输出脱敏。
+
+> 在上述 4 项真实环境验收通过前，**不开放真实 CLI 登录态与生产 SSH 主机**。
+
+## 2. 外部联调部署验证（Gate #3、Gate #5）
+
+### 仓库内已落地（回环跨进程级）
+- `TestOutOfProcessOTLPCollectorInterop`：本地回环跨进程 OTLP HTTP/JSON collector 接收验证。
+- `TestOutOfProcessRemoteConnectorInterop`：本地回环跨进程 HTTPS + TLS SPKI SHA-256 钉扎 + Bearer 密钥引用联调验证。
+
+### 仍需在外部部署环境完成的验收
+1. **真实外部 OTLP Collector 部署验证**：将 Command Center 导出端点指向独立部署的 OTLP Collector，验证 trace/span/metrics 完整入库且不含未脱敏凭证。
+2. **真实第三方 Connector 部署验证**：在独立主机部署 `sdk/adapter/cmd/cc-connector` 或第三方兼容 Connector，验证 TLS SPKI SHA-256 钉扎、能力清单一致性校验、执行取消与断线重连恢复。
+
+## 3. Web/PWA 与原生端壳交付边界（Gate #1）
+
+| 端 | 仓库位置 | 当前状态 | 交付边界 |
+|---|---|---|---|
+| Web / PWA | `web/` | 完整实现，核心门禁已接入浏览器矩阵 | **首版主交付面**，承载全部控制平面与协作 UI；继续关闭真机与屏幕阅读器可访问性验收（Gate #2）。 |
+| 原生桌面壳 | `clients/desktop/` | 零依赖 TS 骨架、单测与类型检查通过 | 仅包装共享 Web 工作台（`/command-center`）与 `/v1/` 设备/投递指针/WS 流，**不实现独立编排或状态机**；OS 原生 WebView 宿主打包作为后续原生交付阶段。 |
+| 原生移动壳 | `clients/mobile/` | 零依赖 TS 骨架、单测与类型检查通过 | 仅负责 `platform: "mobile"` 设备注册、前台指针轮询、安全相对深链接路由与幂等确认，**不缓存正文/成果字节**；iOS/Android 原生壳签名分发作为后续原生交付阶段。 |
+
+## 4. SDK 与 Go Module 正式发布计划（Gate #6）
+
+所有发包动作均须以**同一候选 SHA** 通过 `.github/workflows/build.yml`（含 Linux `-race`）、`sdk-conformance.yml`、`command-center-browser.yml` 与 `dependency-audit.yml` 为前置门禁：
+
+1. **TypeScript SDK（`@openagent/command-center-sdk`）**
+   - 位置：`sdk/typescript/`（当前版本 `0.1.0`，Apache-2.0，`private: true`，零外部依赖）。
+   - 发布前门禁：`npm test`、`npm run typecheck`、`npm run test:package`（离线 tarball 安装与 ESM/DTS 校验）及 `sdk/conformance/runner` 8/8 场景通过。
+   - 发布动作：由维护者移除 `package.json` 的 `"private": true`，打版本 tag 并执行受保护的 `npm publish`。
+2. **Python SDK（`openagent-command-center`）**
+   - 位置：`sdk/python/`（当前版本 `0.1.0`，Apache-2.0，Python `>=3.9`，零外部依赖）。
+   - 发布前门禁：Python 3.9 / 3.12 / 3.14 单元测试、wheel 构建与独立虚拟环境离线消费测试及 `sdk/conformance/runner` 8/8 场景通过。
+   - 发布动作：通过 GitHub Actions OIDC Trusted Publisher（或维护者凭据）将已验证的 wheel/sdist 上传至 PyPI。
+3. **Go Module & Adapter SDK（`github.com/the-open-agent/openagent`、`sdk/adapter/`）**
+   - 发布前门禁：全仓 `go vet` / `go test -tags skipCi`、Linux `-race` 28 项核心用例通过、`TestExternalGoAdapterConsumerBuildsOffline` 无网离线消费者构建通过。
+   - 发布动作：在目标发布分支打签名语义化版本 tag（如 `v0.1.0`）并触发模块代理索引。

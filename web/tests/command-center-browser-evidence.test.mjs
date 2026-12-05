@@ -79,6 +79,86 @@ test("browser evidence CLI exits nonzero even when a skipped test leaves a green
   assert.match(rejected.stderr, /skip/);
 });
 
+test("browser evidence CLI accepts stdin without weakening the viewport gate", () => {
+  const script = fileURLToPath(new URL("../scripts/check-command-center-browser-evidence.mjs", import.meta.url));
+  const run = (input) => spawnSync(process.execPath, [script, "-"], {input, encoding: "utf8", timeout: 5000});
+  const accepted = run(log(successfulEvents()));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /"viewports":\[390,768,1280\]/);
+  const incomplete = successfulEvents().filter((e) => e.Test !== `${parent}/768px`);
+  const rejected = run(log(incomplete));
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /768px/);
+});
+
+const releaseIntegrationPkg = "github.com/the-open-agent/openagent/tools/ccrelease-evidence";
+const releaseIntegrationParent = "TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers";
+// Independent of the validator's inventory: deleting or renaming a required
+// subcase must not let the new CI gate pass vacuously.
+const releaseIntegrationScenarios = ["complete", "race_missing_test", "browser_missing_viewport", "incomplete_metadata"];
+const integrationEvent = (Action, Test) => ({Action, Package: releaseIntegrationPkg, ...(Test ? {Test} : {})});
+const loadIntegrationVerifier = async () => (await import("../scripts/check-command-center-release-integration-evidence.mjs")).verifyReleaseIntegrationEvidence;
+
+function successfulIntegrationEvents() {
+  return [integrationEvent("start"), integrationEvent("run", releaseIntegrationParent), ...releaseIntegrationScenarios.flatMap((scenario) => {
+    const name = `${releaseIntegrationParent}/${scenario}`;
+    return [integrationEvent("run", name), integrationEvent("output", name), integrationEvent("pass", name)];
+  }), integrationEvent("pass", releaseIntegrationParent), integrationEvent("pass")];
+}
+
+test("release integration evidence requires the complete parent and four exact scenarios", async () => {
+  const verify = await loadIntegrationVerifier();
+  assert.deepEqual(verify(log([{Action: "build-output", ImportPath: "example.invalid/dependency"}, ...successfulIntegrationEvents()])), {
+    package: releaseIntegrationPkg, test: releaseIntegrationParent, scenarios: releaseIntegrationScenarios,
+  });
+});
+
+test("release integration evidence rejects missing, skipped and failed required results even with a green package", async () => {
+  const verify = await loadIntegrationVerifier();
+  const complete = successfulIntegrationEvents();
+  for (const scenario of releaseIntegrationScenarios) {
+    const name = `${releaseIntegrationParent}/${scenario}`;
+    assert.throws(() => verify(log(complete.filter((e) => e.Test !== name))), new RegExp(scenario));
+    for (const Action of ["skip", "fail"]) {
+      const rejected = complete.map((e) => e.Test === name && e.Action === "pass" ? {...e, Action} : e);
+      assert.throws(() => verify(log(rejected)), new RegExp(scenario));
+    }
+  }
+  assert.throws(() => verify(log([integrationEvent("start"), integrationEvent("pass")])), /parent/);
+  assert.throws(() => verify(log([integrationEvent("start"), integrationEvent("run", releaseIntegrationParent), integrationEvent("skip", releaseIntegrationParent), integrationEvent("pass")])), /skip/);
+  assert.throws(() => verify(log([integrationEvent("start"), integrationEvent("skip")])), /package/);
+});
+
+test("release integration evidence rejects duplicate, out-of-order, foreign and truncated event streams", async () => {
+  const verify = await loadIntegrationVerifier();
+  const name = `${releaseIntegrationParent}/complete`;
+  const complete = successfulIntegrationEvents();
+  assert.throws(() => verify(log(complete.filter((e) => e.Test !== name || e.Action !== "run"))), /complete/);
+  const duplicate = [...complete];
+  duplicate.splice(4, 0, integrationEvent("pass", name));
+  assert.throws(() => verify(log(duplicate)), /complete/);
+  const reordered = [...complete];
+  reordered.splice(2, 0, integrationEvent("pass", name));
+  assert.throws(() => verify(log(reordered)), /complete/);
+  assert.throws(() => verify(log(complete.slice(0, -1))), /package/);
+  assert.throws(() => verify(log([...complete.slice(0, -1), integrationEvent("fail")])), /package/);
+  assert.throws(() => verify(log(complete) + "not-json\n"), /JSON/);
+  assert.throws(() => verify(log([...complete, {Action: "pass", Package: "example.invalid/unrelated"}])), /package/);
+  assert.throws(() => verify(log([{Action: "build-fail", ImportPath: releaseIntegrationPkg}])), /build/);
+});
+
+test("release integration evidence CLI requires all four scenarios on stdin", () => {
+  const script = fileURLToPath(new URL("../scripts/check-command-center-release-integration-evidence.mjs", import.meta.url));
+  const run = (input) => spawnSync(process.execPath, [script, "-"], {input, encoding: "utf8", timeout: 5000});
+  const accepted = run(log(successfulIntegrationEvents()));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /"scenarios":\["complete","race_missing_test","browser_missing_viewport","incomplete_metadata"\]/);
+  const rejected = run(log(successfulIntegrationEvents().filter((e) => e.Test !== `${releaseIntegrationParent}/incomplete_metadata`)));
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /incomplete_metadata/);
+  assert.equal(run(log([integrationEvent("start"), integrationEvent("pass")])).status, 1);
+});
+
 for (const file of ["sdk-conformance.yml", "command-center-browser.yml"]) {
   test(`${file} validates every candidate push and PR without path filters`, () => {
     const triggers = readCIWorkflow(file).match(/^on:\n([\s\S]*?)(?=^[\w-]+:)/m)?.[1];
@@ -90,6 +170,16 @@ for (const file of ["sdk-conformance.yml", "command-center-browser.yml"]) {
     assert.deepEqual(configured, ["  pull_request:", "  push:", "  workflow_dispatch:"]);
   });
 }
+
+test("dependency-audit validates every target branch push and PR regardless of changed paths", () => {
+  const triggers = readCIWorkflow("dependency-audit.yml").match(/^on:\n([\s\S]*?)(?=^[\w-]+:)/m)?.[1];
+  assert.ok(triggers, "dependency audit must define its triggers");
+  const configured = triggers.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#"));
+  assert.deepEqual(configured, [
+    "  push:", "    branches:", "      - master", "      - main",
+    "  pull_request:", "  schedule:", '    - cron: "17 3 * * 1"', "  workflow_dispatch:",
+  ], "keep both target branches, all PRs, the weekly scan and manual recovery without path filters");
+});
 
 test("CI test execution has explicit time limits and fresh serial Go coverage", () => {
   const sdk = readFileSync(new URL("../../.github/workflows/sdk-conformance.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -183,6 +273,12 @@ test("browser acceptance renders all viewports and verifies their retained evide
   assert.doesNotMatch(browser, /continue-on-error:/);
 });
 
+test("browser CI requires fresh release archive integration evidence before rendering", () => {
+  const browser = ciJobBlock(readCIWorkflow("command-center-browser.yml"), "rendered-viewports");
+  assert.match(browser, /^      - name: Verify fail-closed acceptance evidence parser\n        shell: bash\n        timeout-minutes: 5\n        run: \|\n          set -euo pipefail\n          node --test web\/tests\/command-center-browser-evidence\.test\.mjs\n          go test -json \.\/tools\/ccrelease-evidence -run '\^TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers\$' -count=1 -v -timeout 4m \| tee "\$RUNNER_TEMP\/command-center-release-integration\.jsonl"\n          node web\/scripts\/check-command-center-release-integration-evidence\.mjs "\$RUNNER_TEMP\/command-center-release-integration\.jsonl"\n      - name: Render all three browser viewports \(integration layer\)$/m);
+  assert.doesNotMatch(browser, /continue-on-error:|if: false/);
+});
+
 test("SDK CI runs both language clients against the isolated Go loopback fixture", () => {
   const go = ciJobBlock(readCIWorkflow("sdk-conformance.yml"), "go-contract");
   assert.match(go, /^      - uses: actions\/setup-node@v4\n        with:\n          node-version: 22$/m);
@@ -210,6 +306,9 @@ const releaseJobSteps = {
   browser: {
     "rendered-viewports": ["Require an installed Chromium-family browser", "Install locked frontend dependencies", "Verify fail-closed acceptance evidence parser", "Render all three browser viewports (integration layer)", "Retain browser test evidence"],
   },
+  audit: {
+    "License matrix and vulnerability gate": ["Verify Beego compensating controls", "Verify generated license matrix is current", "Run govulncheck", "Enforce vulnerability allowlist", "Upload scan output"],
+  },
 };
 
 function syntheticReleaseMetadata(sha = releaseSHA) {
@@ -219,6 +318,7 @@ function syntheticReleaseMetadata(sha = releaseSHA) {
     ["build", 101, "Build", "build.yml", "command-center-race-evidence"],
     ["sdk", 102, "sdk-conformance", "sdk-conformance.yml"],
     ["browser", 103, "Command Center browser acceptance", "command-center-browser.yml", "command-center-browser-evidence"],
+    ["audit", 104, "dependency-audit", "dependency-audit.yml"],
   ];
   const workflows = definitions.map(([key, id, name, file, artifactName]) => {
     const run = {id, name, path: `.github/workflows/${file}`, head_sha: sha, head_branch: candidate.branch,
@@ -242,7 +342,7 @@ function syntheticReleaseMetadata(sha = releaseSHA) {
     }
     return entry;
   });
-  return {candidate, workflows: [workflows[2], workflows[0], workflows[1]]};
+  return {candidate, workflows: [workflows[2], workflows[0], workflows[1], workflows[3]]};
 }
 
 const releaseEntry = (manifest, name) => manifest.workflows.find((entry) => entry.run.path === `.github/workflows/${name}.yml`);
@@ -251,22 +351,44 @@ const releaseStep = (manifest, file, job, name) => releaseJob(manifest, file, jo
 const releaseArtifact = (manifest, file) => releaseEntry(manifest, file).artifacts.artifacts[0];
 const loadReleaseVerifier = async () => (await import("../scripts/check-command-center-release-metadata.mjs")).verifyReleaseMetadata;
 
-test("release metadata matches all three workflows on a full SHA without asserting artifact contents", async () => {
+test("release metadata matches all four workflows on a full SHA without asserting artifact contents", async () => {
   const verify = await loadReleaseVerifier();
   for (const sha of [releaseSHA, "a".repeat(40)]) {
     const manifest = syntheticReleaseMetadata(sha);
     releaseEntry(manifest, "sdk-conformance").run.event = "workflow_dispatch";
+    releaseEntry(manifest, "dependency-audit").run.event = "workflow_dispatch";
     const report = verify(manifest);
+    assert.equal(report.schema, "openagent.release-metadata/v2");
     assert.equal(report.metadata_consistent, true);
     assert.equal(report.artifact_contents_verified, false);
     assert.deepEqual(report.candidate, manifest.candidate);
     assert.deepEqual(report.workflows.map((entry) => [entry.workflow, entry.run_id, entry.run_attempt, entry.required_jobs.length]), [
-      ["build", 101, 2, 5], ["sdk-conformance", 102, 2, 3], ["command-center-browser", 103, 2, 1],
+      ["build", 101, 2, 5], ["sdk-conformance", 102, 2, 3], ["command-center-browser", 103, 2, 1], ["dependency-audit", 104, 2, 1],
     ]);
     assert.deepEqual(report.artifacts.map((entry) => [entry.name, entry.id, entry.run_id, entry.digest]), [
       ["command-center-race-evidence", 101000, 101, `sha256:${"b".repeat(64)}`],
       ["command-center-browser-evidence", 103000, 103, `sha256:${"b".repeat(64)}`],
     ]);
+  }
+});
+
+test("release metadata rejects absent, unsuccessful or unrelated dependency-audit evidence", async () => {
+  const verify = await loadReleaseVerifier();
+  const audit = (m) => releaseEntry(m, "dependency-audit");
+  const job = (m) => releaseJob(m, "dependency-audit", "License matrix and vulnerability gate");
+  for (const mutate of [
+    (m) => {m.workflows = m.workflows.filter((entry) => entry !== audit(m));},
+    (m) => {audit(m).run.head_sha = "c".repeat(64);},
+    (m) => {audit(m).run.event = "schedule";},
+    (m) => {audit(m).run.conclusion = "failure";},
+    (m) => {job(m).conclusion = "skipped";},
+    (m) => {job(m).run_attempt = 1;},
+    (m) => {audit(m).jobs.total_count++;},
+    (m) => {job(m).steps = job(m).steps.filter((step) => step.name !== "Verify generated license matrix is current");},
+    (m) => {job(m).steps.find((step) => step.name === "Enforce vulnerability allowlist").conclusion = "skipped";},
+  ]) {
+    const manifest = syntheticReleaseMetadata(); mutate(manifest);
+    assert.throws(() => verify(manifest), /workflow|dependency-audit|job|step/i);
   }
 });
 
@@ -318,6 +440,11 @@ test("release metadata requires successful checkout, race, wheel, loopback and r
     ["sdk-conformance", "go-contract", "Verify both client SDKs against isolated loopback handlers"],
     ["command-center-browser", "rendered-viewports", "Render all three browser viewports (integration layer)"],
     ["command-center-browser", "rendered-viewports", "Retain browser test evidence"],
+    ["dependency-audit", "License matrix and vulnerability gate", "Verify Beego compensating controls"],
+    ["dependency-audit", "License matrix and vulnerability gate", "Verify generated license matrix is current"],
+    ["dependency-audit", "License matrix and vulnerability gate", "Run govulncheck"],
+    ["dependency-audit", "License matrix and vulnerability gate", "Enforce vulnerability allowlist"],
+    ["dependency-audit", "License matrix and vulnerability gate", "Upload scan output"],
   ]) {
     const skipped = syntheticReleaseMetadata();
     releaseStep(skipped, file, job, step).conclusion = "skipped";
@@ -362,4 +489,56 @@ test("release metadata CLI accepts a synthetic manifest and fails closed on inco
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /workflow/i);
   assert.equal(run("not-json").status, 1);
+});
+
+test("release metadata --artifacts-dir verifies matching archive byte lengths and SHA-256 digests and fails closed on mismatch", async () => {
+  const {createHash} = await import("node:crypto");
+  const script = fileURLToPath(new URL("../scripts/check-command-center-release-metadata.mjs", import.meta.url));
+  const tempDir = mkdtempSync(join(tmpdir(), "cc-release-archives-"));
+  try {
+    const raceZip = Buffer.from("synthetic-race-archive-payload");
+    const browserZip = Buffer.from("synthetic-browser-archive-payload");
+    writeFileSync(join(tempDir, "command-center-race-evidence.zip"), raceZip);
+    writeFileSync(join(tempDir, "command-center-browser-evidence.zip"), browserZip);
+
+    const manifest = syntheticReleaseMetadata();
+    const raceArtifact = releaseArtifact(manifest, "build");
+    raceArtifact.size_in_bytes = raceZip.byteLength;
+    raceArtifact.digest = `sha256:${createHash("sha256").update(raceZip).digest("hex")}`;
+    const browserArtifact = releaseArtifact(manifest, "command-center-browser");
+    browserArtifact.size_in_bytes = browserZip.byteLength;
+    browserArtifact.digest = `sha256:${createHash("sha256").update(browserZip).digest("hex")}`;
+
+    const verified = spawnSync(
+      process.execPath,
+      [script, "-", "--artifacts-dir", tempDir],
+      {input: JSON.stringify(manifest), encoding: "utf8", timeout: 5000},
+    );
+    assert.equal(verified.status, 0, verified.stderr);
+    const report = JSON.parse(verified.stdout);
+    assert.equal(report.metadata_consistent, true);
+    assert.equal(report.artifact_contents_verified, true);
+    assert.deepEqual(report.artifacts.map((entry) => entry.verified_from_file), [true, true]);
+
+    // Corrupting one byte must fail closed with non-zero exit status.
+    writeFileSync(join(tempDir, "command-center-browser-evidence.zip"), Buffer.from("tampered-browser-archive-payload"));
+    const tampered = spawnSync(
+      process.execPath,
+      [script, "-", "--artifacts-dir", tempDir],
+      {input: JSON.stringify(manifest), encoding: "utf8", timeout: 5000},
+    );
+    assert.equal(tampered.status, 1);
+    assert.match(tampered.stderr, /digest|size/i);
+
+    // Missing archive file must fail closed when --artifacts-dir is supplied.
+    rmSync(join(tempDir, "command-center-race-evidence.zip"));
+    const missing = spawnSync(
+      process.execPath,
+      [script, "-", "--artifacts-dir", tempDir],
+      {input: JSON.stringify(manifest), encoding: "utf8", timeout: 5000},
+    );
+    assert.equal(missing.status, 1);
+  } finally {
+    rmSync(tempDir, {recursive: true, force: true});
+  }
 });

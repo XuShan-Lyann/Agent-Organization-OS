@@ -254,8 +254,12 @@ func requireMessageAccess(ctx context.Context, tx *sql.Tx, p Principal, project,
 		return err
 	}
 	if task != "" {
-		if _, err := readTask(ctx, tx, p, project, task); err != nil {
+		record, err := readTask(ctx, tx, p, project, task)
+		if err != nil {
 			return err
+		}
+		if record.State == Draft {
+			return ErrDenied
 		}
 	}
 	return nil

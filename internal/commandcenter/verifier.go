@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -261,32 +262,35 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	// is required and rules passed, acquire its concurrency slot and exit the
 	// transaction before running the adapter (never holding the SQLite pool).
 	type precheck struct {
-		replayed       bool
-		stored         VerificationRecord
-		workspace      string
-		spec           *VerifierSpec
-		checks         []VerificationCheckResult
-		rulesPassed    bool
-		adapter        Adapter
-		plan           adapterPlan
-		release        func()
-		runID          string
-		countTaskToday bool
-		startedAt      time.Time
+		replayed    bool
+		stored      VerificationRecord
+		workspace   string
+		spec        *VerifierSpec
+		checks      []VerificationCheckResult
+		rulesPassed bool
+		adapter     Adapter
+		plan        adapterPlan
+		release     func()
+		runID       string
+		timeout     time.Duration
 	}
 
 	// A bounded adapter queue wait must not hold the single SQLite connection.
 	// Resolve the target and acquire the slot before the precheck transaction;
 	// the transaction re-checks the adapter config and rejects stale limits.
-	_, preAdapterID, targetErr := s.verifierAdapterCheckTarget(ctx, p, project, id, in)
+	preWorkspace, preAdapterID, targetErr := s.verifierAdapterCheckTarget(ctx, p, project, id, in)
 	preLimit, preDepth := 0, 0
 	adapterRelease := func() {}
 	handoff := false
 	if targetErr == nil && preAdapterID != "" {
 		var err error
-		preLimit, preDepth, err = s.adapterSlotLimits(ctx, p, project, preAdapterID)
+		var slotWorkspace string
+		slotWorkspace, preLimit, preDepth, err = s.adapterSlotLimits(ctx, p, project, preAdapterID)
 		if err == nil {
-			adapterRelease, err = s.acquireAdapterSlot(ctx, preAdapterID, preLimit, preDepth)
+			if slotWorkspace != preWorkspace {
+				return VerificationRecord{}, ErrConflict
+			}
+			adapterRelease, err = s.acquireAdapterSlot(ctx, p.TenantID, preWorkspace, preAdapterID, preLimit, preDepth)
 		}
 		if err != nil {
 			return VerificationRecord{}, err
@@ -349,14 +353,13 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 			spec:        spec,
 			checks:      checks,
 			rulesPassed: rulesPassed,
-			startedAt:   s.now(),
 		}
 		if spec.AdapterCheck != nil && rulesPassed {
 			adapter, err := readAdapter(ctx, tx, p, workspace, spec.AdapterCheck.AdapterID)
 			if err != nil {
 				return precheck{}, err
 			}
-			if preAdapterID != "" && (adapter.Capabilities.MaxConcurrency != preLimit || adapter.Capabilities.QueueDepth != preDepth) {
+			if workspace != preWorkspace || adapter.ID != preAdapterID || adapter.Capabilities.MaxConcurrency != preLimit || adapter.Capabilities.QueueDepth != preDepth {
 				return precheck{}, ErrConflict
 			}
 			if err := checkAdapterAdmissible(adapter, s.now().Unix()); err != nil {
@@ -382,6 +385,7 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 				return precheck{}, err
 			}
 			subRelease := func() {}
+			out.timeout, _ = verifierBounds(spec.AdapterCheck)
 			subHandoff := false
 			defer func() {
 				if !subHandoff && subRelease != nil {
@@ -389,13 +393,16 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 				}
 			}()
 			if adapter.SubscriptionID != "" {
-				subLimit, countTaskToday, err := checkSubscriptionAdmissionInTx(ctx, tx, p.TenantID, workspace, project, id, adapter, s.now())
+				subLimit, timeout, err := reserveSubscriptionAdmissionInTx(ctx, tx, p.TenantID, workspace, project, id, adapter, "verification", verifID, out.timeout, s.now())
 				if err != nil {
 					return precheck{}, err
 				}
-				out.countTaskToday = countTaskToday
+				out.timeout = timeout
 				subRelease, err = s.acquireSubscriptionSlot(ctx, p.TenantID+":"+workspace+":"+adapter.SubscriptionID, subLimit)
 				if err != nil {
+					return precheck{}, err
+				}
+				if err := tx.Commit(); err != nil {
 					return precheck{}, err
 				}
 			}
@@ -427,9 +434,18 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	passed := prep.rulesPassed
 	if prep.spec.AdapterCheck != nil && prep.rulesPassed {
 		timeout, maxOutput := verifierBounds(prep.spec.AdapterCheck)
+		timeout = min(timeout, prep.timeout)
 		scope := SecretScope{TenantID: p.TenantID, WorkspaceID: prep.workspace, ActorID: p.ActorID}
 		outcome = s.runVerifierPlan(ctx, scope, "verify-"+prep.runID, prep.plan, prep.spec.AdapterCheck.AdapterID, prep.spec.AdapterCheck.Argv, timeout, maxOutput)
 		hasOutcome = true
+		// A completed adapter check consumed its subscription even if the
+		// subsequent verification commit is rejected (e.g. stale artifact).
+		// Settle the authenticated admission, not an untrusted state claim.
+		if prep.adapter.SubscriptionID != "" {
+			if err := s.settleVerifierSubscription(ctx, p, prep.workspace, prep.adapter.SubscriptionID, prep.runID, outcome.Duration.Milliseconds()); err != nil {
+				return VerificationRecord{}, err
+			}
+		}
 		adapterOK := outcome.State == ExecutionSucceeded && outcome.ExitCode == prep.spec.AdapterCheck.ExpectedExitCode
 		detail := fmt.Sprintf("state=%s exit_code=%d expected=%d", outcome.State, outcome.ExitCode, prep.spec.AdapterCheck.ExpectedExitCode)
 		if outcome.Error != "" {
@@ -554,15 +570,6 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		return VerificationRecord{}, err
 	}
 	record.Sequence = seq
-	// Adapter checks consume the same subscription as ordinary executions.
-	// Charge the call in the same transaction as the immutable record so a
-	// repeated verification cannot bypass the configured daily/per-task caps.
-	if hasOutcome && prep.adapter.SubscriptionID != "" {
-		usage := &CLIUsage{Calls: 1, DurationMS: record.DurationMS, Estimated: true}
-		if err := recordSubscriptionUsageInTx(ctx, tx, p.TenantID, prep.workspace, prep.adapter.SubscriptionID, usage, record.DurationMS, prep.countTaskToday, prep.startedAt); err != nil {
-			return VerificationRecord{}, err
-		}
-	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
 		return VerificationRecord{}, err
@@ -676,9 +683,18 @@ func summarizeVerification(checks []VerificationCheckResult, passed bool) string
 }
 
 func (s *Store) taskVerifications(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string) ([]VerificationRecord, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT sequence,id,task_version,artifact_version,artifact_hash,verifier_actor,passed,summary,checks_json,adapter_id,exit_code,output,output_truncated,duration_ms,created_at
-		FROM cc_verification_record WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY sequence`,
-		p.TenantID, project, taskID)
+	return s.taskVerificationsLimited(ctx, tx, p, project, taskID, 0)
+}
+
+func (s *Store) taskVerificationsLimited(ctx context.Context, tx *sql.Tx, p Principal, project, taskID string, limit int) ([]VerificationRecord, error) {
+	query := `SELECT sequence,id,task_version,artifact_version,artifact_hash,verifier_actor,passed,summary,checks_json,adapter_id,exit_code,output,output_truncated,duration_ms,created_at
+		FROM cc_verification_record WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY sequence`
+	args := []any{p.TenantID, project, taskID}
+	if limit > 0 {
+		query += " DESC LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -700,6 +716,9 @@ func (s *Store) taskVerifications(ctx context.Context, tx *sql.Tx, p Principal, 
 			return nil, err
 		}
 		records = append(records, rec)
+	}
+	if limit > 0 {
+		slices.Reverse(records)
 	}
 	return records, rows.Err()
 }

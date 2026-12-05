@@ -17,7 +17,7 @@
 
 package commandcenter
 
-const currentSchemaVersion = 30
+const currentSchemaVersion = 32
 
 // Separate, namespaced tables avoid colliding with OpenAgent's existing
 // educational Task model. The schema is SQLite-specific for this milestone.
@@ -631,4 +631,55 @@ CREATE TABLE IF NOT EXISTS cc_agent_role (
   FOREIGN KEY(tenant_id, agent_id) REFERENCES cc_agent_identity(tenant_id, id),
   FOREIGN KEY(tenant_id, workspace_id) REFERENCES cc_workspace(tenant_id, id)
 );
+`
+
+// Version thirty-one separates admission/settlement from quota configuration.
+// One durable row reserves capacity before an adapter may run; its immutable
+// UTC day makes late settlements independent of the current calendar window.
+// The v30 quota counters remain a frozen legacy baseline for their recorded day.
+const subscriptionAdmissionSchema = `
+CREATE TABLE IF NOT EXISTS cc_subscription_admission (
+  tenant_id TEXT NOT NULL, workspace_id TEXT NOT NULL, subscription_id TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('execution','verification')),
+  operation_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  day TEXT NOT NULL, calls INTEGER NOT NULL CHECK(calls >= 1),
+  duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+  counted_task INTEGER NOT NULL CHECK(counted_task IN (0,1)),
+  settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0,1)),
+  task_exempt INTEGER NOT NULL DEFAULT 0 CHECK(task_exempt IN (0,1)),
+  PRIMARY KEY(tenant_id,workspace_id,subscription_id,source,operation_id),
+  FOREIGN KEY(tenant_id,workspace_id,subscription_id) REFERENCES cc_subscription_quota(tenant_id,workspace_id,subscription_id),
+  FOREIGN KEY(tenant_id,project_id,task_id) REFERENCES cc_task(tenant_id,project_id,id)
+);
+CREATE INDEX IF NOT EXISTS cc_subscription_admission_day ON cc_subscription_admission(tenant_id,workspace_id,subscription_id,day);
+CREATE INDEX IF NOT EXISTS cc_subscription_admission_task ON cc_subscription_admission(tenant_id,project_id,task_id,subscription_id,day);
+`
+
+// Version thirty-two adds cross-replica shared rate/quota windows and tenant
+// policy rules persisted in the shared relational database.
+const sharedQuotaAndPolicySchema = `
+CREATE TABLE IF NOT EXISTS cc_shared_rate_quota (
+  tenant_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  used_count INTEGER NOT NULL DEFAULT 0 CHECK(used_count >= 0),
+  PRIMARY KEY(tenant_id,scope_key,window_start)
+);
+CREATE TABLE IF NOT EXISTS cc_tenant_policy (
+  tenant_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  effect TEXT NOT NULL CHECK(effect IN ('allow','deny')),
+  max_budget_cents INTEGER NOT NULL DEFAULT 0 CHECK(max_budget_cents >= 0),
+  max_rate_per_minute INTEGER NOT NULL DEFAULT 0 CHECK(max_rate_per_minute >= 0),
+  allowed_adapter_kinds TEXT NOT NULL DEFAULT '[]',
+  priority INTEGER NOT NULL DEFAULT 100 CHECK(priority >= 1 AND priority <= 1000),
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(tenant_id,id)
+);
+CREATE INDEX IF NOT EXISTS cc_tenant_policy_lookup ON cc_tenant_policy(tenant_id,workspace_id,action,active,priority);
 `

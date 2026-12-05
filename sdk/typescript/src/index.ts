@@ -193,6 +193,7 @@ export interface NewTaskInput {
   dependencies?: string[];
   dependencyGates?: DependencyGate[];
   maxRounds?: number;
+  draft?: boolean;
   /** Reused verbatim across transport retries; generated once when omitted. */
   idempotencyKey?: string;
 }
@@ -282,6 +283,7 @@ export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
  * the SDK release version; see `sdk/README.md` for the versioning policy.
  */
 export const SDK_VERSION = "0.1.0";
+export const PROTOCOL_VERSION = "1.0";
 const MAX_BACKOFF_MS = 5_000;
 
 const TOOL_CATEGORIES: Record<string, ErrorCategory> = {
@@ -467,34 +469,60 @@ function checkedAttention(value: Record<string, unknown>): Record<string, unknow
   return value;
 }
 
-function checkedTaskFacts(value: Record<string, unknown>): Record<string, unknown> {
-  if (value.side_effects !== false) {
-    throw new CommandCenterError("task facts must be side-effect free", {category: "unknown", code: "invalid_response"});
-  }
-  asString(value.project_id, "task facts project_id");
-  asString(value.task_id, "task facts task_id");
-  asObject(value.agent_claims, "task facts agent_claims");
-  asObject(value.harness_events, "task facts harness_events");
-  asObject(value.objective_evidence, "task facts objective_evidence");
+const diagnosticStates = new Set(["draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "cancelled", "handoff"]);
+const diagnosticAuthority = "diagnostic_only_non_authoritative";
+const evidenceHash = /^[0-9a-f]{64}$/;
+const safeInteger = (value: unknown, minimum: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
+const diagnosticState = (value: unknown): boolean => typeof value === "string" && diagnosticStates.has(value);
+
+function invalidDiagnostic(what: string): never {
+  throw new CommandCenterError(`invalid ${what} response`, {category: "unknown", code: "invalid_response"});
+}
+
+function diagnosticRows(value: unknown, what: string): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return invalidDiagnostic(what);
+  return value.map((item) => asObject(item, what));
+}
+
+function checkedTaskFacts(value: Record<string, unknown>, project: string, task: string): Record<string, unknown> {
+  if (value.side_effects !== false || value.project_id !== project || value.task_id !== task ||
+    !diagnosticState(value.task_state) || !safeInteger(value.task_version, 1) || !safeInteger(value.generated_at, 1)) return invalidDiagnostic("task facts");
+  const claims = asObject(value.agent_claims, "task facts agent_claims");
+  const harness = asObject(value.harness_events, "task facts harness_events");
+  const evidence = asObject(value.objective_evidence, "task facts objective_evidence");
+  if (claims.trust !== "untrusted_agent_claim" || harness.trust !== "platform_harness_event" || evidence.trust !== "verified_objective_evidence") return invalidDiagnostic("task fact trust tiers");
+  const flags = [claims.truncated, harness.truncated, evidence.truncated];
+  if ([value.truncated, ...flags].some((flag) => flag !== undefined && typeof flag !== "boolean") || Boolean(value.truncated) !== flags.some((flag) => flag === true)) return invalidDiagnostic("task facts truncation");
+  if (diagnosticRows(claims.artifact_claims, "artifact claims").some((item) => item.trust !== claims.trust) ||
+    diagnosticRows(claims.message_claims, "message claims").some((item) => item.trust !== claims.trust || item.actor_kind !== "mock_harness" || (item.redacted === true && (Boolean(item.text) || item.payload !== undefined))) ||
+    diagnosticRows(harness.events, "harness events").some((item) => item.project_id !== project || item.task_id !== task || item.protocol_version !== PROTOCOL_VERSION || !safeInteger(item.sequence, 1)) ||
+    diagnosticRows(harness.executions, "harness executions").some((item) => item.trust !== harness.trust) ||
+    diagnosticRows(evidence.verified_artifacts, "verified artifacts").some((item) => item.trust !== evidence.trust || typeof item.digest_matches !== "boolean" || typeof item.hash !== "string" || !evidenceHash.test(item.hash))) return invalidDiagnostic("task fact contents");
+  diagnosticRows(evidence.verifications, "verification records");
+  diagnosticRows(evidence.reviews, "review records");
   return value;
 }
 
-function checkedCapabilityStats(value: Record<string, unknown>): Record<string, unknown> {
+function checkedCapabilityStats(value: Record<string, unknown>, project: string): Record<string, unknown> {
+  const summary = asObject(value.summary, "capability summary");
   if (
     value.side_effects !== false ||
-    value.authority !== "diagnostic_only_non_authoritative" ||
+    value.authority !== diagnosticAuthority ||
     value.untrusted_claims_excluded !== true ||
+    value.project_id !== project || value.statistics_version !== "openagent.capability-stats/v1" ||
+    !safeInteger(value.schema_version, 1) || !safeInteger(value.generated_at, 1) || !safeInteger(value.min_recommended_samples, 1) ||
+    !safeInteger(summary.total_tasks, 0) || typeof summary.insufficient_sample !== "boolean" ||
     !Array.isArray(value.agents) ||
     !Array.isArray(value.advisories)
   ) {
     throw new CommandCenterError("invalid capability stats response", {category: "unknown", code: "invalid_response"});
   }
-  asString(value.project_id, "capability stats project_id");
+  asString(value.workspace_id, "capability stats workspace_id");
   return value;
 }
 
-function checkedRecoveryEvidence(value: Record<string, unknown>): Record<string, unknown> {
-  for (const forbidden of ["context_text", "file_snapshot", "agent_claim_in_objective"]) {
+function checkedRecoveryEvidence(value: Record<string, unknown>, project: string, task: string): Record<string, unknown> {
+  for (const forbidden of ["context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id", "control_lease_id", "lease_id"]) {
     if (forbidden in value) {
       throw new CommandCenterError(`forbidden snapshot field ${forbidden} in recovery evidence`, {
         category: "unknown",
@@ -502,10 +530,19 @@ function checkedRecoveryEvidence(value: Record<string, unknown>): Record<string,
       });
     }
   }
-  if (typeof value.verified !== "boolean" || typeof value.control_held !== "boolean") {
-    throw new CommandCenterError("invalid recovery evidence response", {category: "unknown", code: "invalid_response"});
+  if (value.schema_version !== "openagent.recovery-evidence/v1" || value.project_id !== project || value.task_id !== task ||
+    value.side_effects !== false || value.authority !== diagnosticAuthority || !diagnosticState(value.task_state) ||
+    !safeInteger(value.task_version, 1) || !safeInteger(value.artifact_version, 0) ||
+    typeof value.verified !== "boolean" || typeof value.control_held !== "boolean" || typeof value.quota_deferred !== "boolean" ||
+    (value.artifact_version === 0 ? Boolean(value.artifact_hash) || value.verified : typeof value.artifact_hash !== "string" || !evidenceHash.test(value.artifact_hash)) ||
+    (value.control_held ? typeof value.control_owner !== "string" || !value.control_owner : Boolean(value.control_owner)) ||
+    !Array.isArray(value.audit_refs) || value.audit_refs.some((ref) => typeof ref !== "string" || !ref)) return invalidDiagnostic("recovery evidence");
+  for (const [key, status] of [["verification", "passed"], ["review", "approved"]]) {
+    if (value[key] !== undefined) {
+      const ref = asObject(value[key], key);
+      if (ref[status] !== true || ref.artifact_version !== value.artifact_version || ref.artifact_hash !== value.artifact_hash) return invalidDiagnostic(key);
+    }
   }
-  asString(value.task_state, "recovery evidence task_state");
   return value;
 }
 
@@ -578,6 +615,9 @@ export class CommandCenterClient {
     if (input.maxRounds !== undefined && (!Number.isInteger(input.maxRounds) || input.maxRounds < 1 || input.maxRounds > 100)) {
       throw new CommandCenterError("maxRounds must be an integer between 1 and 100", {category: "validation", code: "validation"});
     }
+    if (input.draft !== undefined && typeof input.draft !== "boolean") {
+      throw new CommandCenterError("draft must be a boolean", {category: "validation", code: "validation"});
+    }
     const key = input.idempotencyKey ?? newIdempotencyKey("sdk-task");
     const payload: Record<string, unknown> = {
       project: input.project,
@@ -596,12 +636,14 @@ export class CommandCenterClient {
       }));
     }
     if (input.maxRounds !== undefined) payload.max_rounds = input.maxRounds;
+    if (input.draft === true) payload.draft = true;
     const body = asObject(
       await this.request("POST", `${A2A_PATH}/tasks`, true, payload, {"Idempotency-Key": key}),
       "task creation",
     );
     const task = asObject(body.task, "task creation");
     asString(task.id, "task creation");
+    if (input.draft === true && task.state !== "draft") return invalidDiagnostic("draft creation");
     return body as unknown as CompositeTaskCreated;
   }
 
@@ -851,7 +893,7 @@ export class CommandCenterClient {
       throw new CommandCenterError("project and task are required", {category: "validation", code: "validation"});
     }
     const result = await this.callTool<Record<string, unknown>>("task.facts", {project, task: taskID});
-    return checkedTaskFacts(asObject(result, "task facts"));
+    return checkedTaskFacts(asObject(result, "task facts"), project, taskID);
   }
 
   /** Read non-authoritative capability statistics built exclusively from persisted objective facts. */
@@ -860,7 +902,7 @@ export class CommandCenterClient {
       throw new CommandCenterError("project is required", {category: "validation", code: "validation"});
     }
     const result = await this.callTool<Record<string, unknown>>("capability_stats.get", {project});
-    return checkedCapabilityStats(asObject(result, "capability stats"));
+    return checkedCapabilityStats(asObject(result, "capability stats"), project);
   }
 
   /** Read portable objective recovery references for one task (no context or file snapshots). */
@@ -869,7 +911,7 @@ export class CommandCenterClient {
       throw new CommandCenterError("project and task are required", {category: "validation", code: "validation"});
     }
     const result = await this.callTool<Record<string, unknown>>("recovery_evidence.get", {project, task: taskID});
-    return checkedRecoveryEvidence(asObject(result, "recovery evidence"));
+    return checkedRecoveryEvidence(asObject(result, "recovery evidence"), project, taskID);
   }
 
   private async rpc(method: string, params: unknown): Promise<unknown> {

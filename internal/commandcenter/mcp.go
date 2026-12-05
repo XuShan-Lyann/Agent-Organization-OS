@@ -345,6 +345,7 @@ func (h *MCPHandler) tools() []mcpTool {
 					},
 					"budget":     schemaInteger("Budget units reserved for this task.", 1),
 					"max_rounds": schemaInteger("Optional collaboration message round cap (1-100; defaults to 100).", 1),
+					"draft":      map[string]any{"type": "boolean", "description": "Save an unpublished task specification. Budget is reserved only by human publication through the control plane."},
 				}), "project", "idempotency_key", "title", "objective", "acceptance", "budget"),
 			},
 			scope:         ScopeTaskCreate,
@@ -749,6 +750,7 @@ func (h *MCPHandler) runTaskCreate(ctx context.Context, p Principal, token Acces
 		DependencyGates []DependencyGate `json:"dependency_gates"`
 		Budget          int64            `json:"budget"`
 		MaxRounds       int              `json:"max_rounds"`
+		Draft           bool             `json:"draft"`
 	}
 	if err := decodeToolArgs(raw, &in); err != nil {
 		return nil, err
@@ -770,7 +772,7 @@ func (h *MCPHandler) runTaskCreate(ctx context.Context, p Principal, token Acces
 	return h.store.CreateTask(ctx, p, in.IdempotencyKey, in.Project, NewTask{
 		ID: id, Title: in.Title, Objective: in.Objective,
 		Acceptance: in.Acceptance, Dependencies: in.Dependencies, DependencyGates: in.DependencyGates,
-		Budget: in.Budget, MaxRounds: in.MaxRounds,
+		Budget: in.Budget, MaxRounds: in.MaxRounds, Draft: in.Draft,
 	})
 }
 

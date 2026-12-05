@@ -35,7 +35,7 @@ type WebhookHandler struct {
 }
 
 func NewWebhookHandler(store *Store) *WebhookHandler {
-	return &WebhookHandler{store: store, limiter: &mcpRateLimiter{}}
+	return &WebhookHandler{store: store, limiter: &mcpRateLimiter{store: store, prefix: "webhook:"}}
 }
 
 type webhookDeliveryResponse struct {
@@ -106,7 +106,7 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !h.limiter.allow(hook.ID, h.store.now().Unix()) {
+	if !h.limiter.allow(r.Context(), p.TenantID, hook.ID, h.store.now().Unix()) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "rate_limit")
 		return

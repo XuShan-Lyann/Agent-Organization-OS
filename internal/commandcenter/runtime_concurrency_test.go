@@ -24,17 +24,17 @@ import (
 
 func TestAdapterSlotReservationIsBoundedAndReleased(t *testing.T) {
 	s := setup(t)
-	if _, ok := s.reserveAdapterSlot("local", 0); ok {
+	if _, ok := s.reserveAdapterSlot(operator.TenantID, DefaultWorkspace, "local", 0); ok {
 		t.Fatal("zero concurrency admitted")
 	}
-	release, ok := s.reserveAdapterSlot("local", 1)
+	release, ok := s.reserveAdapterSlot(operator.TenantID, DefaultWorkspace, "local", 1)
 	if !ok {
 		t.Fatal("first slot rejected")
 	}
-	if _, ok := s.reserveAdapterSlot("local", 1); ok {
+	if _, ok := s.reserveAdapterSlot(operator.TenantID, DefaultWorkspace, "local", 1); ok {
 		t.Fatal("second slot admitted beyond declared limit")
 	}
-	if other, ok := s.reserveAdapterSlot("other", 1); !ok {
+	if other, ok := s.reserveAdapterSlot(operator.TenantID, DefaultWorkspace, "other", 1); !ok {
 		t.Fatal("independent adapter blocked")
 	} else {
 		other()
@@ -42,23 +42,43 @@ func TestAdapterSlotReservationIsBoundedAndReleased(t *testing.T) {
 	release()
 	// A repeated release must not corrupt another adapter's count.
 	release()
-	again, ok := s.reserveAdapterSlot("local", 1)
+	again, ok := s.reserveAdapterSlot(operator.TenantID, DefaultWorkspace, "local", 1)
 	if !ok {
 		t.Fatal("slot not released")
 	}
 	again()
 }
 
+func TestAdapterPoolScopesCapacityAndMetrics(t *testing.T) {
+	s := setup(t)
+	for _, scope := range [][2]string{{"tenant-a", "workspace-a"}, {"tenant-a", "workspace-b"}, {"tenant-b", "workspace-a"}} {
+		release, err := s.acquireAdapterSlot(ctx, scope[0], scope[1], "local", 1, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	snapshot := s.Backpressure()
+	if len(snapshot) != 3 {
+		t.Fatalf("expected three independent pools, got %+v", snapshot)
+	}
+	for _, item := range snapshot {
+		if item.TenantID == "" || item.WorkspaceID == "" || item.AdapterID != "local" || item.Active != 1 {
+			t.Fatalf("unexpected scoped pool: %+v", item)
+		}
+	}
+}
+
 func TestAdapterWaitQueueAndBackpressure(t *testing.T) {
 	s := setup(t)
-	release, err := s.acquireAdapterSlot(ctx, "queued", 1, 1)
+	release, err := s.acquireAdapterSlot(ctx, operator.TenantID, DefaultWorkspace, "queued", 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	admitted := make(chan func(), 1)
 	errs := make(chan error, 1)
 	go func() {
-		next, err := s.acquireAdapterSlot(ctx, "queued", 1, 1)
+		next, err := s.acquireAdapterSlot(ctx, operator.TenantID, DefaultWorkspace, "queued", 1, 1)
 		if err != nil {
 			errs <- err
 			return
@@ -66,7 +86,7 @@ func TestAdapterWaitQueueAndBackpressure(t *testing.T) {
 		admitted <- next
 	}()
 	// An adapter that declares no queue rejects immediately.
-	if _, err := s.acquireAdapterSlot(ctx, "queued", 1, 0); err != ErrBusy {
+	if _, err := s.acquireAdapterSlot(ctx, operator.TenantID, DefaultWorkspace, "queued", 1, 0); err != ErrBusy {
 		t.Fatalf("immediate admission err=%v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -117,7 +137,7 @@ func TestAdapterConcurrencyLimitAdmissionAndRecovery(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		s.mu.Lock()
-		count := s.adapterRunning[fixture.adapter.ID]
+		count := s.adapterRunning[adapterSlotKey(operator.TenantID, DefaultWorkspace, fixture.adapter.ID)]
 		s.mu.Unlock()
 		if count == 1 {
 			break

@@ -64,7 +64,7 @@ function checkedArray<T>(value: T[]): T[] {
   return value;
 }
 
-const validEventStates = new Set<TaskState>(["blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"]);
+const validEventStates = new Set<TaskState>(["draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"]);
 const lifecycleStates = new Set<LifecycleState>(["active", "paused", "archived", "cancelled"]);
 export type LifecycleAction = "pause" | "resume" | "archive" | "cancel";
 const lifecycleActions = new Set<LifecycleAction>(["pause", "resume", "archive", "cancel"]);
@@ -368,11 +368,15 @@ export interface NewTaskRecord {
   max_rounds?: number;
   idempotent?: boolean;
   verifier?: VerifierSpec;
+  draft?: boolean;
 }
 
-// Creates a human-managed task record only. There is no host endpoint for
-// starting, dispatching or submitting mock execution results.
-export async function createTaskRecord(organization: string, project: string, value: NewTaskRecord, key: string) {
+function validateNewTaskRecord(value: NewTaskRecord) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.dependencies) ||
+    typeof value.title !== "string" || !value.title.trim() || typeof value.objective !== "string" || !value.objective.trim() ||
+    typeof value.acceptance !== "string" || !value.acceptance.trim() || (value.draft !== undefined && typeof value.draft !== "boolean")) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
   pathPart(value.id);
   for (const dependency of value.dependencies) {pathPart(dependency);}
   if (value.dependency_gates !== undefined) {
@@ -390,8 +394,14 @@ export async function createTaskRecord(organization: string, project: string, va
   if (value.max_rounds !== undefined && (!Number.isSafeInteger(value.max_rounds) || value.max_rounds < 1 || value.max_rounds > 100)) {
     throw new CommandCenterError(200, "invalid_response");
   }
+}
+
+// Creates a human-managed task record only. Draft creation does not reserve
+// budget or permit dispatch; ordinary creation retains its existing behavior.
+export async function createTaskRecord(organization: string, project: string, value: NewTaskRecord, key: string) {
+  validateNewTaskRecord(value);
   const result = await request<Task>(`${projectPath(project)}/tasks`, organization, undefined, value, key);
-  if (!result || result.id !== value.id || result.project_id !== project || (result.state !== "ready" && result.state !== "blocked")) {throw new CommandCenterError(200, "invalid_response");}
+  if (!result || result.id !== value.id || result.project_id !== project || (value.draft ? result.state !== "draft" : result.state !== "ready" && result.state !== "blocked")) {throw new CommandCenterError(200, "invalid_response");}
   return result;
 }
 
@@ -410,6 +420,21 @@ function checkedTaskResult(value: Task, project: string, task: string): Task {
     throw new CommandCenterError(200, "invalid_response");
   }
   return value;
+}
+
+export async function editDraftTaskRecord(organization: string, project: string, task: string, version: number, value: NewTaskRecord, key: string): Promise<Task> {
+  validateNewTaskRecord(value);
+  if (value.id !== task || !key) throw new CommandCenterError(200, "invalid_response");
+  const result = checkedTaskResult(await request<Task>(`${taskPath(project, task)}/draft/edit`, organization, undefined, {...value, draft: true, version: commandVersion(version)}, key), project, task);
+  if (result.state !== "draft" || result.version !== version + 1) throw new CommandCenterError(200, "invalid_response");
+  return result;
+}
+
+export async function publishDraftTask(organization: string, project: string, task: string, version: number, key: string): Promise<Task> {
+  if (!key) throw new CommandCenterError(200, "invalid_response");
+  const result = checkedTaskResult(await request<Task>(`${taskPath(project, task)}/publish`, organization, undefined, {version: commandVersion(version)}, key), project, task);
+  if ((result.state !== "ready" && result.state !== "blocked") || result.version !== version + 1) throw new CommandCenterError(200, "invalid_response");
+  return result;
 }
 
 function checkedReason(reason: string): string {
@@ -507,7 +532,7 @@ export async function events(organization: string, project: string, after = 0, s
   return checkedEvents(await request<ProjectEvent[]>(`${projectPath(project)}/events?after=${after}&limit=50`, organization, signal), project);
 }
 
-const replayStateNames = new Set<TaskState>(["blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"]);
+const replayStateNames = new Set<TaskState>(["draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"]);
 
 // A replay response is validated against the window that was actually
 // requested. Anything that claims side effects, moves a cursor backwards, or
@@ -1048,6 +1073,9 @@ export async function unbindAgentRole(
 const roleTemplateSchema = "openagent.role-templates/v1";
 
 function checkedRoleSpecInput(entry: NewAgentRole) {
+  if (!entry || typeof entry !== "object" || typeof entry.name !== "string" || typeof entry.objective !== "string") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
   pathPart(entry.id);
   if (!entry.name.trim() || !entry.objective.trim() || (entry.max_budget !== undefined && (!Number.isSafeInteger(entry.max_budget) || entry.max_budget < 0))) {
     throw new CommandCenterError(200, "invalid_response");
@@ -1058,14 +1086,20 @@ function checkedRoleSpecInput(entry: NewAgentRole) {
   checkedRoleIOContract(entry.io_contract);
 }
 
-export async function exportRoleTemplates(organization: string, workspace: string, signal?: AbortSignal): Promise<RoleTemplateBundle> {
-  const result = await request<RoleTemplateBundle>(`${workspacePath(workspace)}/role-templates`, organization, signal);
+export async function exportRoleTemplates(organization: string, workspace: string, signal?: AbortSignal, after?: string): Promise<RoleTemplateBundle> {
+  const suffix = after ? `?after=${pathPart(after)}` : "";
+  const result = await request<RoleTemplateBundle>(`${workspacePath(workspace)}/role-templates${suffix}`, organization, signal);
   if (!result || result.schema !== roleTemplateSchema || result.side_effects !== false ||
     (result.workspace_id !== undefined && result.workspace_id !== workspace) ||
-    !Array.isArray(result.roles)) {
+    !Array.isArray(result.roles) || result.roles.length > 64 ||
+    (result.has_more !== undefined && typeof result.has_more !== "boolean") ||
+    (result.has_more === true ? !result.roles.length || result.next_after !== result.roles.at(-1)?.id : Boolean(result.next_after))) {
     throw new CommandCenterError(200, "invalid_response");
   }
   result.roles.forEach(checkedRoleSpecInput);
+  if (result.roles.some((role, i) => role.id <= (i === 0 ? after || "" : result.roles[i - 1].id))) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
   return result;
 }
 
@@ -1077,6 +1111,9 @@ export async function importRoleTemplates(
 ): Promise<RoleTemplateImportResult> {
   if (!bundle || bundle.schema !== roleTemplateSchema || bundle.side_effects !== false || !Array.isArray(bundle.roles) || bundle.roles.length === 0 || bundle.roles.length > 64 || !key) {
     throw new CommandCenterError(200, "invalid_response");
+  }
+  if (new TextEncoder().encode(JSON.stringify(bundle)).byteLength > 64 * 1024) {
+    throw new CommandCenterError(413, "body_too_large");
   }
   const seen = new Set<string>();
   for (const role of bundle.roles) {
@@ -1204,6 +1241,10 @@ export async function taskFacts(organization: string, project: string, task: str
   }
   const artifactClaims = checkedArray(result.agent_claims.artifact_claims);
   const messageClaims = checkedArray(result.agent_claims.message_claims);
+  const flags = [result.agent_claims.truncated, result.harness_events.truncated, result.objective_evidence.truncated];
+  if ([result.truncated, ...flags].some((flag) => flag !== undefined && typeof flag !== "boolean") || Boolean(result.truncated) !== flags.some((flag) => flag === true)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
   if (artifactClaims.some((item) => !item || item.trust !== "untrusted_agent_claim") ||
     messageClaims.some((item) => !item || item.trust !== "untrusted_agent_claim" || item.actor_kind !== "mock_harness" || (item.redacted && (Boolean(item.text) || item.payload !== undefined)))) {
     throw new CommandCenterError(200, "invalid_response");
@@ -1221,7 +1262,7 @@ export async function taskFacts(organization: string, project: string, task: str
 }
 
 const diagnosticAuthority = "diagnostic_only_non_authoritative";
-const forbiddenRecoveryKeys = ["context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id"] as const;
+const forbiddenRecoveryKeys = ["context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id", "control_lease_id", "lease_id"] as const;
 
 function assertDiagnosticMeta(result: {side_effects?: unknown; authority?: unknown} | null | undefined) {
   if (!result || result.side_effects !== false || result.authority !== diagnosticAuthority) {
@@ -1249,17 +1290,23 @@ export async function capabilityStats(organization: string, project: string, sig
 
 export async function taskRecoveryEvidence(organization: string, project: string, task: string, signal?: AbortSignal): Promise<RecoveryEvidencePoint> {
   const result = await request<RecoveryEvidencePoint>(`${taskPath(project, task)}/recovery-evidence`, organization, signal);
+  assertDiagnosticMeta(result);
   if (!result || typeof result !== "object" ||
     forbiddenRecoveryKeys.some((key) => key in (result as unknown as Record<string, unknown>)) ||
-    typeof result.schema_version !== "string" || !result.schema_version ||
-    (result.task_id !== undefined && result.task_id !== task) ||
+    result.schema_version !== "openagent.recovery-evidence/v1" || result.project_id !== project || result.task_id !== task ||
     !validEventStates.has(result.task_state) ||
     !Number.isSafeInteger(result.task_version) || result.task_version < 1 ||
     !Number.isSafeInteger(result.artifact_version) || result.artifact_version < 0 ||
-    typeof result.verified !== "boolean" || typeof result.control_held !== "boolean" || typeof result.quota_deferred !== "boolean") {
+    typeof result.verified !== "boolean" || typeof result.control_held !== "boolean" || typeof result.quota_deferred !== "boolean" ||
+    (result.artifact_version === 0 ? Boolean(result.artifact_hash) || result.verified : typeof result.artifact_hash !== "string" || !sha256Hex.test(result.artifact_hash)) ||
+    (result.control_held ? typeof result.control_owner !== "string" || !result.control_owner : Boolean(result.control_owner)) ||
+    (result.verification !== undefined && (!result.verification || result.verification.passed !== true || result.verification.artifact_version !== result.artifact_version || result.verification.artifact_hash !== result.artifact_hash)) ||
+    (result.review !== undefined && (!result.review || result.review.approved !== true || result.review.artifact_version !== result.artifact_version || result.review.artifact_hash !== result.artifact_hash))) {
     throw new CommandCenterError(200, "invalid_response");
   }
-  checkedArray(result.audit_refs);
+  if (checkedArray(result.audit_refs).some((ref) => typeof ref !== "string" || !ref)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
   return result;
 }
 

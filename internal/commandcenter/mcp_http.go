@@ -19,6 +19,7 @@ package commandcenter
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,11 +37,20 @@ const MCPRateLimit = 60
 
 type mcpRateLimiter struct {
 	mu     sync.Mutex
+	store  *Store
+	prefix string
 	window int64
 	counts map[string]int
 }
 
-func (l *mcpRateLimiter) allow(tokenID string, now int64) bool {
+func (l *mcpRateLimiter) allow(ctx context.Context, tenantID, key string, now int64) bool {
+	if l.store != nil {
+		allowed, _, _, err := l.store.consumeSharedRateQuotaAt(ctx, tenantID, l.prefix+key, MCPRateLimit, 60, now)
+		if err != nil {
+			return false
+		}
+		return allowed
+	}
 	window := now / 60
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -48,10 +58,10 @@ func (l *mcpRateLimiter) allow(tokenID string, now int64) bool {
 		l.window = window
 		l.counts = make(map[string]int)
 	}
-	if l.counts[tokenID] >= MCPRateLimit {
+	if l.counts[key] >= MCPRateLimit {
 		return false
 	}
-	l.counts[tokenID]++
+	l.counts[key]++
 	return true
 }
 
@@ -61,7 +71,7 @@ type MCPHandler struct {
 }
 
 func NewMCPHandler(store *Store) *MCPHandler {
-	return &MCPHandler{store: store, limiter: &mcpRateLimiter{}}
+	return &MCPHandler{store: store, limiter: &mcpRateLimiter{store: store, prefix: "mcp:"}}
 }
 
 func (h *MCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +112,7 @@ func (h *MCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if !h.limiter.allow(token.ID, h.store.now().Unix()) {
+	if !h.limiter.allow(r.Context(), p.TenantID, token.ID, h.store.now().Unix()) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "rate_limit")
 		return

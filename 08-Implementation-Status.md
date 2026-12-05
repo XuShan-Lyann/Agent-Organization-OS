@@ -548,6 +548,55 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
   - Web 与双语言 SDK / 一致性回环：`npm.cmd --prefix web run test:command-center` **99/99 PASS**（`7949.2267ms`）、`typecheck` 与 `lint` 退出 0；TypeScript SDK **24/24 PASS**（`231.4473ms`）、`tsc --noEmit` 退出 0、`test:package` **1/1 PASS**（`10444.6015ms`）；Python SDK **37/37 OK**（`1.356s`）；`go run ./sdk/conformance/runner`（Node + Python 3.12）退出 0（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）。
 - **未验证/开放门禁**：上述 MCP/`ccctl`/SDK 只读诊断扩展尚待推送远程并取得新一轮同 SHA 四流 CI 绿灯；`fdbe443c` 原始归档 ZIP 字节下载复算（未重抓）、实体设备/屏幕阅读器、低权限 OS/CLI/SSH 强隔离与外部 OTLP/Connector 部署仍属开放门禁。
 
+## 3.50 候选提交 d7af78d6 远程同 SHA 全绿校验与归档核验 / `ccctl` 全读命令对齐 / schema v31 并发配额与证据加固（2026-12-05）
+
+- **目标分支 `d7af78d6` 同 SHA 四流远程全绿校验**：推送 `d7af78d692741214764602cf5c519c3c30ff09dd3e9406f07a564d2d2e0af969` 至 `agent-organization-os/main` 后，经 GitHub REST API 实际核对并运行 `check-command-center-release-metadata.mjs`：四个工作流在同一候选 SHA 全部 `completed | success`——`Build`（`47468575583`，5 项 Job 全部 success，制品 `command-center-race-evidence` `15911196526` 31,730 字节 `sha256:7073b033...`）、`sdk-conformance`（`47468575581`，已覆盖 live `taskFacts`/`capabilityStats`/`recoveryEvidence` 与 13 项 `required_tools`）、`Command Center browser acceptance`（`47468575720`，制品 `command-center-browser-evidence` `15910501348` 880 字节 `sha256:6f0bae83...`）、`dependency-audit`（`47468575552`）；对账工具退出 0，返回 `metadata_consistent: true`、`artifact_contents_verified: false`。
+- **post-`d7af78d6` 工作区增量与并发加固**：
+  - **发布归档离线 SHA-256 校验**：`web/scripts/check-command-center-release-metadata.mjs` 新增 `--artifacts-dir <dir>`（零第三方依赖），对本地下载的 `<name>.zip` 校验非常规/符号链接拒绝、精确字节数与 SHA-256 摘要，全部匹配时输出 `artifact_contents_verified: true` 与逐制品 `verified_from_file: true`（缺失或篡改 fail-closed 退出 1）。
+  - **`ccctl` CLI 补齐全部 MCP 只读工具**：`internal/commandcenter/client.go` 新增 `deliverables`、`messages`、`replay`、`traces`、`metrics`、`attention` 子命令，与 16 个 MCP 工具实现 1:1 覆盖（`TestCCCTLReadMCPParity`）。
+  - **schema v31 订阅配额准入账本与诊断 fail-closed 加固**：工作区 `schema.go` 升至 v31（`cc_subscription_admission` 事务级预留/结算与单次超时裁剪，`subscription_quota.go`、`verifier.go`、`runtime_store.go`），修复 `TestSubscriptionPerTaskCallAndDurationQuotas` 在真实子进程 `quota_exhausted` 夹具阶段因 250ms 单次预算限制触发的 Windows 启动超窗；`RecoveryEvidencePoint` 补齐 `schema_version`/`project_id`/`task_id`/`side_effects`/`authority` 与 `verification_id`/`reviewer_id` 并与 Web / TypeScript SDK（导出 `PROTOCOL_VERSION = "1.0"`） / Python SDK fail-closed 校验对齐。
+- **本机全量回归实测（当前工作树，见 `docs/testing.md` §3.41）**：
+  - Go：`gofmt -l internal/commandcenter sdk/conformance` 无输出，`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出 0；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS 后（`internal/commandcenter` `106.474s`、`routers` `11.350s`、`sdk/adapter` `5.594s`、`sdk/conformance/runner` `0.925s`、`benchmark` `6.111s`），补充角色模板分页与 `facts.go` 截断演进后重跑受影响 Go 包 `internal/commandcenter`（`107.660s`）、`routers`（`11.233s`）与 `sdk/conformance/runner`（`0.942s`）全部 PASS。
+  - Web、SDK 与回环门禁：`npm.cmd --prefix web run test:command-center` **101/101 PASS**（`12986.3977ms`，含角色模板分页与 `browser-evidence` 专项 **21/21 PASS**）、`typecheck` 与 `lint` 退出 0；TypeScript SDK **24/24 PASS**（`192.2668ms`）、`tsc --noEmit` 退出 0、`test:package` **1/1 PASS**（`8972.1948ms`）；Python SDK **37/37 OK**（`1.443s`）；`go run ./sdk/conformance/runner` 退出 0（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）。
+- **未验证/开放门禁**：上述 post-`d7af78d6` 改动待提交推送后重新取得同 SHA 四流远程 CI 绿灯；远程归档 ZIP 原文件未通过本地下载核验（最新下载尝试见 §3.51）、实体设备/屏幕阅读器、低权限 OS/CLI/SSH 强隔离与外部 OTLP/Connector 部署仍属开放门禁。
+
+## 3.51 四流发布元数据强制对账与 d7af78d6 runner 证据复核（2026-12-05）
+
+- **完成（本地工具与命名测试）**：`web/scripts/check-command-center-release-metadata.mjs` 升为 `openagent.release-metadata/v2`，将 dependency-audit 纳入完整 SHA、目标仓库/分支、run/job/attempt、必要步骤的统一 fail-closed 对账，不再接受只有 Build/SDK/browser 三流的 manifest；依赖审计必须是该候选的 push/手动触发记录，且许可矩阵、补偿控制、扫描、allowlist、上传步骤与 checkout 全部成功。`release metadata matches all four workflows on a full SHA without asserting artifact contents`、`release metadata rejects absent, unsuccessful or unrelated dependency-audit evidence` 等专项 **22/22 PASS**，Web 完整套件 **102/102 PASS**；无新依赖、数据库 schema 与平台治理写面变化。
+- **远程事实（仅已发布候选 `d7af78d6`）**：再次按完整 SHA 查询 GitHub，目标 `main` 未变，四流均 success。实际 runner 日志重投影后独立运行既有两个验收解析器，Linux race **28/28 必需、415 总 PASS、1 个有原因的 Windows-only SKIP**，浏览器三视口 **390/768/1280** 全部 PASS。依赖审计的实际 Job `145511344834` 必需步骤均 success，184 模块许可矩阵 current、allowlist gate PASS（不代表零漏洞）。具体命令、投影哈希、run/job ID 与测试证据见 `docs/testing.md` §3.42。
+- **仍进行中**：ZIP 下载服务返回文件引用但本机传输失败（`HttpRequestException`），两个原始 ZIP 的 SHA-256/内容未独立复核；本轮 GitHub API 投影缺 v2 所需完整元数据字段，不能宣称实际四流 v2 manifest 已对账。当前本地变更远程同 SHA CI、实际设备/辅助技术、低权限 OS/CLI/SSH 强隔离、外部 OTLP/Connector 运行验收仍开放。
+
+## 3.52 依赖审计触发契约与四流同 SHA 门禁对齐（2026-12-05）
+
+- **完成（本地配置）**：`dependency-audit.yml` 移除 `push` 和 `pull_request` 的路径过滤，保留 `main`/`master` 的 push 分支范围、所有 PR、每周 `17 3 * * 1` 定时扫描与 `workflow_dispatch`。文档、Web 或 Go 单独改动均在目标分支四流触发范围内。许可矩阵、补偿控制、扫描、allowlist、制品上传步骤和 `contents: read` 权限保持原样；未改 Build、SDK、浏览器工作流、业务 API、数据库或九条治理不变量。
+- **证据**：新增 `dependency-audit validates every target branch push and PR regardless of changed paths` 在原路径过滤配置下按预期 FAIL，修改后专项 **23/23 PASS**（0 FAIL、0 SKIP），Web 完整测试 **103/103 PASS**（0 FAIL、0 SKIP），`typecheck`/`lint` 退出 0。见 `docs/testing.md` §3.43。
+- **仍进行中**：新的触发配置尚未提交/推送，未实际观察目标分支上的工作流运行；完整实际 v2 manifest、原始 ZIP 及 §3.51 已列其余运行时门禁仍开放，不能以旧候选绿灯替代。工作流修改提交时须单独标注 `[upstream-touch]`。
+
+## 3.53 发布归档与原始 runner 证据统一离线验收（2026-12-05）
+
+- **完成（本地工具）**：`tools/ccrelease-evidence` 在完整 v2 元数据通过后，对两份原始 ZIP 做普通文件、大小和 SHA-256 校验，绑定同一已验证字节缓冲内的唯一预期 JSONL 成员（CRC/UTF-8/64 MiB 压缩与解压上限），经 stdin 调用既有 Go race 与 Node browser 验收器。统一报告 `openagent.release-evidence/v1` 仅在全部成功时输出 `metadata_consistent`、`artifact_contents_verified`、`runner_evidence_verified` 三个 true，另列 `input_authenticity_verified:false` 与逐制品摘要；原有元数据与文件输入命令兼容，不新增运行时依赖、不解压写盘、不访问 GitHub、不执行业务操作或改变治理不变量。
+- **证据**：`TestReleaseEvidenceBindsBothParsersToTheHashedArchives`、`TestReleaseEvidenceRejectsUnexpectedOrAmbiguousZIPMembers`、`TestReleaseEvidenceReturnsNoSuccessWhenEitherParserFails` 等 7 个具名顶层纯 Go 回归与既有 race 解析器包 PASS；`TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers` 实际运行三种解析器并通过 **4/4 合成集成子场景**（完整、缺 race 必需项、缺浏览器视口、缺完整元数据），Web 发布证据 **24/24 PASS**、全套 Web **104/104 PASS**，Go vet / Web 类型检查 / lint 退出 0。详细命令和证据见 `docs/testing.md` §3.44。
+- **仍进行中**：真实候选完整 REST 元数据与原始 ZIP 要在授权下载后运行统一命令，当前合成 fixture 不替代原始制品或新候选四流远程验收；其余 §3.52 门禁不变。
+
+## 3.54 归档跨进程集成的强制 CI 证据门禁（2026-12-05）
+
+- **完成（本地配置与工具）**：浏览器工作流原 v2 必需的 `Verify fail-closed acceptance evidence parser` 步骤增加不带 `skipCi` 的归档 CLI 真实跨进程集成与 JSONL 检查；5 分钟步级/4 分钟 Go 上限、`pipefail`，先验收 `complete` / `race_missing_test` / `browser_missing_viewport` / `incomplete_metadata` 四个具名场景再渲染。浏览器与归档集成复用 `verify-required-go-evidence.mjs`，必须有父/子 `run/pass` 和包通过；无测试、跳过或不完整证据不能以 Go 零退出冒充通过。保留原 browser ZIP、三视口断言、权限、触发及元数据 v2 兼容语义；没有业务、schema 或不变量变更。
+- **证据**：新增五项定向测试实现前 FAIL、实现后全过；发布证据专项 **29/29 PASS**，Web 全套 **109/109 PASS**。实跑归档集成产生 24 条 JSON 事件、解析器四项全部 PASS；带 `skipCi` 无测试的负控是 Go 退出 0、证据解析器退出 1；历史浏览器投影三视口复算 PASS，类型检查/lint/语法与 diff 检查通过。见 `docs/testing.md` §3.45。
+- **仍进行中**：历史 `d7af78d6` 四流状态仍为 success，但本节新步骤没有远程执行证据；直接 public REST 读取仍因本机 DNS 失败，完整 manifest 和原始 ZIP 仍待授权获取。该工作流修改待独立 `[upstream-touch]` 提交，新候选同 SHA 四流及 §3.53 其余运行时门禁不变。
+
+## 3.55 当前工作树发布候选回归与环境阻碍（2026-12-05）
+
+- **完成（已实测的独立检查）**：HEAD `d7af78d6` + 54 个未提交修改/新增文件的原始回归指纹见 `docs/testing.md` §3.46。Web **109/109 PASS**、typecheck/lint/生产构建（含生成目录切换）成功；TS SDK **24/24 PASS**、CI 固定 TypeScript 5.7.2 类型检查及 npm 离线消费 **1/1 PASS**；Python 3.12.10/3.14.7 各 **37/37 OK**、wheel 在两个隔离运行时独立离线消费 **1/1 OK**；实际双语言回环 **8+8**、一个任务/一条消息/3 个项目事件、`idempotent:true`；归档集成四场景 PASS；184 模块许可矩阵、54 技能索引、3 个团队模板核验通过。
+- **已修正（仅格式）**：gofumpt 实测在本轮 30 个改动 Go 文件里标记唯一 `facts_test.go` 结构体字面量排版差异，已按 diff 修正（`TestTaskFactsSummaryFitsClientEnvelope` 断言不变）；`git diff --check` 退出 0。未在受阻环境上再次运行 Go formatter/测试，不能把格式后的候选标为全仓绿灯。
+- **进行中 / 受阻**：本机完整 Go vet 白名单测试和后端 `go build ./...` 未取得最终结果，模块 stat cache 写入被拒（`Access is denied`）后中止；显式 Go 源包清单返回 57 个包仅供诊断。Windows 专项 vet、本机 race、Linux race、真实浏览器、Python 最低 3.9.25、live dependency scan、新候选远程四流/原始 ZIP 和实际设备/隔离/外部部署门禁均未由本轮关闭。未绕过权限或改变测试；待有正常授权的 Go 环境或 CI 复验。此次未提交或推送。
+
+## 3.56 全仓 Go 补跑闭环与待推送远程验证准备（2026-12-05）
+
+- **完成（补跑关闭 §3.55 本机 Go 阻塞项）**：针对 `policy_engine.go` 与 `policy_quota_test.go` 执行 `gofmt -w` 并核验 `git diff --check` 无异常；完成 §3.55 未取证的全仓 Go 与各客户端复跑：
+  - Go 全仓：`go build ./...`、`go vet ./...` 与 `go vet -unsafeptr ./tool/windows_uia` 全部退出 `0`；`go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS（其中 `internal/commandcenter` `124.647s`，随后 `gofmt -w` 格式化后重跑 `internal/commandcenter` 整包 **`132.799s` PASS**、`routers` `11.933s`、`sdk/adapter` `7.221s`、`sdk/conformance/runner` `3.265s`、`benchmark` `7.274s`、`tools/ccrace-evidence` `0.862s`、`tools/ccrelease-evidence` `0.944s`）。
+  - Web、原生壳骨架、SDK 与归档工具：`npm.cmd --prefix web run test:command-center` **109/109 PASS**（`10076.7381ms`）、`typecheck`/`lint` 退出 `0`；`clients/desktop` **2/2 PASS**（`309.7253ms`）+ `tsc --noEmit`；`clients/mobile` **2/2 PASS**（`338.6301ms`）+ `tsc --noEmit`；TS SDK **24/24 PASS**（`267.3422ms`）+ `tsc --noEmit`；Python 3.12 SDK **37/37 OK**（`1.477s`）；`go run ./sdk/conformance/runner` 退出 `0`（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）；`go test ./tools/ccrelease-evidence ./tools/ccrace-evidence -count=1 -v`（含四场景跨进程集成 `8.74s`）全过。
+- **未验证**：本地未发现可执行的 `gofumpt` 二进制（以远程 `Go-Linter` 为准）；新提交推送后的目标分支四流同 SHA 远程 CI、Linux `-race`、Python 3.9.25、真实 Chromium、实体设备/屏幕阅读器、低权限 OS/CLI/SSH 隔离及外部 OTLP/Connector 运行时验收仍需远程 CI 或外部环境闭环。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

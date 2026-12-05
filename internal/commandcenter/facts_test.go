@@ -32,6 +32,30 @@ func mustFacts(t *testing.T) func(TaskFactModel, error) TaskFactModel {
 	}
 }
 
+func TestTaskFactsSummaryFitsClientEnvelope(t *testing.T) {
+	model := TaskFactModel{
+		ProjectID: "fixture-project", TaskID: "fixture-task", TaskState: Running, TaskVersion: 1, GeneratedAt: 1,
+		AgentClaims: AgentClaimsTier{Trust: TrustAgentClaim}, HarnessEvents: HarnessEventsTier{Trust: TrustHarnessEvent}, ObjectiveEvidence: ObjectiveEvidenceTier{Trust: TrustObjectiveEvidence},
+	}
+	// Ordinary synthetic log/evidence text; exercise only the read projection's
+	// encoding budget, without invoking any runtime or transport.
+	for i := 0; i < MaxTaskFactEntries; i++ {
+		model.HarnessEvents.Executions = append(model.HarnessEvents.Executions, HarnessExecutionFact{ID: "fixture", Trust: TrustHarnessEvent, Output: strings.Repeat("test log ", 3000)})
+		model.ObjectiveEvidence.Verifications = append(model.ObjectiveEvidence.Verifications, VerificationRecord{ID: "fixture", Sequence: int64(i + 1), Output: strings.Repeat("test evidence ", 2200)})
+	}
+	bounded, err := boundTaskFacts(model)
+	if err != nil || !bounded.Truncated || !bounded.HarnessEvents.Truncated || !bounded.ObjectiveEvidence.Truncated {
+		t.Fatalf("summary flags not preserved: err=%v", err)
+	}
+	if len(bounded.HarnessEvents.Executions) == 0 || len(bounded.ObjectiveEvidence.Verifications) == 0 || bounded.ObjectiveEvidence.Verifications[len(bounded.ObjectiveEvidence.Verifications)-1].Sequence != MaxTaskFactEntries {
+		t.Fatal("summary lost all runtime or current verification references")
+	}
+	encoded, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": toolResult(bounded)})
+	if err != nil || len(encoded) > MaxClientResponseBytes {
+		t.Fatalf("client envelope bytes=%d err=%v", len(encoded), err)
+	}
+}
+
 func TestTaskFactsSeparatesAgentClaimsHarnessEventsAndObjectiveEvidence(t *testing.T) {
 	fixture := newLocalFixture(t)
 	s := fixture.store

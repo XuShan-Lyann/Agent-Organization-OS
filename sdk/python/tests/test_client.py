@@ -660,8 +660,8 @@ class DeprecationTests(unittest.TestCase):
             "generated_at": 1,
             "side_effects": False,
             "agent_claims": {"trust": "untrusted_agent_claim", "artifact_claims": [], "message_claims": []},
-            "harness_events": {"trust": "platform_harness_event", "events": []},
-            "objective_evidence": {"trust": "objective_platform_evidence", "deliveries": []},
+            "harness_events": {"trust": "platform_harness_event", "events": [], "executions": []},
+            "objective_evidence": {"trust": "verified_objective_evidence", "verified_artifacts": [], "verifications": [], "reviews": []},
         }
         stats_payload = {
             "schema_version": 30,
@@ -673,11 +673,16 @@ class DeprecationTests(unittest.TestCase):
             "untrusted_claims_excluded": True,
             "side_effects": False,
             "authority": "diagnostic_only_non_authoritative",
-            "summary": {"total_tasks": 1},
+            "summary": {"total_tasks": 1, "insufficient_sample": True},
             "agents": [],
             "advisories": [],
         }
         recovery_payload = {
+            "schema_version": "openagent.recovery-evidence/v1",
+            "project_id": "sample",
+            "task_id": "task-1",
+            "authority": "diagnostic_only_non_authoritative",
+            "side_effects": False,
             "task_state": "awaiting_review",
             "task_version": 3,
             "artifact_version": 1,
@@ -716,6 +721,10 @@ class DeprecationTests(unittest.TestCase):
         recovery = recovery_harness.client.recovery_evidence("sample", "task-1")
         self.assertTrue(recovery["verified"])
         self.assertEqual(json.loads(recovery_harness.calls[0].body.decode("utf-8"))["params"]["name"], "recovery_evidence.get")
+        empty_point = {**recovery_payload, "task_state": "ready", "artifact_version": 0, "verified": False, "audit_refs": []}
+        del empty_point["artifact_hash"]
+        empty_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": empty_point}}))
+        self.assertEqual(empty_harness.client.recovery_evidence("sample", "task-1")["artifact_version"], 0)
 
         with self.assertRaises(CommandCenterError) as empty_project:
             facts_harness.client.task_facts("", "task-1")

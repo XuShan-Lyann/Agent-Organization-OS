@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -668,5 +669,77 @@ func TestRoleTemplateExportImportAndHostRoutes(t *testing.T) {
 		if !allowed[expected] {
 			t.Fatalf("HostRoutes missing %q", expected)
 		}
+	}
+}
+
+func TestRoleTemplatePagesRoundTripThroughHostBodyLimit(t *testing.T) {
+	s := okVal[*Store](t)(Open(filepath.Join(t.TempDir(), "role-pages.db")))
+	defer s.Close()
+	h := okVal[http.Handler](t)(NewHostHTTPHandler(s, verifyFixtureSession, ""))
+	const origin = "http://localhost:14000"
+	w := hostRequest(h, http.MethodPost, "/v1/organizations", "owner", origin, "pages-org", `{"name":"Role pages"}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("org=%d", w.Code)
+	}
+	var org Organization
+	if err := json.Unmarshal(w.Body.Bytes(), &org); err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{TenantID: org.ID, ActorID: org.OwnerID, Kind: Human}
+	_ = okVal[Workspace](t)(s.CreateWorkspace(ctx, p, "pages-target", "target", "Target"))
+	const total = 110
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("role-%03d", i)
+		objective := "Fixture objective"
+		if i >= 70 {
+			objective = strings.Repeat("<review> fixture ", 110)
+		}
+		_ = okVal[AgentRole](t)(s.CreateRole(ctx, p, "pages-create-"+id, DefaultWorkspace, NewAgentRole{ID: id, Name: id, Objective: objective}))
+	}
+	seen := map[string]bool{}
+	after := ""
+	countBounded, byteBounded := false, false
+	for pageIndex := 0; pageIndex < total; pageIndex++ {
+		path := "/v1/workspaces/default/role-templates"
+		if after != "" {
+			path += "?after=" + after
+		}
+		export := hostRequest(h, http.MethodGet, path, "owner", "", "", "", nil)
+		if export.Code != http.StatusOK || int64(export.Body.Len()) > MaxHostBodyBytes {
+			t.Fatalf("export page status=%d bytes=%d", export.Code, export.Body.Len())
+		}
+		var page RoleTemplateBundle
+		if err := json.Unmarshal(export.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Roles) == 0 || len(page.Roles) > maxImportedRoleTemplates {
+			t.Fatalf("invalid page length %d", len(page.Roles))
+		}
+		for _, role := range page.Roles {
+			if seen[role.ID] {
+				t.Fatalf("duplicate role %s", role.ID)
+			}
+			seen[role.ID] = true
+		}
+		imported := hostRequest(h, http.MethodPost, "/v1/workspaces/target/role-templates/import", "owner", origin, fmt.Sprintf("pages-import-%d", pageIndex), export.Body.String(), nil)
+		if imported.Code != http.StatusOK {
+			t.Fatalf("import page %d status=%d body=%s", pageIndex, imported.Code, imported.Body.String())
+		}
+		if !page.HasMore {
+			break
+		}
+		if len(page.Roles) == maxImportedRoleTemplates {
+			countBounded = true
+		} else {
+			byteBounded = true
+		}
+		if page.NextAfter != page.Roles[len(page.Roles)-1].ID || page.NextAfter <= after {
+			t.Fatal("page cursor did not advance")
+		}
+		after = page.NextAfter
+	}
+	roles := okVal[[]AgentRole](t)(s.Roles(ctx, p, "target"))
+	if len(seen) != total || len(roles) != total || !countBounded || !byteBounded {
+		t.Fatalf("round trip roles=%d seen=%d count-limit=%v byte-limit=%v", len(roles), len(seen), countBounded, byteBounded)
 	}
 }

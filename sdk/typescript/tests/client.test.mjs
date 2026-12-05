@@ -381,8 +381,8 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
     generated_at: 1,
     side_effects: false,
     agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []},
-    harness_events: {trust: "platform_harness_event", events: []},
-    objective_evidence: {trust: "objective_platform_evidence", deliveries: []},
+    harness_events: {trust: "platform_harness_event", events: [], executions: []},
+    objective_evidence: {trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: []},
     ...overrides,
   });
   const statsFixture = (overrides = {}) => ({
@@ -395,12 +395,17 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
     untrusted_claims_excluded: true,
     side_effects: false,
     authority: "diagnostic_only_non_authoritative",
-    summary: {total_tasks: 1},
+    summary: {total_tasks: 1, insufficient_sample: true},
     agents: [],
     advisories: [],
     ...overrides,
   });
   const recoveryFixture = (overrides = {}) => ({
+    schema_version: "openagent.recovery-evidence/v1",
+    project_id: "sample",
+    task_id: "task-1",
+    authority: "diagnostic_only_non_authoritative",
+    side_effects: false,
     task_state: "awaiting_review",
     task_version: 3,
     artifact_version: 1,
@@ -429,6 +434,8 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
   assert.equal(recovery.verified, true);
   assert.equal(recoveryHarness.calls[0].body.params.name, "recovery_evidence.get");
   assert.deepEqual(recoveryHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
+  const emptyRecovery = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: recoveryFixture({task_state: "ready", artifact_version: 0, artifact_hash: undefined, verified: false, audit_refs: []})}}));
+  assert.equal((await emptyRecovery.client.recoveryEvidence("sample", "task-1")).artifact_version, 0);
 
   await assert.rejects(factsHarness.client.taskFacts("", "task-1"), (error) => error.code === "validation");
   await assert.rejects(recoveryHarness.client.recoveryEvidence("sample", " "), (error) => error.code === "validation");

@@ -687,6 +687,66 @@ func TestAdapterCLIVersionContractFixtures(t *testing.T) {
 	}
 }
 
+func TestSubscriptionAdmissionLedgerUsesDailyPartitions(t *testing.T) {
+	s := setup(t)
+	day1 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	now := day1
+	s.now = func() time.Time { return now }
+	const subscription = "ledger-fixture"
+	_ = okVal[SubscriptionQuota](t)(s.SetSubscriptionQuota(ctx, operator, "ledger-quota", DefaultWorkspace, subscription, NewSubscriptionQuota{
+		MaxConcurrency: 2, MaxCallsPerDay: 2, MaxDurationMSPerDay: 1000, MaxTasksPerDay: 2,
+	}))
+	task := create(t, s, "ledger-task")
+	adapter := Adapter{SubscriptionID: subscription, Capabilities: AdapterCapabilities{MaxConcurrency: 2}}
+	reserve := func(source, op string) time.Duration {
+		t.Helper()
+		tx := okVal[*sql.Tx](t)(s.db.BeginTx(ctx, nil))
+		defer tx.Rollback()
+		_, timeout, err := reserveSubscriptionAdmissionInTx(ctx, tx, operator.TenantID, DefaultWorkspace, "demo", task.ID, adapter, source, op, 600*time.Millisecond, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return timeout
+	}
+	assertUsage := func(calls, duration, tasks int64) {
+		t.Helper()
+		quotas := okVal[[]SubscriptionQuota](t)(s.SubscriptionQuotas(ctx, operator, DefaultWorkspace))
+		if len(quotas) != 1 || quotas[0].CallsToday != calls || quotas[0].DurationMSToday != duration || quotas[0].TasksToday != tasks {
+			t.Fatalf("ledger usage=%+v; want calls=%d duration=%d tasks=%d", quotas, calls, duration, tasks)
+		}
+	}
+	if timeout := reserve("execution", "first"); timeout != 600*time.Millisecond {
+		t.Fatalf("first reservation=%v", timeout)
+	}
+	if timeout := reserve("verification", "second"); timeout != 400*time.Millisecond {
+		t.Fatalf("second reservation=%v", timeout)
+	}
+	assertUsage(2, 1000, 1)
+	now = day1.Add(24 * time.Hour)
+	if timeout := reserve("execution", "third"); timeout != 600*time.Millisecond {
+		t.Fatalf("next-day reservation=%v", timeout)
+	}
+	assertUsage(1, 600, 1)
+	// Settlement changes the original row exactly once, independent of the
+	// clock when bookkeeping completes.
+	for _, elapsed := range []int64{200, 300} {
+		tx := okVal[*sql.Tx](t)(s.db.BeginTx(ctx, nil))
+		if err := settleSubscriptionAdmissionInTx(ctx, tx, operator.TenantID, DefaultWorkspace, subscription, "execution", "first", nil, elapsed, false); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertUsage(1, 600, 1)
+	now = day1
+	assertUsage(2, 600, 1)
+}
+
 func TestSubscriptionDailyAndRoundQuotasAndHTTPContract(t *testing.T) {
 	s := setup(t)
 	now := time.Unix(1700000000, 0)
@@ -924,7 +984,7 @@ func TestSubscriptionPerTaskCallAndDurationQuotas(t *testing.T) {
 	quota := okVal[SubscriptionQuota](t)(s.SetSubscriptionQuota(ctx, operator, "set-pertask", DefaultWorkspace, "sub-pertask", NewSubscriptionQuota{
 		MaxConcurrency:       1,
 		MaxCallsPerTask:      2,
-		MaxDurationMSPerTask: 250,
+		MaxDurationMSPerTask: 5000,
 		Version:              1,
 	}))
 
@@ -938,6 +998,12 @@ func TestSubscriptionPerTaskCallAndDurationQuotas(t *testing.T) {
 		t.Fatalf("qExec=%+v", qExec)
 	}
 	okVal[Adapter](t)(s.CheckAdapterHealth(ctx, operator, "pt-reprobe", DefaultWorkspace, adapter.ID))
+	quota = okVal[SubscriptionQuota](t)(s.SetSubscriptionQuota(ctx, operator, "set-pertask-tight", DefaultWorkspace, "sub-pertask", NewSubscriptionQuota{
+		MaxConcurrency:       1,
+		MaxCallsPerTask:      2,
+		MaxDurationMSPerTask: 250,
+		Version:              quota.Version,
+	}))
 
 	checkConsumption := func(wantCalls, wantDuration int64) {
 		t.Helper()
@@ -1008,7 +1074,7 @@ func TestSubscriptionPerTaskCallAndDurationQuotas(t *testing.T) {
 	requireError(t, err, ErrQuotaExhausted)
 	checkConsumption(2, 305)
 	okVal[SubscriptionQuota](t)(s.SetSubscriptionQuota(ctx, operator, "pt-restore-quotas", DefaultWorkspace, "sub-pertask", NewSubscriptionQuota{
-		MaxConcurrency: 1, MaxCallsPerTask: 2, MaxDurationMSPerTask: 250, Version: quota.Version,
+		MaxConcurrency: 1, MaxCallsPerTask: 2, MaxDurationMSPerTask: 5000, Version: quota.Version,
 	}))
 
 	// Reassigning a quota-deferred task with future retry_after clears the cooldown

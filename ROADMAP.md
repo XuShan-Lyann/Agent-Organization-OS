@@ -33,10 +33,24 @@ invariants, or the open Phase 5–6 release gates:
    - Verify target-branch GitHub Actions CI on the same candidate revision
      (`build.yml` Linux `-race`, `sdk-conformance.yml` including Python 3.12
      wheel build, and `command-center-browser.yml` rendered 390/768/1280
-     Chromium matrix). Target-main candidate `a329f7d4` passed all three
-     and dependency audit on the same SHA; the metadata and named runner
-     evidence were rechecked locally. Subsequent candidates still require
-     their own remote acceptance.
+     Chromium matrix, and `dependency-audit.yml` license/vulnerability gate).
+     Target-main candidate `a329f7d4` first passed all four on the same SHA.
+     Since then `d7af78d6` has also passed all four, and its runner
+     race/browser evidence and audit steps have been rechecked locally.
+     The local v2 metadata verifier requires all four runs. The dependency
+     audit now also has no changed-path filter on target-branch pushes and PRs,
+     so documentation-only and Web-only candidates are included in the audit
+     trigger contract. `tools/ccrelease-evidence` now combines complete v2
+     metadata, exact original ZIP bytes and both JSONL parsers locally, without
+     extracting logs to disk or claiming authenticity of supplied input.
+     The browser workflow's existing mandatory evidence-parser step now also
+     requires all four archive CLI integration subcases (named run/pass
+     results, not a possibly empty or skipped Go success).
+     Subsequent candidates still require their own remote acceptance
+     (`docs/testing.md` §3.42–§3.46). Current uncommitted-candidate Web,
+     SDK, offline packages, loopback and evidence checks passed locally;
+     full Go tests/build are still open due to the host's Go cache write
+     permission failure, not a verified green candidate.
    - Establish independent OS user/container isolation, human login recovery,
      and locked-version compatibility before enabling real CLI credentials or
      production SSH hosts.
@@ -122,6 +136,10 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    successful run/pass evidence for all three sizes (skips are rejected by
    `web/scripts/check-command-center-browser-evidence.mjs`); local Chromium
    navigation did not complete.
+   Before rendering, the same required CI parser-validation step now runs
+   the archive CLI integration and checks all four named scenario results,
+   including a no-tests/skip rejection contract. Existing viewport evidence
+   and the browser ZIP remain unchanged (`docs/testing.md` §3.45).
    The observability panel now independently represents pending, failed,
    empty-success, and populated-success metric/trace reads (two additional
    regression tests; 70/70 frontend tests pass, see `docs/testing.md` §3.15).
@@ -162,14 +180,19 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
 4. Green CI runs of the configured `.github/workflows/build.yml`
-   (`go test -race -timeout 30m -count=1 -json ./internal/commandcenter`) and
-   `.github/workflows/sdk-conformance.yml` jobs on the repository's target branch.
+   (`go test -race -timeout 30m -count=1 -json ./internal/commandcenter`),
+   `.github/workflows/sdk-conformance.yml`, browser acceptance and dependency
+   audit jobs on the same candidate SHA of the repository's target branch.
    SDK and browser acceptance run on every push and PR, including
    documentation-only, Web-only and Go-only changes, and support manual
    dispatch. Removing path filters preserves existing feature-branch
    checks and prevents changed-file lists from excluding either gate on the
-   target branches or `v*` tags. Build's target-branch/tag filters and
-   upstream-only release jobs are unchanged (see `docs/testing.md` §3.35).
+   target branches or `v*` tags. The dependency audit locally removes both
+   push and PR path filters, retaining `main`/`master` push scope, all PRs,
+   weekly scans and manual dispatch; its scan steps and read-only permissions
+   are unchanged. Build's target-branch/tag filters and upstream-only release
+   jobs are unchanged (see `docs/testing.md` §3.35 and §3.43). Remote execution
+   of the new trigger configuration has not yet been verified.
    On the fork's `main` commit `4e104a28f38c…`, the SDK and browser
    workflows failed before testing at checkout, while Build did not trigger
    with its `master`-only push filter. The local fix pins the ten ordinary
@@ -201,7 +224,7 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    backend and Go-Linter; SDK conformance `47291310698` and dependency
    audit `47291310691` also succeeded at that revision (§3.34).
    Browser run `47283958098` succeeded at the earlier `92771bb5` SHA.
-   Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent candidate `fdbe443c` (including `FR-014` role template export/import and `check-command-center-release-metadata.mjs`) likewise achieved **all four workflows green on the same SHA** (`Build` `47337879550`, `sdk-conformance` `47337879379`, `Command Center browser acceptance` `47337879478`, `dependency-audit` `47337879466`, `metadata_consistent: true`; `docs/testing.md` §3.40). Post-`fdbe443c` local additions (read-only `task.facts` / `capability_stats.get` / `recovery_evidence.get` MCP tools, `ccctl` subcommands, and TS/Python SDK parity) pass local Go, Web, SDK, and conformance runs and await a fresh remote CI run after push.
+   Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent candidates `fdbe443c` (`FR-014` role template export/import + metadata check) and `d7af78d6` (MCP/SDK/`ccctl` read-only diagnostics + live conformance parity; `Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`, `metadata_consistent: true`; `docs/testing.md` §3.41) likewise achieved **all four workflows green on the same SHA**. Post-`d7af78d6` local additions (`--artifacts-dir` archive SHA-256 verification, full `ccctl` MCP read parity, schema v31 subscription admission ledger, and tightened recovery-evidence envelopes) pass local Go, Web, SDK, and conformance runs and await a fresh remote CI run after push.
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).
@@ -233,18 +256,42 @@ See [`internal/commandcenter/README.md`](internal/commandcenter/README.md) for
 implemented contracts and [`docs/phase-5-compatibility-report.md`](docs/phase-5-compatibility-report.md)
 for the conditional compatibility result.
 
-## Verification snapshot at 2026-12-04
+## Verification snapshot at 2026-12-05
 
-- **Target-main release gates (`docs/testing.md` §3.34–§3.40)**:
-  Candidate `fdbe443c` (`FR-014` role template export/import and `check-command-center-release-metadata.mjs`) passed all four remote workflows on `agent-organization-os/main` (`Build` `47337879550`, `sdk-conformance` `47337879379`, `Command Center browser acceptance` `47337879478`, `dependency-audit` `47337879466`; `metadata_consistent: true`, `artifact_contents_verified: false`), following the baseline same-SHA green run at `a329f7d4`. Post-`fdbe443c` local additions (MCP `task.facts` / `capability_stats.get` / `recovery_evidence.get`, `ccctl` CLI, and TypeScript/Python SDK fail-closed read-only parity) pass full local `go test -vet=off ./... -tags skipCi -count=1 -p 1` (`internal/commandcenter` `120.323s`, `routers` `11.975s`), Web (`99/99 PASS`, typecheck/lint), TypeScript SDK (`24/24 PASS`, `test:package` `1/1 PASS`), Python SDK (`37/37 OK`), and `go run ./sdk/conformance/runner` (`typescript_steps:8`, `python_steps:8`, `idempotent:true`) and await remote rerun once pushed; physical devices, screen readers, low-privilege OS/CLI/SSH isolation, external Connector/OTLP, and formal package publication remain open.
-  The offline metadata verifier independently matched the three runs,
-  all nine required jobs and two artifacts to that full SHA. Existing
-  parsers rechecked real runner JSON event projections: 28/28 required
-  race tests, 413 total passes and one explained Windows-specific skip;
-  390/768/1280 browser passes. The SDK logs also confirm both eight-step
-  loopback clients and offline wheel consumers. Raw ZIP digest verification
-  remains separate (the local transfer failed at DNS); the metadata tool
-  explicitly does not assert artifact byte verification.
+- **Target-main release gates (`docs/testing.md` §3.34–§3.46)**:
+  Candidate `d7af78d6` passed all four remote workflows on `agent-organization-os/main` (`Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`; `metadata_consistent: true`, `artifact_contents_verified: false`), following `a329f7d4` and `fdbe443c`. Post-`d7af78d6` local additions (`--artifacts-dir` archive SHA-256 verification, full `ccctl` MCP read parity, schema v31 subscription admission ledger, role-template pagination, and recovery-evidence envelope alignment) pass Go (`internal/commandcenter` `107.660s`, `routers` `11.233s`, `sdk/conformance/runner` `0.942s`), Web (`101/101 PASS`, typecheck/lint), TypeScript SDK (`24/24 PASS`, `test:package` `1/1 PASS`), Python SDK (`37/37 OK`), and `go run ./sdk/conformance/runner` (`typescript_steps:8`, `python_steps:8`, `idempotent:true`) and await remote rerun once pushed; physical devices, screen readers, low-privilege OS/CLI/SSH isolation, external Connector/OTLP, and formal package publication remain open.
+  The historical v1 verifier matched three runs, nine required jobs and
+  two artifacts; local v2 now requires all four runs and ten required jobs
+  (22/22 focused tests, 102/102 Web tests passed; §3.42). Rechecked actual
+  `d7af78d6` runner JSON event projections with the existing parsers:
+  28/28 required race tests, 415 total passes and one explained
+  Windows-specific skip; 390/768/1280 browser passes. The dependency-audit
+  job confirmed the 184-module license matrix and allowlist gate, not zero
+  vulnerabilities. Full live v2 metadata reconciliation requires complete
+  REST fields; the available projected response is insufficient. Raw ZIP
+  byte/digest and archive evidence verification remain open (local file
+  transfer failed), separately from the runner-log projections.
+  The subsequent local audit-trigger regression confirms target-branch pushes
+  and PRs have no changed-path filters (23/23 focused tests, 103/103 Web tests;
+  §3.43); a fresh remote run is still required.
+  The offline `go run ./tools/ccrelease-evidence <manifest.json> <artifacts-dir>`
+  command verifies metadata, exact archive bytes and both JSONL parsers as
+  one report (four synthetic integration scenarios passed; 24/24 evidence and
+  104/104 Web tests; §3.44). It cannot authenticate metadata or supply missing
+  remote ZIPs; the real archive verification gate remains open.
+  The new local browser workflow gate requires the actual four-scenario
+  integration JSONL before rendering (29/29 evidence, 109/109 Web tests;
+  §3.45). The positive real Go/Node pipeline passed; an intentionally
+  excluded integration suite returned Go exit 0 but was rejected by the
+  evidence parser. This source change still needs remote validation.
+  A fresh regression on the 54-file uncommitted candidate then passed Web
+  109/109, production Vite build, TS 24/24 and the pinned 5.7.2 offline npm
+  consumer, Python 37/37 on both 3.12.10 and 3.14.7 plus offline wheel
+  consumption on both, 8+8 live loopback scenarios, the archive integration
+  and all three ecosystem metadata checks. The one observed gofumpt layout
+  difference was corrected. Full Go tests/build did not complete in the host
+  (module stat-cache access denied); post-format Go tests, local/Linux race,
+  browser/device and fresh remote acceptance are still open (§3.46).
 
 - **Schema v28–v30 + pre-release local regression (`docs/testing.md` §3.19)**:
   `gofmt`, `go build ./...`, `go vet ./...`, `go vet -unsafeptr ./tool/windows_uia`,
