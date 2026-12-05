@@ -5,31 +5,13 @@
 name: dependency-audit
 
 on:
+  # Every target-branch candidate needs its own audit run for the four-workflow
+  # release metadata gate, even when only Web files or documentation change.
   push:
     branches:
       - master
       - main
-    paths:
-      - "go.mod"
-      - "go.sum"
-      - "**/*.go"
-      - "tools/dependencyreport/**"
-      - "tools/vulnreport/**"
-      - "docs/dependency-license-matrix.md"
-      - "docs/dependency-license-matrix.json"
-      - "docs/vulnerability-allowlist.json"
-      - ".github/workflows/dependency-audit.yml"
   pull_request:
-    paths:
-      - "go.mod"
-      - "go.sum"
-      - "**/*.go"
-      - "tools/dependencyreport/**"
-      - "tools/vulnreport/**"
-      - "docs/dependency-license-matrix.md"
-      - "docs/dependency-license-matrix.json"
-      - "docs/vulnerability-allowlist.json"
-      - ".github/workflows/dependency-audit.yml"
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
