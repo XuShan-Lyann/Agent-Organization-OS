@@ -820,6 +820,12 @@ node web/scripts/check-command-center-release-integration-evidence.mjs release-i
 - **Web、客户端壳骨架、SDK 与归档集成**：`web` `109/109 PASS`（`10076.7381ms`）+ `typecheck`/`lint` 退出 `0`；`clients/desktop` `2/2 PASS`（`309.7253ms`）+ `tsc --noEmit`；`clients/mobile` `2/2 PASS`（`338.6301ms`）+ `tsc --noEmit`；TS SDK `24/24 PASS`（`267.3422ms`）+ `tsc --noEmit`；Python 3.12 SDK `37/37 OK`（`1.477s`）；`sdk/conformance/runner` 退出 `0`（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）；`go test ./tools/ccrelease-evidence ./tools/ccrace-evidence -count=1 -v`（含 4 场景跨进程集成 `8.74s`）全 PASS。
 - **未验证**：提交推送后的远程同 SHA 四流 CI（含 CI `gofumpt`、`Go-Linter`、Linux `-race`、Python 3.9.25/3.12、三视口 Chromium 渲染与依赖扫描）及实体设备/隔离/外部部署门禁仍待远程运行闭环。
 
+## 3.48 候选提交 af3dd4a0 远程同 SHA 四流实测（2026-12-05）
+
+目标 `agent-organization-os/main` 完整 SHA `af3dd4a0049a258825510bf1a516771d9d7a26beab3d61d39d9e8b5319a9bc8b`（前一提交 `40d0357d` 为单独 `[upstream-touch]` 工作流提交）。GitHub REST 实测四个 workflow 均为 push、attempt 1、`completed | success`：`Build` `47531169053`（Job `145708461167` Running Go tests、`145708461440` Windows smoke、`145711246730` Front-end、`145711246725` Back-end、`145711246697` Go-Linter）、`sdk-conformance` `47531168983`、`Command Center browser acceptance` `47531169013`、`dependency-audit` `47531169063`。制品 `command-center-race-evidence` `15937901989`（33,784 字节，`sha256:92e36db8ef62c4ff499036a882af908023afd36c34e45e1a9d30fcb3a30bf638`）、`command-center-browser-evidence` `15936894530`（911 字节，`sha256:bc8e84dcbe35c11b70ddc16baa26d49174f39d65e2c738211f88944c4cc7c80c`）。本机 `node web/scripts/check-command-center-release-metadata.mjs <manifest>` 退出 0，输出 `openagent.release-metadata/v2`、`metadata_consistent: true`、`artifact_contents_verified: false`。
+
+- **边界**：只证明元数据一致；ZIP 原字节未下载，`tools/ccrelease-evidence` 的统一离线验收未对这两份真实归档运行；Linux `-race` 的 28 项必需测试由 Build job 内的 `ccrace-evidence` 步骤判定，本机未独立复算其 JSONL。实体设备/辅助技术、低权限 OS/CLI/SSH、外部 OTLP/Connector、正式发包仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
