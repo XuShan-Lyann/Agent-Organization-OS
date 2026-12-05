@@ -21,6 +21,9 @@
     "messages.list",
     "task.create",
     "message.send",
-    "replay.get"
+    "replay.get",
+    "task.facts",
+    "capability_stats.get",
+    "recovery_evidence.get"
   ]
 }

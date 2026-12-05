@@ -371,3 +371,75 @@ test("createTask forwards dependencyGates and maxRounds and validates before sen
   );
   assert.equal(calls.length, 1);
 });
+
+test("read-only diagnostic helpers validate inputs and fail closed on authority or leak tampering", async () => {
+  const factsFixture = (overrides = {}) => ({
+    project_id: "sample",
+    task_id: "task-1",
+    task_state: "awaiting_review",
+    task_version: 3,
+    generated_at: 1,
+    side_effects: false,
+    agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []},
+    harness_events: {trust: "platform_harness_event", events: []},
+    objective_evidence: {trust: "objective_platform_evidence", deliveries: []},
+    ...overrides,
+  });
+  const statsFixture = (overrides = {}) => ({
+    schema_version: 30,
+    statistics_version: "openagent.capability-stats/v1",
+    project_id: "sample",
+    workspace_id: "workspace",
+    generated_at: 1,
+    min_recommended_samples: 5,
+    untrusted_claims_excluded: true,
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    summary: {total_tasks: 1},
+    agents: [],
+    advisories: [],
+    ...overrides,
+  });
+  const recoveryFixture = (overrides = {}) => ({
+    task_state: "awaiting_review",
+    task_version: 3,
+    artifact_version: 1,
+    artifact_hash: "a".repeat(64),
+    verified: true,
+    control_held: false,
+    quota_deferred: false,
+    audit_refs: ["evt-1"],
+    ...overrides,
+  });
+
+  const factsHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture()}}));
+  const facts = await factsHarness.client.taskFacts("sample", "task-1");
+  assert.equal(facts.task_id, "task-1");
+  assert.equal(factsHarness.calls[0].body.params.name, "task.facts");
+  assert.deepEqual(factsHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
+
+  const statsHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: statsFixture()}}));
+  const stats = await statsHarness.client.capabilityStats("sample");
+  assert.equal(stats.authority, "diagnostic_only_non_authoritative");
+  assert.equal(statsHarness.calls[0].body.params.name, "capability_stats.get");
+  assert.deepEqual(statsHarness.calls[0].body.params.arguments, {project: "sample"});
+
+  const recoveryHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: recoveryFixture()}}));
+  const recovery = await recoveryHarness.client.recoveryEvidence("sample", "task-1");
+  assert.equal(recovery.verified, true);
+  assert.equal(recoveryHarness.calls[0].body.params.name, "recovery_evidence.get");
+  assert.deepEqual(recoveryHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
+
+  await assert.rejects(factsHarness.client.taskFacts("", "task-1"), (error) => error.code === "validation");
+  await assert.rejects(recoveryHarness.client.recoveryEvidence("sample", " "), (error) => error.code === "validation");
+  assert.equal(factsHarness.calls.length, 1);
+
+  const tamperedFacts = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture({side_effects: true})}}));
+  await assert.rejects(tamperedFacts.client.taskFacts("sample", "task-1"), (error) => error.code === "invalid_response");
+
+  const authoritativeStats = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: statsFixture({authority: "authoritative"})}}));
+  await assert.rejects(authoritativeStats.client.capabilityStats("sample"), (error) => error.code === "invalid_response");
+
+  const leakedRecovery = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: recoveryFixture({context_text: "secret prompt"})}}));
+  await assert.rejects(leakedRecovery.client.recoveryEvidence("sample", "task-1"), (error) => error.code === "invalid_response");
+});

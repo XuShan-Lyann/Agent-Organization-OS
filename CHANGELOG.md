@@ -5,6 +5,16 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-05
+
+### Added / Changed
+
+- Verified `fdbe443c` achieving same-SHA green CI across all 4 workflows on `agent-organization-os/main` (`Build` `47337879550`, `sdk-conformance` `47337879379`, `Command Center browser acceptance` `47337879478`, `dependency-audit` `47337879466`) and reconciled its REST/job/artifact metadata with `check-command-center-release-metadata.mjs` (`metadata_consistent: true`, `artifact_contents_verified: false`; `08-Implementation-Status.md` §3.49).
+- Extended read-only governance & diagnostics parity across MCP, `ccctl` CLI, TypeScript SDK, and Python SDK without adding schema tables, write permissions, or state transitions:
+  - Added `task.facts`, `capability_stats.get`, and `recovery_evidence.get` read-only (`ScopeRead`) tools in `internal/commandcenter/mcp.go` (16 governed MCP tools total: 14 read, 2 write), inheriting `projectGuard`, human authorization, and zero side effects.
+  - Added `facts`, `capability-stats`, and `recovery-evidence` subcommands to `ccctl` (`internal/commandcenter/client.go`).
+  - Added fail-closed read-only SDK methods (`taskFacts`/`capabilityStats`/`recoveryEvidence` in `sdk/typescript` and `task_facts`/`capability_stats`/`recovery_evidence` in `sdk/python`), enforced `side_effects: false` / `diagnostic_only_non_authoritative` / forbidden snapshot field guards, and integrated live checks into `sdk/conformance` (`required_tools` + `live.mjs` / `live.py` with zero extra domain events).
+
 ## Unreleased — 2026-12-04
 
 ### Added / Changed

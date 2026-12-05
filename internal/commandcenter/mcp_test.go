@@ -138,7 +138,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		t.Fatalf("ping=%+v", result)
 	}
 	tools := mcpRPC(t, server.URL, secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 13 {
+	if len(tools) != 16 {
 		t.Fatalf("tools=%d", len(tools))
 	}
 
@@ -146,7 +146,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		Name: "read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
 	})
 	tools = mcpRPC(t, server.URL, readOnly.Secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 11 {
+	if len(tools) != 14 {
 		t.Fatalf("read-only tools=%d", len(tools))
 	}
 
@@ -495,5 +495,147 @@ func TestMCPTaskCreateDependencyGates(t *testing.T) {
 	}
 	if loaded.State != Ready {
 		t.Fatalf("fallback state after root cancel=%s, want %s", loaded.State, Ready)
+	}
+}
+
+func TestMCPReadOnlyDiagnosticsToolsAndCLI(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	created := mustTask(t)(s.CreateTask(ctx, operator, "mcp-diag-create", "demo", NewTask{
+		ID:         "mcp-diag-task",
+		Title:      "MCP Diagnostics Task",
+		Objective:  "Verify read-only MCP diagnostics parity",
+		Acceptance: "Objective evidence only",
+		Budget:     12,
+		Verifier: &VerifierSpec{
+			RequireArtifactContent: true,
+			MinArtifactBytes:       4,
+			RequiredEvidenceTerms:  []string{"checks:green"},
+		},
+	}))
+	running := start(t, s, created)
+	payload := []byte("mcp-diagnostic-artifact")
+	submitted := submitCustomResult(t, s, "mcp-diag-submit", running, payload, "checks:green")
+	_ = mustReceipt(t)(s.AttachArtifactContent(ctx, mock, "mcp-diag-attach", "demo", submitted.ID, submitted.ArtifactVersion, ArtifactContentUpload{
+		Hash:    submitted.ArtifactHash,
+		Content: payload,
+	}))
+	ver, err := s.VerifyTask(ctx, operator, "mcp-diag-verify", "demo", submitted.ID, VerifyTaskInput{
+		Version:         submitted.Version,
+		ArtifactVersion: submitted.ArtifactVersion,
+		ArtifactHash:    submitted.ArtifactHash,
+	})
+	if err != nil || !ver.Passed {
+		t.Fatalf("VerifyTask=%+v err=%v", ver, err)
+	}
+
+	readOnly := createToken(t, s, operator, "mcp-diag-read", NewAccessToken{
+		Name: "diag-read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
+	})
+	beforeEvents, err := s.Events(ctx, operator, "demo", 0, 200)
+	beforeEvents = must(t, beforeEvents, err)
+
+	facts := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "task.facts", map[string]any{
+		"project": "demo",
+		"task":    submitted.ID,
+	}))
+	if facts["project_id"] != "demo" || facts["task_id"] != submitted.ID || facts["side_effects"] != false {
+		t.Fatalf("unexpected task.facts=%+v", facts)
+	}
+	if _, ok := facts["agent_claims"].(map[string]any); !ok {
+		t.Fatalf("task.facts missing agent_claims tier: %+v", facts)
+	}
+	if _, ok := facts["harness_events"].(map[string]any); !ok {
+		t.Fatalf("task.facts missing harness_events tier: %+v", facts)
+	}
+	if _, ok := facts["objective_evidence"].(map[string]any); !ok {
+		t.Fatalf("task.facts missing objective_evidence tier: %+v", facts)
+	}
+
+	stats := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "capability_stats.get", map[string]any{
+		"project": "demo",
+	}))
+	if stats["project_id"] != "demo" || stats["side_effects"] != false || stats["authority"] != "diagnostic_only_non_authoritative" || stats["untrusted_claims_excluded"] != true {
+		t.Fatalf("unexpected capability_stats.get=%+v", stats)
+	}
+
+	recovery := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "recovery_evidence.get", map[string]any{
+		"project": "demo",
+		"task":    submitted.ID,
+	}))
+	if recovery["task_state"] != string(submitted.State) || recovery["verified"] != true || recovery["artifact_hash"] != submitted.ArtifactHash {
+		t.Fatalf("unexpected recovery_evidence.get=%+v", recovery)
+	}
+	for _, forbidden := range []string{"context_text", "file_snapshot", "agent_claim_in_objective"} {
+		if _, leaked := recovery[forbidden]; leaked {
+			t.Fatalf("recovery_evidence.get leaked %q: %+v", forbidden, recovery)
+		}
+	}
+
+	// Extra arguments must fail validation before hitting the store.
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, readOnly.Secret, "task.facts", map[string]any{
+		"project": "demo",
+		"task":    submitted.ID,
+		"extra":   true,
+	})); code != "validation" {
+		t.Fatalf("unknown field code=%q, want validation", code)
+	}
+
+	// Cross-workspace project lookup must return not_found and keep audited project empty.
+	if _, err := s.CreateWorkspace(ctx, operator, "diag-other-ws", "diag-other-ws", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProjectInWorkspace(ctx, operator, "diag-other-proj", "diag-other-ws", "diag-other-proj", "Other project"); err != nil {
+		t.Fatal(err)
+	}
+	if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, "capability_stats.get", map[string]any{"project": "diag-other-proj"})); code != "not_found" {
+		t.Fatalf("cross-workspace capability_stats.get code=%q, want not_found", code)
+	}
+	calls, err := s.MCPCalls(ctx, operator, DefaultWorkspace)
+	if err != nil || len(calls) == 0 || calls[0].ProjectID != "" || calls[0].Tool != "capability_stats.get" {
+		t.Fatalf("unauthorized capability_stats.get leaked into audit: %+v err=%v", calls, err)
+	}
+
+	afterEvents, err := s.Events(ctx, operator, "demo", 0, 200)
+	afterEvents = must(t, afterEvents, err)
+	if len(afterEvents) != len(beforeEvents) {
+		t.Fatalf("read-only MCP diagnostic tools mutated event log: before=%d after=%d", len(beforeEvents), len(afterEvents))
+	}
+
+	// Verify ccctl CLI read-only diagnostic subcommands delegate cleanly to MCP.
+	getenv := func(key string) string {
+		switch key {
+		case "CC_BASE_URL":
+			return server.URL
+		case "CC_TOKEN":
+			return readOnly.Secret
+		default:
+			return ""
+		}
+	}
+	var stdout, stderr strings.Builder
+	if code := RunCLI(ctx, []string{"facts", "--project", "demo", "--task", submitted.ID}, getenv, &stdout, &stderr, server.Client()); code != 0 {
+		t.Fatalf("cli facts failed (%d): %s", code, stderr.String())
+	}
+	var cliFacts TaskFactModel
+	if err := json.Unmarshal([]byte(stdout.String()), &cliFacts); err != nil || cliFacts.TaskID != submitted.ID || cliFacts.SideEffects {
+		t.Fatalf("cli facts=%s err=%v", stdout.String(), err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(ctx, []string{"capability-stats", "--project", "demo"}, getenv, &stdout, &stderr, server.Client()); code != 0 {
+		t.Fatalf("cli capability-stats failed (%d): %s", code, stderr.String())
+	}
+	var cliStats ProjectCapabilityReport
+	if err := json.Unmarshal([]byte(stdout.String()), &cliStats); err != nil || cliStats.Authority != "diagnostic_only_non_authoritative" || cliStats.SideEffects {
+		t.Fatalf("cli capability-stats=%s err=%v", stdout.String(), err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(ctx, []string{"recovery-evidence", "--project", "demo", "--task", submitted.ID}, getenv, &stdout, &stderr, server.Client()); code != 0 {
+		t.Fatalf("cli recovery-evidence failed (%d): %s", code, stderr.String())
+	}
+	var cliRecovery RecoveryEvidencePoint
+	if err := json.Unmarshal([]byte(stdout.String()), &cliRecovery); err != nil || !cliRecovery.Verified || cliRecovery.ArtifactHash != submitted.ArtifactHash {
+		t.Fatalf("cli recovery-evidence=%s err=%v", stdout.String(), err)
 	}
 }

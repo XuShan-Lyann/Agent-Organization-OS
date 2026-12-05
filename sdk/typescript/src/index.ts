@@ -467,6 +467,48 @@ function checkedAttention(value: Record<string, unknown>): Record<string, unknow
   return value;
 }
 
+function checkedTaskFacts(value: Record<string, unknown>): Record<string, unknown> {
+  if (value.side_effects !== false) {
+    throw new CommandCenterError("task facts must be side-effect free", {category: "unknown", code: "invalid_response"});
+  }
+  asString(value.project_id, "task facts project_id");
+  asString(value.task_id, "task facts task_id");
+  asObject(value.agent_claims, "task facts agent_claims");
+  asObject(value.harness_events, "task facts harness_events");
+  asObject(value.objective_evidence, "task facts objective_evidence");
+  return value;
+}
+
+function checkedCapabilityStats(value: Record<string, unknown>): Record<string, unknown> {
+  if (
+    value.side_effects !== false ||
+    value.authority !== "diagnostic_only_non_authoritative" ||
+    value.untrusted_claims_excluded !== true ||
+    !Array.isArray(value.agents) ||
+    !Array.isArray(value.advisories)
+  ) {
+    throw new CommandCenterError("invalid capability stats response", {category: "unknown", code: "invalid_response"});
+  }
+  asString(value.project_id, "capability stats project_id");
+  return value;
+}
+
+function checkedRecoveryEvidence(value: Record<string, unknown>): Record<string, unknown> {
+  for (const forbidden of ["context_text", "file_snapshot", "agent_claim_in_objective"]) {
+    if (forbidden in value) {
+      throw new CommandCenterError(`forbidden snapshot field ${forbidden} in recovery evidence`, {
+        category: "unknown",
+        code: "invalid_response",
+      });
+    }
+  }
+  if (typeof value.verified !== "boolean" || typeof value.control_held !== "boolean") {
+    throw new CommandCenterError("invalid recovery evidence response", {category: "unknown", code: "invalid_response"});
+  }
+  asString(value.task_state, "recovery evidence task_state");
+  return value;
+}
+
 function parseJSON(text: string): unknown {
   if (text.trim() === "") return null;
   try {
@@ -801,6 +843,33 @@ export class CommandCenterClient {
     const path = `${A2A_PATH}/projects/${encodeURIComponent(project)}/attention${encoded ? `?${encoded}` : ""}`;
     const result = asObject(await this.request("GET", path, true), "A2A attention");
     return checkedAttention(result);
+  }
+
+  /** Read the three-tier fact projection for one task (side-effect free). */
+  async taskFacts(project: string, taskID: string): Promise<Record<string, unknown>> {
+    if (typeof project !== "string" || !project.trim() || typeof taskID !== "string" || !taskID.trim()) {
+      throw new CommandCenterError("project and task are required", {category: "validation", code: "validation"});
+    }
+    const result = await this.callTool<Record<string, unknown>>("task.facts", {project, task: taskID});
+    return checkedTaskFacts(asObject(result, "task facts"));
+  }
+
+  /** Read non-authoritative capability statistics built exclusively from persisted objective facts. */
+  async capabilityStats(project: string): Promise<Record<string, unknown>> {
+    if (typeof project !== "string" || !project.trim()) {
+      throw new CommandCenterError("project is required", {category: "validation", code: "validation"});
+    }
+    const result = await this.callTool<Record<string, unknown>>("capability_stats.get", {project});
+    return checkedCapabilityStats(asObject(result, "capability stats"));
+  }
+
+  /** Read portable objective recovery references for one task (no context or file snapshots). */
+  async recoveryEvidence(project: string, taskID: string): Promise<Record<string, unknown>> {
+    if (typeof project !== "string" || !project.trim() || typeof taskID !== "string" || !taskID.trim()) {
+      throw new CommandCenterError("project and task are required", {category: "validation", code: "validation"});
+    }
+    const result = await this.callTool<Record<string, unknown>>("recovery_evidence.get", {project, task: taskID});
+    return checkedRecoveryEvidence(asObject(result, "recovery evidence"));
   }
 
   private async rpc(method: string, params: unknown): Promise<unknown> {

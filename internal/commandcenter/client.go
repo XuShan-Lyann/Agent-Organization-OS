@@ -284,7 +284,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|message-send|events|audit-archive-export|audit-archive-purge> [flags]")
+		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|message-send|events|facts|capability-stats|recovery-evidence|audit-archive-export|audit-archive-purge> [flags]")
 		return 2
 	}
 	switch rest[0] {
@@ -396,6 +396,26 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 			return 2
 		}
 		out, err = client.CallMCP(ctx, "events.list", map[string]any{"project": *project, "after": afterNum, "limit": *limit})
+	case "facts":
+		project, task, ok := parseProjectTaskFlags("facts", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "task.facts", map[string]any{"project": project, "task": task})
+	case "capability-stats":
+		sub := flag.NewFlagSet("capability-stats", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "capability_stats.get", map[string]any{"project": *project})
+	case "recovery-evidence":
+		project, task, ok := parseProjectTaskFlags("recovery-evidence", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "recovery_evidence.get", map[string]any{"project": project, "task": task})
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
 		return 2
@@ -411,6 +431,17 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 		return 1
 	}
 	return 0
+}
+
+func parseProjectTaskFlags(name string, args []string, stderr io.Writer) (string, string, bool) {
+	sub := flag.NewFlagSet(name, flag.ContinueOnError)
+	sub.SetOutput(stderr)
+	project := sub.String("project", "", "Project id")
+	task := sub.String("task", "", "Task id")
+	if err := sub.Parse(args); err != nil {
+		return "", "", false
+	}
+	return *project, *task, true
 }
 
 type auditArchiveExportManifest struct {

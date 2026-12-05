@@ -651,6 +651,114 @@ class DeprecationTests(unittest.TestCase):
         self.assertEqual(caught_rounds.exception.code, "validation")
         self.assertEqual(len(harness.calls), 1)
 
+    def test_read_only_diagnostic_helpers_validate_and_fail_closed(self):
+        facts_payload = {
+            "project_id": "sample",
+            "task_id": "task-1",
+            "task_state": "awaiting_review",
+            "task_version": 3,
+            "generated_at": 1,
+            "side_effects": False,
+            "agent_claims": {"trust": "untrusted_agent_claim", "artifact_claims": [], "message_claims": []},
+            "harness_events": {"trust": "platform_harness_event", "events": []},
+            "objective_evidence": {"trust": "objective_platform_evidence", "deliveries": []},
+        }
+        stats_payload = {
+            "schema_version": 30,
+            "statistics_version": "openagent.capability-stats/v1",
+            "project_id": "sample",
+            "workspace_id": "workspace",
+            "generated_at": 1,
+            "min_recommended_samples": 5,
+            "untrusted_claims_excluded": True,
+            "side_effects": False,
+            "authority": "diagnostic_only_non_authoritative",
+            "summary": {"total_tasks": 1},
+            "agents": [],
+            "advisories": [],
+        }
+        recovery_payload = {
+            "task_state": "awaiting_review",
+            "task_version": 3,
+            "artifact_version": 1,
+            "artifact_hash": "a" * 64,
+            "verified": True,
+            "control_held": False,
+            "quota_deferred": False,
+            "audit_refs": ["evt-1"],
+        }
+
+        facts_harness = Harness(
+            lambda index, request: reply(
+                200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": facts_payload}}
+            )
+        )
+        facts = facts_harness.client.task_facts("sample", "task-1")
+        self.assertEqual(facts["task_id"], "task-1")
+        body = json.loads(facts_harness.calls[0].body.decode("utf-8"))
+        self.assertEqual(body["params"]["name"], "task.facts")
+        self.assertEqual(body["params"]["arguments"], {"project": "sample", "task": "task-1"})
+
+        stats_harness = Harness(
+            lambda index, request: reply(
+                200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": stats_payload}}
+            )
+        )
+        stats = stats_harness.client.capability_stats("sample")
+        self.assertEqual(stats["authority"], "diagnostic_only_non_authoritative")
+        self.assertEqual(json.loads(stats_harness.calls[0].body.decode("utf-8"))["params"]["name"], "capability_stats.get")
+
+        recovery_harness = Harness(
+            lambda index, request: reply(
+                200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": recovery_payload}}
+            )
+        )
+        recovery = recovery_harness.client.recovery_evidence("sample", "task-1")
+        self.assertTrue(recovery["verified"])
+        self.assertEqual(json.loads(recovery_harness.calls[0].body.decode("utf-8"))["params"]["name"], "recovery_evidence.get")
+
+        with self.assertRaises(CommandCenterError) as empty_project:
+            facts_harness.client.task_facts("", "task-1")
+        self.assertEqual(empty_project.exception.code, "validation")
+
+        tampered_facts = Harness(
+            lambda index, request: reply(
+                200,
+                {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": {**facts_payload, "side_effects": True}}},
+            )
+        )
+        with self.assertRaises(CommandCenterError) as caught_facts:
+            tampered_facts.client.task_facts("sample", "task-1")
+        self.assertEqual(caught_facts.exception.code, "invalid_response")
+
+        authoritative_stats = Harness(
+            lambda index, request: reply(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"content": [], "structuredContent": {**stats_payload, "authority": "authoritative"}},
+                },
+            )
+        )
+        with self.assertRaises(CommandCenterError) as caught_stats:
+            authoritative_stats.client.capability_stats("sample")
+        self.assertEqual(caught_stats.exception.code, "invalid_response")
+
+        leaked_recovery = Harness(
+            lambda index, request: reply(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"content": [], "structuredContent": {**recovery_payload, "context_text": "leak"}},
+                },
+            )
+        )
+        with self.assertRaises(CommandCenterError) as caught_recovery:
+            leaked_recovery.client.recovery_evidence("sample", "task-1")
+        self.assertEqual(caught_recovery.exception.code, "invalid_response")
+
 
 if __name__ == "__main__":
     unittest.main()

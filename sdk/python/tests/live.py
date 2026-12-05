@@ -110,6 +110,15 @@ step("mcp-message-send", message_send)
 def deliverables():
     result = client.call_tool("task.deliverables", {"project": PROJECT, "task": TASK_ID})
     assert isinstance(result.get("artifacts"), list)
+    facts = client.task_facts(PROJECT, TASK_ID)
+    assert facts["side_effects"] is False
+    assert facts["task_id"] == TASK_ID
+    stats = client.capability_stats(PROJECT)
+    assert stats["side_effects"] is False
+    assert stats["authority"] == "diagnostic_only_non_authoritative"
+    recovery = client.recovery_evidence(PROJECT, TASK_ID)
+    assert recovery["task_state"] == "ready"
+    assert recovery["verified"] is False
     return {"artifacts": len(result["artifacts"])}
 
 

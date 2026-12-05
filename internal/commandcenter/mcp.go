@@ -31,9 +31,9 @@ import (
 
 // MCP is the external tool surface for governed team operations. It is a
 // deliberately small JSON-RPC 2.0 subset: one request per HTTP POST, five
-// protocol methods, and twelve tools. Every tool runs through the same Store
-// permissions, budgets, idempotency receipts and task state machine as REST;
-// MCP adds no parallel authority.
+// protocol methods, and sixteen governed tools. Every tool runs through the
+// same Store permissions, budgets, idempotency receipts and task state machine
+// as REST; MCP adds no parallel authority.
 const (
 	MCPServerName    = "openagent-command-center"
 	MCPServerVersion = "1.0.0"
@@ -282,6 +282,44 @@ func (h *MCPHandler) tools() []mcpTool {
 			scope:         ScopeRead,
 			projectScoped: true,
 			run:           h.runAttentionGet,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "task.facts",
+				Description: "Read the three-tier fact model for a task, separating untrusted agent claims from platform harness events and verified objective evidence. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Task id."),
+				}, "project", "task"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runTaskFactsGet,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "capability_stats.get",
+				Description: "Read non-authoritative per-agent and project capability statistics built exclusively from objective persisted facts (untrusted claims excluded). Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+				}, "project"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runCapabilityStatsGet,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "recovery_evidence.get",
+				Description: "Read portable objective recovery references for a task (state, version, artifact digest, verification/review status and audit IDs only; no context or file snapshots). Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Task id."),
+				}, "project", "task"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runRecoveryEvidenceGet,
 		},
 		{
 			definition: mcpToolDefinition{
@@ -623,6 +661,54 @@ func (h *MCPHandler) runAttentionGet(ctx context.Context, p Principal, token Acc
 		return nil, err
 	}
 	return h.store.Attention(ctx, p, in.Project, AttentionRequest{Limit: in.Limit})
+}
+
+func (h *MCPHandler) runTaskScopedRead(
+	ctx context.Context,
+	p Principal,
+	token AccessToken,
+	raw json.RawMessage,
+	fn func(ctx context.Context, p Principal, project, task string) (any, error),
+) (any, error) {
+	var in struct {
+		Project string `json:"project"`
+		Task    string `json:"task"`
+	}
+	if err := decodeToolArgs(raw, &in); err != nil {
+		return nil, err
+	}
+	if !validID(in.Task) {
+		return nil, ErrInvalid
+	}
+	if err := h.projectGuard(ctx, p, token, in.Project); err != nil {
+		return nil, err
+	}
+	return fn(ctx, p, in.Project, in.Task)
+}
+
+func (h *MCPHandler) runTaskFactsGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	return h.runTaskScopedRead(ctx, p, token, raw, func(ctx context.Context, p Principal, project, task string) (any, error) {
+		return h.store.TaskFacts(ctx, p, project, task)
+	})
+}
+
+func (h *MCPHandler) runCapabilityStatsGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	var in struct {
+		Project string `json:"project"`
+	}
+	if err := decodeToolArgs(raw, &in); err != nil {
+		return nil, err
+	}
+	if err := h.projectGuard(ctx, p, token, in.Project); err != nil {
+		return nil, err
+	}
+	return h.store.ProjectCapabilityStats(ctx, p, in.Project)
+}
+
+func (h *MCPHandler) runRecoveryEvidenceGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	return h.runTaskScopedRead(ctx, p, token, raw, func(ctx context.Context, p Principal, project, task string) (any, error) {
+		return h.store.TaskRecoveryEvidence(ctx, p, project, task)
+	})
 }
 
 func (h *MCPHandler) runMessagesList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {

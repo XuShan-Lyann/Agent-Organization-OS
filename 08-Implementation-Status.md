@@ -62,7 +62,7 @@
 | FR-031 | 验收器可执行测试、规则、人工审批或组合门禁 | 完成 | `verifier_test.go: TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`；`deliverables_test.go`；前端 `verifyTask validates request, response, idempotency, and deliverables verifications` | 支持建任务时绑定不可变 `VerifierSpec`（规则检查 `RequireArtifactContent`、`MinArtifactBytes`、`RequiredEvidenceTerms` + 可选工作区白名单 `AdapterCheck`），与人工 `Review` 组合门禁；未对当前 `artifact_version` + `artifact_hash` 验收通过前 `Review(approve=true)` 返回 `ErrVerification`（HTTP 409 `verification_failed`）；见 3.7 |
 | FR-032 | 事件、trace、审计日志、运行时日志、指标统一关联 | 完成 | `observability_test.go`、`stream_test.go`、`schema.go`（`cc_event`、`cc_governance_event`、`trace_id`） | OTLP/JSON 导出已实现；真实 collector 接入仍是发布门禁 |
 | FR-033 | 时间线、状态回放、会话回放；回放不得触发副作用 | 完成 | `replay_test.go: TestReplayHasNoSideEffects`、`TestReplaySessionTranscriptHonoursRedaction`、`TestReplayDoesNotRunProgramsOrWriteFiles` | 回放只读，显式返回 `side_effects: false`；文件级观测证明回放不再次执行命令 |
-| FR-034 | 区分 Agent 自述、Harness 事件与客观验证证据 | 完成 | `facts_test.go: TestTaskFactsSeparatesAgentClaimsHarnessEventsAndObjectiveEvidence`、`TestTaskFactsAuthorizationIsolationAndHTTP`；前端 `taskFacts enforces three-tier trust boundaries and rejects redacted leaks` | `Store.TaskFacts` 与 `GET /v1/projects/{project}/tasks/{task}/facts` 返回显式三层只读事实模型（`untrusted_agent_claim` / `platform_harness_event` / `verified_objective_evidence`、`side_effects: false`），隔离 Agent 自述/消息与平台事件/脱敏执行输出及实测 SHA-256/独立验收/人工审批证据，并遵守消息脱敏与 200 条上限；见 3.8 |
+| FR-034 | 区分 Agent 自述、Harness 事件与客观验证证据 | 完成 | `facts_test.go: TestTaskFactsSeparatesAgentClaimsHarnessEventsAndObjectiveEvidence`、`TestTaskFactsAuthorizationIsolationAndHTTP`；`mcp_test.go: TestMCPReadOnlyDiagnosticsToolsAndCLI`；前端 `taskFacts enforces three-tier trust boundaries and rejects redacted leaks`；TS/Python SDK `taskFacts`/`task_facts` | `Store.TaskFacts` 与 `GET /v1/projects/{project}/tasks/{task}/facts`、MCP `task.facts`、`ccctl facts` 及双语言 SDK 返回显式三层只读事实模型（`untrusted_agent_claim` / `platform_harness_event` / `verified_objective_evidence`、`side_effects: false`），隔离 Agent 自述/消息与平台事件/脱敏执行输出及实测 SHA-256/独立验收/人工审批证据，并遵守消息脱敏与 200 条上限；见 3.8、3.49 |
 
 ### 1.5 外部接口与终端
 
@@ -70,8 +70,8 @@
 |---|---|---|---|---|
 | FR-040 | REST 管理资源、提交任务、查询状态、领取成果 | 完成 | `http_test.go: TestHTTPContract`、`routers/commandcenter_integration_test.go` | — |
 | FR-041 | WebSocket 推送事件、状态和审批变化 | 完成 | `stream_test.go`（13 个用例） | 只读 tail，支持 `after` 游标、心跳与撤权关闭 |
-| FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（7 个用例） | 13 个工具；写工具要求幂等键；每令牌 60 请求/分钟 |
-| FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20 | 实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
+| FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（13 个用例） | 16 个工具（14 只读 + 2 写）；写工具要求幂等键；每令牌 60 请求/分钟 |
+| FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`mcp_test.go: TestMCPReadOnlyDiagnosticsToolsAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20、§3.49 | `task.facts`/`capability_stats.get`/`recovery_evidence.get` 已同步暴露于 MCP、`ccctl` CLI 与双语言 SDK（fail-closed）；实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
 | FR-044 | 整个团队可作为复合 Agent 被外部调用 | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`TestA2ACreateTaskIsIdempotentAcrossActors` | — |
 | FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/`、设备面板查询/反馈回归（§3.46） | Web 与跨设备投递指针已实现；设备与投递结果分离查询代次；无桌面/移动原生壳 |
 
@@ -535,6 +535,18 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **真实远端复核**：对 §3.47 的目标 SHA `a329f7d4a58b75c29450c6f10f21a6bdf9874cdfb4d4e1b9e7dbb0f8a5b3bd03`，读取 GitHub 实际 run/job/artifact 元数据，三个验证 workflow 均为 push、attempt 1、`completed/success`；本地工具对账退出 0（5+3+1 个必要 Job、两个证据制品），另核对 `dependency-audit` `47333365473` 同 SHA success。保留原上游发布 Job skipped，不发布任何内容。
 - **真实日志独立复算**：从 GitHub 已完成 Job 的 `tee` 流提取必要 JSON 事件字段，仅保留 Windows 特定跳过原因的输出；用原有 `ccrace-evidence`（1,661 条事件，28/28 必需测试、413 总 PASS、0 FAIL、1 个已解释的 Windows-only skip）与浏览器证据解析器（43 条事件，390/768/1280 三视口完整 PASS）本地复跑，均退出 0，与远程 gate 的实际输出一致。SDK 原始日志确认 TypeScript 23/23 与打包 1/1、Python 两解释器各 36/36 及 3.12/3.9 离线 wheel 消费、`go-http-loopback` 两端各 8 步且 `idempotent:true`。制品 ID、大小、GitHub 返回 digest 与复验方法见 `docs/testing.md` §3.39。
 - **测试与边界**：新增 6 个元数据专项测试（旧工作树缺少工具时红灯；实现后整体门禁专项 20/20 PASS）；全前端当前工作树 98/98 PASS（含同期 FR-014 新增项）。本机从已授权的证据归档下载引用获取本地 ZIP 时出现 DNS 失败，未独立重算 ZIP 字节哈希；本轮实际核验的是官方运行元数据和真实 runner 事件记录，不宣称 ZIP 字节已验证。历史候选同 SHA 远程绿灯成立；新工具及同期本地改动尚不属于该远程 SHA，需下一候选重新跑 CI。真实设备/辅助技术、OS/CLI/SSH 强隔离和外部部署仍开放。
+
+## 3.49 候选提交 fdbe443c 远程同 SHA 全绿校验与 MCP/SDK/`ccctl` 只读诊断扩展（2026-12-05）
+
+- **目标分支 `fdbe443c` 同 SHA 四流远程全绿校验**：推送 `fdbe443ca76cf7ac04a7feb260e80a9a637ed01ea80ee9dcf7f4c38a0b968652`（含 `FR-014` 角色模板导出/原子导入与 `check-command-center-release-metadata.mjs`）至 `agent-organization-os/main` 后，通过 GitHub REST API 实际核对并运行 `check-command-center-release-metadata.mjs`：四个工作流在同一候选 SHA 全部 `completed | success`——`Build`（`47337879550`，5 项 Job 全部 success，制品 `command-center-race-evidence` `15844305255` 31,334 字节）、`sdk-conformance`（`47333365037`→新跑次 `47337879379`，3 项 Job 全部 success）、`Command Center browser acceptance`（`47337879478`，`rendered-viewports` success，制品 `command-center-browser-evidence` `15841579424` 963 字节）、`dependency-audit`（`47337879466`）；对账工具退出 0，返回 `metadata_consistent: true`、`artifact_contents_verified: false`。
+- **MCP / `ccctl` CLI / TypeScript & Python SDK 只读诊断对齐**：
+  - 在 `internal/commandcenter/mcp.go` 新增三个受 `ScopeRead` 与 `projectGuard` 约束的只读 MCP 工具（工具总数由 13 扩至 16：14 只读 + 2 写）：`task.facts`（调用 `Store.TaskFacts`）、`capability_stats.get`（调用 `Store.ProjectCapabilityStats`）与 `recovery_evidence.get`（调用 `Store.TaskRecoveryEvidence`），严格遵循三层事实隔离、非权威声明与零上下文/文件快照原则；
+  - 在 `internal/commandcenter/client.go` 的 `RunCLI` 暴露 `ccctl facts`、`ccctl capability-stats`、`ccctl recovery-evidence`；
+  - 在 `sdk/typescript/src/index.ts` 与 `sdk/python/src/openagent_command_center/__init__.py` 新增 fail-closed 只读方法（`taskFacts`/`capabilityStats`/`recoveryEvidence` 与 `task_facts`/`capability_stats`/`recovery_evidence`），客户端强制校验 `side_effects === false`、`authority === "diagnostic_only_non_authoritative"`、禁入 `context_text`/`file_snapshot`/`agent_claim_in_objective`，并将工具清单元数据与跨语言现场调用接入 `sdk/conformance/fixtures.json`、`live.mjs` 与 `live.py`（保持零额外领域事件）。
+- **本机全量回归实测（post-`fdbe443c` 当前工作树，见 `docs/testing.md` §3.40）**：
+  - Go：13/13 `TestMCP*` PASS（`4.998s`）；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS（`internal/commandcenter` `120.323s`、`routers` `11.975s`、`sdk/adapter` `6.973s`、`sdk/conformance/runner` `1.080s`、`benchmark` `5.286s`），`gofmt -l internal/commandcenter sdk/conformance` 无差异、`go build ./...`、`go vet ./...` 与 `go vet -unsafeptr ./tool/windows_uia` 退出 0；
+  - Web 与双语言 SDK / 一致性回环：`npm.cmd --prefix web run test:command-center` **99/99 PASS**（`7949.2267ms`）、`typecheck` 与 `lint` 退出 0；TypeScript SDK **24/24 PASS**（`231.4473ms`）、`tsc --noEmit` 退出 0、`test:package` **1/1 PASS**（`10444.6015ms`）；Python SDK **37/37 OK**（`1.356s`）；`go run ./sdk/conformance/runner`（Node + Python 3.12）退出 0（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）。
+- **未验证/开放门禁**：上述 MCP/`ccctl`/SDK 只读诊断扩展尚待推送远程并取得新一轮同 SHA 四流 CI 绿灯；`fdbe443c` 原始归档 ZIP 字节下载复算（未重抓）、实体设备/屏幕阅读器、低权限 OS/CLI/SSH 强隔离与外部 OTLP/Connector 部署仍属开放门禁。
 
 ## 4. 本次发现的文档冲突与处理
 

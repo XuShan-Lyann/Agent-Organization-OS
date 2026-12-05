@@ -703,6 +703,14 @@ node web/scripts/check-command-center-browser-evidence.mjs .tmp-cc-release-a329f
 
 新增六项合成元数据回归（完整 40/64 字符 SHA/同仓库/分支/事件；坏 SHA/重复工作流；未完成/缺页/跨 attempt Job；必要步骤缺失或跳过；过期/错误来源/重复制品；CLI 正反出口）。专项 20/20 PASS（0 FAIL、0 SKIP，0.636s）；当前全前端 98/98 PASS（0 FAIL、0 SKIP，10.190s，包含同期 FR-014 改动）。该工具本轮未推送，`a329f7d4` 的远程实测不包含其新增测试。未改变测试门禁、服务端业务、权限、schema 或发布条件；滚动候选需复验，实体设备/辅助技术、OS 隔离及外部生产联调仍未完成。
 
+## 3.40 候选提交 fdbe443c 远程同 SHA 核验与 MCP/SDK/`ccctl` 只读诊断回归（2026-12-05）
+
+- **远程 `fdbe443c` 同 SHA 四流实测**：在 `agent-organization-os/main` 提交 `fdbe443ca76cf7ac04a7feb260e80a9a637ed01ea80ee9dcf7f4c38a0b968652` 上，经 GitHub REST API 与 `node web/scripts/check-command-center-release-metadata.mjs` 对账确认四流均于同 SHA `completed | success`：`Build`（`47337879550`，artifact `command-center-race-evidence` `15844305255` 31,334 字节）、`sdk-conformance`（`47337879379`）、`Command Center browser acceptance`（`47337879478`，artifact `command-center-browser-evidence` `15841579424` 963 字节）、`dependency-audit`（`47337879466`），输出 `metadata_consistent: true`、`artifact_contents_verified: false`。
+- **MCP / `ccctl` / SDK 只读诊断本地回归（post-`fdbe443c`）**：
+  - 定向与全仓 Go：`gofmt -l internal/commandcenter sdk/conformance` 无输出，`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出 0；13/13 `TestMCP*` PASS（`4.998s`，含 `TestMCPReadOnlyDiagnosticsToolsAndCLI` 覆盖 `task.facts`/`capability_stats.get`/`recovery_evidence.get`、`ccctl` 子命令、跨工作区审计隔离与零事件副作用）；`go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS（`internal/commandcenter` `120.323s`、`routers` `11.975s`、`sdk/adapter` `6.973s`、`sdk/conformance/runner` `1.080s`、`benchmark` `5.286s`）。
+  - Web 与双语言 SDK / 跨语言回环：`npm.cmd --prefix web run test:command-center` **99/99 PASS**（`7949.2267ms`）、`typecheck` 与 `lint` 退出 0；TypeScript SDK `client.test.mjs` **24/24 PASS**（`231.4473ms`）、`tsc --noEmit` 退出 0、`test:package` **1/1 PASS**（`10444.6015ms`）；Python SDK（Python 3.12）**37/37 OK**（`1.356s`）；`go run ./sdk/conformance/runner` 退出 0（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`，已涵盖 live `taskFacts`/`capabilityStats`/`recoveryEvidence` 与 13 项 `required_tools`）。
+- **未验证**：post-`fdbe443c` 新增 MCP/`ccctl`/SDK 扩展尚未推送复跑远程同 SHA 四流；`fdbe443c` ZIP 字节流未重新下载计算；实体设备/辅助技术、低权限 OS/CLI/SSH 隔离及外部 OTLP/Connector 部署仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

@@ -299,6 +299,40 @@ def _checked_attention(value: Dict[str, Any]) -> Dict[str, Any]:
     return value
 
 
+def _checked_task_facts(value: Dict[str, Any]) -> Dict[str, Any]:
+    if value.get("side_effects") is not False:
+        raise _invalid("task facts")
+    _as_string(value.get("project_id"), "task facts project_id")
+    _as_string(value.get("task_id"), "task facts task_id")
+    _as_object(value.get("agent_claims"), "task facts agent_claims")
+    _as_object(value.get("harness_events"), "task facts harness_events")
+    _as_object(value.get("objective_evidence"), "task facts objective_evidence")
+    return value
+
+
+def _checked_capability_stats(value: Dict[str, Any]) -> Dict[str, Any]:
+    if (
+        value.get("side_effects") is not False
+        or value.get("authority") != "diagnostic_only_non_authoritative"
+        or value.get("untrusted_claims_excluded") is not True
+        or not isinstance(value.get("agents"), list)
+        or not isinstance(value.get("advisories"), list)
+    ):
+        raise _invalid("capability stats")
+    _as_string(value.get("project_id"), "capability stats project_id")
+    return value
+
+
+def _checked_recovery_evidence(value: Dict[str, Any]) -> Dict[str, Any]:
+    for forbidden in ("context_text", "file_snapshot", "agent_claim_in_objective"):
+        if forbidden in value:
+            raise _invalid("recovery evidence snapshot field")
+    if not isinstance(value.get("verified"), bool) or not isinstance(value.get("control_held"), bool):
+        raise _invalid("recovery evidence")
+    _as_string(value.get("task_state"), "recovery evidence task_state")
+    return value
+
+
 def _parse_json(text: str) -> Any:
     if text.strip() == "":
         return None
@@ -734,6 +768,26 @@ class CommandCenterClient:
         suffix = "?" + urllib.parse.urlencode(query) if query else ""
         path = "%s/projects/%s/attention%s" % (_A2A_PATH, urllib.parse.quote(project, safe=""), suffix)
         return _checked_attention(_as_object(self._request("GET", path, True), "A2A attention"))
+
+    def task_facts(self, project: str, task_id: str) -> Dict[str, Any]:
+        """Read the three-tier fact projection for one task (side-effect free)."""
+        if not isinstance(project, str) or not project.strip() or not isinstance(task_id, str) or not task_id.strip():
+            raise CommandCenterError("project and task_id are required", category="validation", code="validation")
+        return _checked_task_facts(_as_object(self.call_tool("task.facts", {"project": project, "task": task_id}), "task facts"))
+
+    def capability_stats(self, project: str) -> Dict[str, Any]:
+        """Read non-authoritative capability statistics built from objective persisted facts."""
+        if not isinstance(project, str) or not project.strip():
+            raise CommandCenterError("project is required", category="validation", code="validation")
+        return _checked_capability_stats(_as_object(self.call_tool("capability_stats.get", {"project": project}), "capability stats"))
+
+    def recovery_evidence(self, project: str, task_id: str) -> Dict[str, Any]:
+        """Read portable objective recovery references for one task (no context or file snapshots)."""
+        if not isinstance(project, str) or not project.strip() or not isinstance(task_id, str) or not task_id.strip():
+            raise CommandCenterError("project and task_id are required", category="validation", code="validation")
+        return _checked_recovery_evidence(
+            _as_object(self.call_tool("recovery_evidence.get", {"project": project, "task": task_id}), "recovery evidence")
+        )
 
     # -- transport -------------------------------------------------------
 

@@ -72,6 +72,15 @@ await step("mcp-task-deliverables", async () => {
   const id = `${fixture.task.id_prefix}${runId}`;
   const result = await client.callTool("task.deliverables", {project, task: id});
   assert.ok(Array.isArray(result.artifacts));
+  const facts = await client.taskFacts(project, id);
+  assert.equal(facts.side_effects, false);
+  assert.equal(facts.task_id, id);
+  const stats = await client.capabilityStats(project);
+  assert.equal(stats.side_effects, false);
+  assert.equal(stats.authority, "diagnostic_only_non_authoritative");
+  const recovery = await client.recoveryEvidence(project, id);
+  assert.equal(recovery.task_state, "ready");
+  assert.equal(recovery.verified, false);
   return {artifacts: result.artifacts.length};
 });
 
