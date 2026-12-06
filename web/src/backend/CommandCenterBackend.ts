@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, IDEWorkspaceView, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1669,4 +1669,23 @@ export async function harnessHandoffs(organization: string, project: string, tas
     signal,
   );
   return checkedArray(result).map((record) => checkedHarnessHandoffRecord(record, project, taskId));
+}
+
+export async function ideWorkspace(organization: string, project: string, taskId?: string, signal?: AbortSignal): Promise<IDEWorkspaceView> {
+  const query = taskId ? `?task=${pathPart(taskId)}` : "";
+  const result = await request<IDEWorkspaceView>(`${projectPath(project)}/ide-workspace${query}`, organization, signal);
+  if (!result || result.side_effects !== false || result.protocol_version !== "1.0" ||
+    !result.project || result.project.id !== project ||
+    !result.graph || !Array.isArray(result.graph.tasks) || !Array.isArray(result.graph.dependencies) ||
+    !Array.isArray(result.scoped_artifacts) || !Array.isArray(result.transcripts) ||
+    !Array.isArray(result.adapters) || !Array.isArray(result.executions) || !Array.isArray(result.harness_handoffs)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (taskId !== undefined && result.task_id !== undefined && result.task_id !== taskId) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (result.adapters.some((adp) => Boolean((adp as unknown as Record<string, unknown>).credential_ref))) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return result;
 }

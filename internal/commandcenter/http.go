@@ -547,6 +547,25 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		}
 		return store.Replay(r.Context(), p, r.PathValue("project"), in)
 	}))
+	mux.HandleFunc("GET /v1/projects/{project}/ide-workspace", a.route(func(r *http.Request, p Principal) (any, error) {
+		for name := range r.URL.Query() {
+			if name != "task" {
+				return nil, ErrInvalid
+			}
+		}
+		values := r.URL.Query()["task"]
+		if len(values) > 1 {
+			return nil, ErrInvalid
+		}
+		taskID := ""
+		if len(values) == 1 {
+			taskID = values[0]
+			if !validID(taskID) {
+				return nil, ErrInvalid
+			}
+		}
+		return store.IDEWorkspace(r.Context(), p, r.PathValue("project"), taskID)
+	}))
 	mux.HandleFunc("GET /v1/projects/{project}/traces", a.route(func(r *http.Request, p Principal) (any, error) {
 		in, err := traceRequest(r)
 		if err != nil {

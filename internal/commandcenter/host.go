@@ -122,6 +122,7 @@ func HostRoutes() []HostRoute {
 		{"/v1/projects/{project}/cancel", []string{http.MethodPost}},
 		{"/v1/projects/{project}/tasks", []string{http.MethodPost}},
 		{"/v1/projects/{project}/graph", []string{http.MethodGet}},
+		{"/v1/projects/{project}/ide-workspace", []string{http.MethodGet}},
 		{"/v1/projects/{project}/tasks/{task}", []string{http.MethodGet}},
 		{"/v1/projects/{project}/tasks/{task}/deliverables", []string{http.MethodGet}},
 		{"/v1/projects/{project}/tasks/{task}/facts", []string{http.MethodGet}},

@@ -1871,3 +1871,46 @@ test("handoffExecution and harnessHandoffs enforce objective checkpoint contract
   mode = "bad-list";
   await assert.rejects(Backend.harnessHandoffs("org-one", "demo", "task-1"), (error) => error.code === "invalid_response");
 });
+
+test("ideWorkspace validates read-only side_effects, project scope, and fail-closed invariants", async (t) => {
+  const sampleView = {
+    protocol_version: "1.0",
+    workspace_id: "default",
+    project: {...demoProject, id: "demo"},
+    task_id: "outline",
+    graph: demoSnapshot.graph,
+    scoped_artifacts: [
+      {task_id: "outline", version: 1, hash: "a".repeat(64), size: 27, content_type: "application/octet-stream"},
+    ],
+    transcripts: demoMessages,
+    adapters: [],
+    executions: [],
+    harness_handoffs: [],
+    side_effects: false,
+  };
+  let mode = "ok";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    assert.equal(options.method, "GET");
+    if (path.includes("/projects/demo/ide-workspace")) {
+      if (mode === "side-effects") {
+        return json({...sampleView, side_effects: true});
+      }
+      if (mode === "wrong-project") {
+        return json({...sampleView, project: {...demoProject, id: "foreign"}});
+      }
+      return json(sampleView);
+    }
+    return json({});
+  });
+
+  const view = await Backend.ideWorkspace("org-one", "demo", "outline");
+  assert.equal(view.side_effects, false);
+  assert.equal(view.scoped_artifacts.length, 1);
+
+  mode = "side-effects";
+  await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
+
+  mode = "wrong-project";
+  await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
+});

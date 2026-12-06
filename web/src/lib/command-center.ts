@@ -1326,3 +1326,49 @@ export interface HarnessHandoffRecord {
   created_by: string;
   created_at: number;
 }
+
+export interface IDEArtifactRef {
+  task_id: string;
+  version: number;
+  hash: string;
+  size: number;
+  content_type: string;
+  created_at?: number;
+}
+
+export interface IDEAdapterSummary {
+  id: string;
+  kind: string;
+  version: string;
+  health?: string;
+  health_detail?: string;
+  active?: boolean;
+}
+
+export interface IDEExecutionSummary {
+  id: string;
+  task_id: string;
+  adapter_id: string;
+  state: string;
+  exit_code?: number;
+  output?: string;
+  output_truncated?: boolean;
+  duration_ms?: number;
+  error?: string;
+  created_at: number;
+  finished_at?: number;
+}
+
+export interface IDEWorkspaceView {
+  protocol_version: string;
+  workspace_id: string;
+  project: Project;
+  task_id?: string;
+  graph: Graph;
+  scoped_artifacts: IDEArtifactRef[];
+  transcripts: ProjectMessage[];
+  adapters: IDEAdapterSummary[];
+  executions: IDEExecutionSummary[];
+  harness_handoffs: HarnessHandoffRecord[];
+  side_effects: false;
+}

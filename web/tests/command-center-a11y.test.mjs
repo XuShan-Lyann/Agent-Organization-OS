@@ -1088,3 +1088,14 @@ test("TaskIntervention exposes governed cross-harness execution handoff controls
   assert.match(section, /Backend\.handoffExecution\(/, "TaskIntervention must call Backend.handoffExecution");
   assert.match(section, /Cross-harness execution handoff/, "TaskIntervention must label cross-harness execution handoff");
 });
+
+test("IDEWorkbenchPanel exposes multi-panel regions, aria-hidden icons, and Dashboard mounts IDE Workspace tab", () => {
+  const ideSource = readFileSync(new URL("../src/lib/command-center-ide-workbench.tsx", import.meta.url), "utf8");
+  for (const label of ["Context & DAG", "Scoped files & artifacts", "Session transcript", "Runtime console"]) {
+    assert.ok(ideSource.includes(label), `IDE workbench must define ${label} panel`);
+  }
+  assert.match(ideSource, /aria-hidden="true"/, "IDE workbench decorative icons must be hidden");
+  const pageSource = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  assert.match(pageSource, /IDEWorkbenchPanel/, "CommandCenterPage must mount IDEWorkbenchPanel");
+  assert.match(pageSource, /value:\s*"workspace"/, "Dashboard SectionNavigation must include workspace IDE tab");
+});
