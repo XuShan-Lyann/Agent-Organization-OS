@@ -15,8 +15,10 @@ import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace
 import {commandCenterAppPath} from "@/lib/command-center-app";
 import {attentionTaskFocusTarget, consumeAttentionTaskFocus, createProjectTaskViewLoads, reconcileProjectTaskSelection} from "@/lib/command-center-attention-navigation";
 import type {AttentionTaskNavigation} from "@/lib/command-center-attention-navigation";
-import {consumeNotificationProjectFocus, createWorkspaceProjectLoads, notificationProjectUnavailable} from "@/lib/command-center-notification-navigation";
+import {consumeNotificationProjectFocus, createWorkspaceProjectLoads, notificationProjectFocusTarget, notificationProjectUnavailable} from "@/lib/command-center-notification-navigation";
 import type {NotificationProjectNavigation, WorkspaceProjectPreference} from "@/lib/command-center-notification-navigation";
+import {deliveryTaskPointerForView} from "@/lib/command-center-device-navigation";
+import type {DeliveryTaskPointer} from "@/lib/command-center-device-navigation";
 
 type Labels = (english: string, chinese: string) => string;
 const selectClass = "h-11 min-w-0 max-w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm";
@@ -916,7 +918,7 @@ export function deviceViewsForQuery(organization: string, workspace: string, pre
 // Devices are routing targets, not credentials. This panel registers the
 // current browser, shows only the caller's own devices, and renders delivery
 // pointers that always route back into the project task controls.
-function DevicePanel({organization, workspace, l}: {organization: string; workspace: Workspace; l: Labels}) {
+function DevicePanel({organization, workspace, visible, onOpenTask, l}: {organization: string; workspace: Workspace; visible: boolean; onOpenTask: (pointer: DeliveryTaskPointer) => void; l: Labels}) {
   const [inventoryResult, setInventoryResult] = React.useState<DeviceSettledResult<Device[]>>();
   const [deliveryResult, setDeliveryResult] = React.useState<DeviceSettledResult<DeviceDeliveries>>();
   const [preferred, setPreferred] = React.useState("");
@@ -927,6 +929,13 @@ function DevicePanel({organization, workspace, l}: {organization: string; worksp
   const [mutationError, setMutationError] = React.useState<unknown>(null);
   const {inventoryKey, inventoryView, selected, deliveryKey, deliveryView} = deviceViewsForQuery(organization, workspace.id, preferred, revision, deliveryRevision, inventoryResult, deliveryResult);
   const active = inventoryView.status === "success" ? inventoryView.data.filter((device) => !device.revoked_at) : [];
+  const openGeneration = React.useRef<string | undefined>(undefined);
+  // Only the committed, visible delivery result may open a task. Clear this
+  // synchronously when starting another read or device change as well.
+  React.useLayoutEffect(() => {
+    openGeneration.current = visible && !busy && inventoryView.status === "success" && deliveryView.status === "success" ? deliveryKey : undefined;
+    return () => {openGeneration.current = undefined;};
+  }, [visible, busy, inventoryView, deliveryView, deliveryKey]);
   const deviceID = React.useRef("");
   const platform = React.useMemo<Device["platform"]>(() => /Mobi|Android|iPhone/i.test(globalThis.navigator?.userAgent || "") ? "mobile" : "web", []);
   const key = (kind: string) => `workbench-device:${workspace.id}:${kind}:${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
@@ -952,15 +961,16 @@ function DevicePanel({organization, workspace, l}: {organization: string; worksp
   }, [organization, workspace.id, selected, deliveryKey]);
   const selectDevice = (id: string) => {
     if (busy || !active.some((device) => device.id === id)) {return;}
-    if (selected !== id) {refreshDelivery((value) => value + 1);}
+    if (selected !== id) {openGeneration.current = undefined; refreshDelivery((value) => value + 1);}
     setPreferred(id);
     deviceID.current = id;
     setMutationError(null);
   };
-  const reloadInventory = () => {setMutationError(null); refresh((value) => value + 1);};
-  const reloadDelivery = () => refreshDelivery((value) => value + 1);
+  const reloadInventory = () => {openGeneration.current = undefined; setMutationError(null); refresh((value) => value + 1);};
+  const reloadDelivery = () => {openGeneration.current = undefined; refreshDelivery((value) => value + 1);};
   const register = async () => {
     if (busy || inventoryView.status !== "success" || active.length >= 20) {return;}
+    openGeneration.current = undefined;
     setMutationError(null); setBusy(true);
     try {
       if (!deviceID.current) {deviceID.current = `dev-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;}
@@ -973,6 +983,7 @@ function DevicePanel({organization, workspace, l}: {organization: string; worksp
   };
   const revoke = async () => {
     if (!selected || busy) {return;}
+    openGeneration.current = undefined;
     setMutationError(null); setBusy(true);
     try {
       await Backend.revokeDevice(organization, workspace.id, selected, key("revoke"));
@@ -983,12 +994,20 @@ function DevicePanel({organization, workspace, l}: {organization: string; worksp
   };
   const acknowledge = async () => {
     if (!selected || busy || deliveryView.status !== "success" || !deliveryView.data.items.length) {return;}
+    openGeneration.current = undefined;
     setMutationError(null); setBusy(true);
     try {
       await Backend.acknowledgeDeliveries(organization, workspace.id, selected, deliveryView.data.items.map((item) => item.id), key("ack"));
       reloadDelivery();
     } catch (reason) {setMutationError(reason);}
     finally {setBusy(false);}
+  };
+  const openTask = (id: string) => {
+    if (!visible || busy || inventoryView.status !== "success" || deliveryView.status !== "success") {return;}
+    const pointer = deliveryTaskPointerForView(openGeneration.current, deliveryKey, workspace.id, selected, deliveryView.data, id);
+    if (!pointer) {return;}
+    openGeneration.current = undefined;
+    onOpenTask(pointer);
   };
   return <Card className="min-w-0">
     <CardHeader className="pb-3">
@@ -1005,7 +1024,7 @@ function DevicePanel({organization, workspace, l}: {organization: string; worksp
         <Button type="button" size="sm" disabled={busy || inventoryView.status !== "success" || active.length >= 20} onClick={register}>{l("Register this browser", "注册本浏览器")}</Button>
       </div>
       <DeviceInventoryResult view={inventoryView} selected={selected} busy={busy} onSelect={selectDevice} onRevoke={revoke} retry={reloadInventory} l={l} />
-      <DeviceDeliveryResult view={deliveryView} busy={busy} onAcknowledge={acknowledge} retry={reloadDelivery} l={l} />
+      <DeviceDeliveryResult view={deliveryView} busy={busy} onAcknowledge={acknowledge} onOpenTask={openTask} retry={reloadDelivery} l={l} />
     </CardContent>
   </Card>;
 }
@@ -1025,8 +1044,8 @@ export function DeviceInventoryResult({view, selected, busy, onSelect, onRevoke,
   </div>;
 }
 
-export function DeviceDeliveryResult({view, busy, onAcknowledge, retry, l}: {
-  view: DeviceReadView<DeviceDeliveries>; busy: boolean; onAcknowledge: () => void; retry: () => void; l: Labels;
+export function DeviceDeliveryResult({view, busy, onAcknowledge, onOpenTask, retry, l}: {
+  view: DeviceReadView<DeviceDeliveries>; busy: boolean; onAcknowledge: () => void; onOpenTask?: (id: string) => void; retry: () => void; l: Labels;
 }) {
   if (view.status === "idle") {return null;}
   const deliveries = view.status === "success" ? view.data : undefined;
@@ -1038,6 +1057,7 @@ export function DeviceDeliveryResult({view, busy, onAcknowledge, retry, l}: {
     {deliveries && deliveries.items.length === 0 ? <p className="py-4 text-center text-xs text-muted-foreground">{deliveries.counts.total === 0 ? l("Nothing pending for this device.", "此设备当前没有待处理项。") : l("No pointers in this page.", "本页没有投递指针。")}</p> : deliveries?.items.map((item) => <div key={item.id} className="min-w-0 rounded border p-2">
       <div className="flex flex-wrap items-center gap-2"><Badge variant={item.kind === "alert" ? "outline" : "default"}>{l(...attentionKindLabels[item.kind])}</Badge><span className="text-xs font-medium">{item.title}</span><span className="ml-auto font-mono text-[10px] text-muted-foreground">v{item.version}</span></div>
       <p className="mt-1 break-words text-[11px] text-muted-foreground">{attentionReasonLabels[item.reason] ? l(...attentionReasonLabels[item.reason]) : item.reason} · <span className="font-mono">{item.project_id}/{item.task_id}</span></p>
+      {onOpenTask && <Button type="button" size="sm" variant="outline" className="mt-2" disabled={busy} aria-label={l(`Open delivery task: ${item.title}`, `打开投递任务：${item.title}`)} onClick={() => onOpenTask(item.id)}>{l("Open task", "打开任务")}</Button>}
     </div>)}
   </div>;
 }
@@ -1226,14 +1246,14 @@ function ObservabilityPanel({organization, project, l}: {organization: string; p
   </Card>;
 }
 
-function LiveProject({organization, workspace, project, secretStoreAvailable, onMessageActivity, onLifecycleChange, l}: {organization: string; workspace: Workspace; project: Project; secretStoreAvailable?: boolean; onMessageActivity: () => void; onLifecycleChange: () => void; l: Labels}) {
-  const [viewLoads] = React.useState(createProjectTaskViewLoads);
+function LiveProject({organization, workspace, project, initialTaskID, secretStoreAvailable, onMessageActivity, onLifecycleChange, l}: {organization: string; workspace: Workspace; project: Project; initialTaskID?: string; secretStoreAvailable?: boolean; onMessageActivity: () => void; onLifecycleChange: () => void; l: Labels}) {
+  const [viewLoads] = React.useState(() => createProjectTaskViewLoads(initialTaskID));
   const [reload, setReload] = React.useState(() => viewLoads.current());
   const revision = reload.revision;
   const [snapshot, setSnapshot] = React.useState<ProjectSnapshot | null>(null);
   const [workspaceRoles, setWorkspaceRoles] = React.useState<AgentRole[]>([]);
   const [error, setError] = React.useState<unknown>(null);
-  const [taskSelection, setSelected] = React.useState<string>();
+  const [taskSelection, setSelected] = React.useState<string | undefined>(initialTaskID !== undefined ? "" : undefined);
   const selected = taskSelection ?? "";
   const [attentionNavigation, setAttentionNavigation] = React.useState<AttentionTaskNavigation>();
   const [history, setHistory] = React.useState<{taskID: string; data: Deliverables}>();
@@ -2149,12 +2169,13 @@ export function ProjectWorkspaceRegion({id, active, workspaceID, project, naviga
   const visibleProject = !unavailable && project?.workspace_id === workspaceID && workspaceID ? project : undefined;
   const descriptionID = `${id}-description`;
   const noticeID = `${id}-notification-unavailable`;
+  const focusTarget = notificationProjectFocusTarget(navigation, workspaceID, project);
   React.useLayoutEffect(() => {
-    if (!active || !navigation?.focusPending || handledRevision.current === navigation.revision || !ref.current) {return;}
+    if (!active || !navigation || !focusTarget || handledRevision.current === navigation.revision || !ref.current) {return;}
     handledRevision.current = navigation.revision;
-    scrollToWorkbenchSection(ref.current);
+    if (focusTarget === "project") {scrollToWorkbenchSection(ref.current);}
     onNavigationHandled?.(navigation.revision);
-  }, [active, navigation, onNavigationHandled]);
+  }, [active, navigation, focusTarget, onNavigationHandled]);
   return <section ref={ref} id={id} hidden={!active} tabIndex={-1} aria-label={l("Project workspace", "当前项目")} aria-describedby={unavailable ? noticeID : visibleProject ? descriptionID : undefined} className="min-w-0 space-y-3 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     {visibleProject && <span id={descriptionID} className="sr-only">{l(`Selected project: ${visibleProject.name}`, `当前项目：${visibleProject.name}`)}</span>}
     {unavailable && <p id={noticeID} role="status" aria-live="polite" className="rounded-md border border-amber-500/40 p-3 text-sm text-muted-foreground">{unavailable === "workspace-missing" ? l("The requested workspace is unavailable in the refreshed records. Choose a workspace from the list.", "请求的工作区在刷新后的记录中不可用，请从列表选择工作区。") : l("The requested project is unavailable in the refreshed workspace records. Choose a project from the list.", "请求的项目在刷新后的工作区记录中不可用，请从列表选择项目。")}</p>}
@@ -2189,6 +2210,12 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
     preferred.current = {workspace: sourceWorkspaceID, project: ""};
     setProjectID(""); setProjectNavigation(undefined); setLoading(true); setError(null); setReload(request);
   }, [catalogLoads]);
+  const openDeliveryTask = React.useCallback((sourceWorkspaceID: string, pointer: DeliveryTaskPointer) => {
+    const request = catalogLoads.beginDelivery(preferred.current.workspace ?? "", sourceWorkspaceID, pointer.projectID, pointer.taskID);
+    if (!request) {return;}
+    preferred.current = {workspace: sourceWorkspaceID, project: ""};
+    setProjectID(""); setProjectNavigation(undefined); setLoading(true); setError(null); setReload(request);
+  }, [catalogLoads]);
   const handleNotificationNavigation = React.useCallback((revision: number) => {
     setProjectNavigation((previous) => consumeNotificationProjectFocus(previous, revision));
   }, []);
@@ -2208,11 +2235,12 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
     return () => controller.abort();
   }, [organization, reload, catalogLoads]);
   if (error) {return <ErrorNotice error={error} l={l} retry={refresh} />;}
-  if (loading) {return <p role="status" aria-live="polite" className="py-10 text-center text-sm text-muted-foreground">{reload.notification && catalogLoads.isPending(reload) ? l("Opening project from notification…", "正在从通知打开项目…") : l("Loading workspaces…", "正在加载工作区…")}</p>;}
+  if (loading) {return <p role="status" aria-live="polite" className="py-10 text-center text-sm text-muted-foreground">{reload.notification && catalogLoads.isPending(reload) ? reload.notification.taskID ? l("Opening task from device delivery…", "正在从设备投递打开任务…") : l("Opening project from notification…", "正在从通知打开项目…") : l("Loading workspaces…", "正在加载工作区…")}</p>;}
   const workspace = workspaces.find((item) => item.id === workspaceID);
   const navigation = projectNavigation?.revision === reload.revision ? projectNavigation : undefined;
   const selectedProject = projects.find((item) => item.id === projectID && item.workspace_id === workspaceID);
   const project = workspace && !notificationProjectUnavailable(navigation, workspaceID, selectedProject) ? selectedProject : undefined;
+  const deliveryTaskID = navigation?.status === "found" ? navigation.taskID : undefined;
   const workspaceProjects = workspace ? projects.filter((item) => item.workspace_id === workspaceID) : [];
   const owner = workspaces.some((item) => item.role === "owner");
   const canManage = workspace && (workspace.role === "owner" || workspace.role === "operator");
@@ -2252,13 +2280,13 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
       }} /></div></details>}
       {workspace && <TokenPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} owner={workspace.role === "owner"} currentActorID={currentActorID} l={l} />}
       {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} l={l} />}
-      {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} l={l} />}
+      {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} visible={section === "settings"} onOpenTask={(pointer) => openDeliveryTask(workspace.id, pointer)} l={l} />}
     </section>
     <section id={`${navID}-notifications`} hidden={section !== "notifications"} aria-label={l("Notifications", "通知与提醒")}>
       {workspace ? <NotificationPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} selectedProject={project?.id ?? ""} activityRevision={activityRevision} active={section === "notifications"} onSelect={(id) => openNotificationProject(workspace.id, id)} l={l} /> : <p className="text-sm text-muted-foreground">{l("Choose a workspace to inspect notifications.", "选择工作区以查看通知。")}</p>}
     </section>
     <ProjectWorkspaceRegion id={`${navID}-project`} active={section === "project"} workspaceID={workspaceID} project={project} navigation={navigation} onNavigationHandled={handleNotificationNavigation} emptyContent={emptyProjectContent} l={l}>
-      {workspace && project && <LiveProject key={`${organization}:${workspace.id}:${project.id}`} organization={organization} workspace={workspace} project={project} secretStoreAvailable={secretStoreAvailable} onMessageActivity={onMessageActivity} onLifecycleChange={refresh} l={l} />}
+      {workspace && project && <LiveProject key={`${organization}:${workspace.id}:${project.id}:${deliveryTaskID ? reload.revision : "project"}`} organization={organization} workspace={workspace} project={project} initialTaskID={deliveryTaskID} secretStoreAvailable={secretStoreAvailable} onMessageActivity={onMessageActivity} onLifecycleChange={refresh} l={l} />}
     </ProjectWorkspaceRegion>
   </div>;
 }

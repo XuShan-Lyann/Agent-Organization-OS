@@ -42,12 +42,21 @@ region with the fresh project name. A missing notification project must leave
 the original workspace selected but the project empty and announce the
 unavailable notice, without mounting another project or requesting the
 missing project's details. This synthetic pointer is opt-in via
-`?preview=1&staleNotification=1`; the automated matrix enables both flags.
+`?preview=1&staleNotification=1`.
 In connected synthetic mode the test requires actual
 attention, replay, metrics/trace and device delivery records to be rendered.
 It switches between a populated fixture phone and an empty fixture tablet
 and back, checking the pressed device button, current pointer content,
 acknowledgement availability and layout at each viewport.
+The same matrix uses Enter on the device's named Open task button. It requires
+fresh workspace and project catalogs and a fresh graph even for the currently
+cached project. Opening Editorial review focuses that exact detail; opening
+Unavailable delivery task focuses the named graph and announces the unavailable
+result, leaves all cards unselected and makes no task-specific request for the
+missing ID. The opt-in `?preview=1&staleDelivery=1` adds only the unavailable
+phone pointer, not a task record. The automated matrix enables all three stale
+pointer flags and verifies that delivery navigation performs no non-GET request,
+including acknowledgement.
 No application database, provider account or agent runtime is involved. The
 `skipCi` build tag excludes this external-browser test; a missing dependency is
 a named skip, not evidence of a successful browser run.
@@ -108,6 +117,7 @@ assistive technology tests.
 | Project sections | Tasks, Messages, Activity and Overview show one section at a time; hidden sections preserve their local component state. With **Connect records**, Needs me, Replay and Observability contain the synthetic review, history and OTLP records. |
 | Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. In Notifications, focus Open project for Research brief · sample and press Enter. Fresh workspace and project reads must confirm that exact project, then focus the Project workspace region with its name described. Open the fixture directly with `?preview=1&staleNotification=1` to exercise Unavailable fixture project: the named region announces the unavailable notice, project selection remains empty, and no substitute or missing-project detail is opened. |
 | Devices | Settings initially renders `Fixture phone` and the `Editorial review` pointer. Select `Fixture tablet`: its loading state must not display the phone's content; on success the zero-count/empty result appears and acknowledgement is disabled. Select the phone again to restore its pointer and available acknowledgement. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |
+| Delivery opens tasks | In Settings, focus Open task for the phone's Editorial review pointer and press Enter. Fresh workspace/project/graph reads must select and focus that exact detail. Open the fixture directly with `?preview=1&staleDelivery=1` and activate Unavailable delivery task: focus the named graph, announce that the task is unavailable, leave all task cards unselected and issue no missing-task detail request. Opening must not acknowledge or write any record. |
 | Keyboard | Tab reaches mode and section buttons, search and status controls. Each pressed button exposes its state and controlled section. |
 | Isolation | No real account or project data is loaded; fixture mutations are rejected. |
 

@@ -240,6 +240,16 @@ The important design choice is that **actions are derived server-side and named 
 
 `POST .../devices/{device}/deliveries/ack` takes `{ids: [...]}` (1–200 unique keys) and records `(device, delivery_key)` for 30 days. A key is `kind:project:task:version`, so a new review round or a new failed execution pings again. Acknowledgement only suppresses a repeat push: it does not approve, claim, cancel or otherwise advance a task, and it is not evidence of comprehension. A device is only a routing target; every poll and acknowledgement reuses the caller's human session and rechecks current workspace read permission, so revoking the device stops new pointers without revoking any task authority. The workbench exposes the same feed through `devices`, `registerDevice`, `revokeDevice`, `deliveries` and `acknowledgeDeliveries`; the client validator rejects foreign workspace/device ids, a non-false `side_effects`, count/list disagreement, duplicate pointers, paths outside `/command-center?`, unknown actions and any pointer id that does not match its kind/project/task/version tuple. Settings also renders a **Devices and delivery** panel: it registers this browser under a stable local id, lists only the caller's devices, revokes the selected one, shows pending pointers for that device, and acknowledges only the pointers currently on screen. The panel never offers approve, claim or cancel buttons.
 
+The panel's **Open task** action is separate from acknowledgement. It accepts
+only a pointer from the current visible, settled device query, uses the
+structured workspace/project/task identity rather than following `path`, and
+re-reads the human's accessible workspace/project catalogs and the task graph
+before selecting the exact task. A missing workspace, project or task retains
+an explicit empty selection at that level and an accessible unavailable notice.
+Opening moves keyboard focus to the confirmed task or its unavailable region;
+it does not acknowledge, approve, take over or write any record. Task controls
+continue to use fresh task versions and server-side authorization.
+
 ## MCP and workspace access tokens
 
 `POST /api/command-center/mcp` is a JSON-RPC 2.0 endpoint for external MCP clients. It accepts exactly one JSON object per POST; batch arrays, query strings, non-`application/json` content types, non-POST methods and bodies above 64 KiB are rejected. Authentication is only `Authorization: Bearer ccpat_…`; a host session cookie is neither required nor accepted as a substitute. The handler returns HTTP 401 for any invalid, expired, revoked or membership-invalidated token without distinguishing the reason. JSON-RPC-level errors still use HTTP 200 with an `error` object, while transport/authentication failures use the corresponding HTTP status.

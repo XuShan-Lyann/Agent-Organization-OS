@@ -58,7 +58,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(output)))
 	defer server.Close()
-	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1&staleNotification=1"
+	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1&staleNotification=1&staleDelivery=1"
 	client := &http.Client{Timeout: 3 * time.Second}
 	response, err := client.Get(fixtureURL)
 	if err != nil {
@@ -250,6 +250,43 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.trim() === 'Acknowledge shown')?.disabled === false`)
 			checkLayout()
 			check(`Array.from(document.querySelectorAll('nav[aria-label="Workspace sections"] button')).every(b => !!document.getElementById(b.getAttribute('aria-controls')))`)
+			// A device pointer is a routing hint, not a command. Confirm both
+			// catalogs and the task graph again before focusing the exact task.
+			// An unavailable pointer leaves the graph unselected, with no writes.
+			var deliveryProbeInstalled bool
+			run(chromedp.Evaluate(`(() => {
+				const fetchBefore = window.fetch;
+				window.fixtureDeliveryWorkspaceReads = 0;
+				window.fixtureDeliveryProjectReads = 0;
+				window.fixtureDeliveryGraphReads = 0;
+				window.fixtureUnavailableDeliveryReads = 0;
+				window.fixtureDeliveryWrites = 0;
+				window.fixtureTaskFocusDescription = '';
+				window.fetch = (input, init) => {
+					const path = new URL(input instanceof Request ? input.url : String(input), location.origin).pathname;
+					const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+					if (path.endsWith('/v1/workspaces')) window.fixtureDeliveryWorkspaceReads++;
+					if (path.endsWith('/v1/projects')) window.fixtureDeliveryProjectReads++;
+					if (path.endsWith('/projects/sample-project/graph')) window.fixtureDeliveryGraphReads++;
+					if (path.includes('/tasks/unavailable-delivery-task/')) window.fixtureUnavailableDeliveryReads++;
+					if (method !== 'GET') window.fixtureDeliveryWrites++;
+					return fetchBefore(input, init);
+				};
+				return true;
+			})()`, &deliveryProbeInstalled))
+			const openDeliveryReview = `section[id$="-settings"] button[aria-label="Open delivery task: Editorial review"]`
+			run(chromedp.WaitVisible(openDeliveryReview, chromedp.ByQuery), chromedp.Focus(openDeliveryReview, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + taskDetail + `') && document.querySelector('button[data-task-card="review"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('` + taskDetail + ` h3')?.textContent === 'Editorial review'`)
+			check(`window.fixtureTaskFocusDescription === 'Editorial review' && window.fixtureDeliveryWorkspaceReads >= 1 && window.fixtureDeliveryProjectReads >= 1 && window.fixtureDeliveryGraphReads >= 1 && window.fixtureDeliveryWrites === 0`)
+			checkLayout()
+			const settingsSection = `nav[aria-label="Workspace sections"] button[aria-controls$="-settings"]`
+			run(chromedp.Focus(settingsSection, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			const openUnavailableDelivery = `section[id$="-settings"] button[aria-label="Open delivery task: Unavailable delivery task"]`
+			run(chromedp.WaitVisible(openUnavailableDelivery, chromedp.ByQuery), chromedp.Focus(openUnavailableDelivery, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + taskGraph + `') && document.querySelector('` + taskGraph + `').innerText.includes('The requested task is unavailable') && !document.querySelector('button[data-task-card][aria-pressed="true"]')`)
+			check(`document.querySelector('` + taskDetail + `').innerText.includes('Select a task to inspect its records.') && !document.querySelector('` + taskDetail + `').hasAttribute('aria-describedby')`)
+			check(`window.fixtureDeliveryWorkspaceReads >= 2 && window.fixtureDeliveryProjectReads >= 2 && window.fixtureDeliveryGraphReads >= 2 && window.fixtureUnavailableDeliveryReads === 0 && window.fixtureDeliveryWrites === 0`)
+			checkLayout()
 			// The current project is already cached. Opening it from a workspace
 			// notification still requires fresh catalogs and committed focus.
 			// A second, opt-in stale pointer must never open another project.

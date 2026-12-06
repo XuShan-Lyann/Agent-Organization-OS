@@ -32,6 +32,12 @@ const deliveries: DeviceDeliveries = {
   workspace_id: demoWorkspace.id, device_id: device.id, generated_at: generatedAt, side_effects: false, truncated: false, counts: attention.counts,
   items: attention.items.map((item) => ({...item, id: `${item.kind}:${demoProject.id}:${item.task_id}:${item.version}`, project_id: demoProject.id, path: `/command-center?project=${demoProject.id}&task=${item.task_id}`})),
 };
+// Keep the graph and default fixture unchanged. This opt-in pointer represents
+// an earlier delivery whose task is absent from the refreshed records.
+const deliveriesWithStalePointer: DeviceDeliveries = {
+  ...deliveries, counts: {approval: 2, takeover: 0, alert: 0, total: 2},
+  items: [...deliveries.items, {...deliveries.items[0], id: `approval:${demoProject.id}:unavailable-delivery-task:1`, task_id: "unavailable-delivery-task", title: "Unavailable delivery task", version: 1, path: `/command-center?project=${demoProject.id}&task=unavailable-delivery-task`}],
+};
 const emptyTabletDeliveries: DeviceDeliveries = {
   workspace_id: demoWorkspace.id, device_id: tablet.id, generated_at: generatedAt, side_effects: false,
   truncated: false, counts: {approval: 0, takeover: 0, alert: 0, total: 0}, items: [],
@@ -108,7 +114,7 @@ function fixtureReplay(query: URLSearchParams): Replay {
   return replay;
 }
 
-export function createReadOnlyFixtureFetch(origin: string, options: {staleAttention?: boolean; staleNotification?: boolean} = {}): typeof fetch {
+export function createReadOnlyFixtureFetch(origin: string, options: {staleAttention?: boolean; staleNotification?: boolean; staleDelivery?: boolean} = {}): typeof fetch {
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -125,7 +131,7 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
     if (path === `${workspacePath}/role-templates`) {return response({schema: "openagent.role-templates/v1", workspace_id: demoWorkspace.id, exported_at: generatedAt, side_effects: false, roles: []});}
     if (path === `${workspacePath}/devices`) {return response({workspace_id: demoWorkspace.id, items: [device, tablet]});}
-    if (path === `${workspacePath}/devices/${device.id}/deliveries`) {return response(deliveries);}
+    if (path === `${workspacePath}/devices/${device.id}/deliveries`) {return response(options.staleDelivery ? deliveriesWithStalePointer : deliveries);}
     if (path === `${workspacePath}/devices/${tablet.id}/deliveries`) {return response(emptyTabletDeliveries);}
     if (path === `${workspacePath}/notifications`) {return response(options.staleNotification ? notificationsWithStalePointer : notifications);}
     const after = Number(url.searchParams.get("after") ?? 0);

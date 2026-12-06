@@ -9,6 +9,15 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Added read-only in-app Open task navigation for cross-device delivery
+  pointers. Current device-read generations and structured IDs are matched
+  through fresh workspace/project catalogs and the task graph; unavailable
+  destinations never select a substitute. Opening does not follow the pointer
+  URL or acknowledge/approve/take over work. Seven named regressions pass
+  (136/136 Web tests), typecheck/lint, isolated production/fixture builds and
+  browser-test compilation; `?staleDelivery=1` adds exact focus, fresh-read
+  and zero-write checks to the three-viewport matrix, pending rendered CI
+  acceptance (`docs/testing.md` §3.57).
 - Marked decorative icons (`aria-hidden="true"`) and live loading announcements
   (`role="status" aria-live="polite"`) consistently across governance and
   notification panels (`MessageGovernancePanel`, `LiveProject`, `WebhookPanel`,

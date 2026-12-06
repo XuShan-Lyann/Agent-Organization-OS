@@ -461,6 +461,140 @@ const fixtureDelivery = (device, title) => ({
   }] : [],
 });
 
+test("Delivery task pointers resolve only from the committed device query and scope", async () => {
+  const {deliveryTaskPointerForView} = await import("../src/lib/command-center-device-navigation.ts");
+  const phone = fixtureDevice("synthetic-phone", "Fixture phone");
+  const data = fixtureDelivery(phone, "Phone pointer");
+  const id = data.items[0].id;
+  const key = JSON.stringify(["synthetic-org", data.workspace_id, phone.id, 0, 2]);
+  const resolve = (committed, query, result = data, pointer = id, workspace = data.workspace_id, device = phone.id) =>
+    deliveryTaskPointerForView(committed, query, workspace, device, result, pointer);
+  const exact = {projectID: "synthetic-project", taskID: "synthetic-review"};
+  assert.deepEqual(resolve(key, key), exact);
+  const conflictingPath = {...data, items: [{...data.items[0], path: "/command-center?project=another-project&task=another-task"}]};
+  assert.deepEqual(resolve(key, key, conflictingPath), exact, "navigation uses the structured IDs, never a URL from the pointer");
+  assert.equal(resolve(undefined, key), undefined);
+  assert.equal(resolve(key, undefined), undefined);
+  assert.equal(resolve(key, key.replace(",2]", ",0]")), undefined, "an older A query cannot reopen a task after A-to-B-to-A");
+  assert.equal(resolve(key, key, null), undefined);
+  assert.equal(resolve(key, key, data, "unknown-pointer"), undefined);
+  assert.equal(resolve(key, key, data, id, "other-workspace"), undefined);
+  assert.equal(resolve(key, key, data, id, "other-device"), undefined);
+  assert.equal(resolve(key, key, {...data, side_effects: true}), undefined);
+  assert.equal(resolve(key, key, {...data, items: [{...data.items[0], project_id: ""}]}), undefined);
+  assert.equal(resolve(key, key, {...data, items: [{...data.items[0], task_id: ""}]}), undefined);
+});
+
+test("Delivery catalog reads carry the exact task only within the current workspace", async () => {
+  const {createWorkspaceProjectLoads} = await loadWorkspaceNavigation();
+  const loads = createWorkspaceProjectLoads();
+  const initial = loads.current();
+  assert.equal(loads.beginDelivery("workspace-b", "workspace-a", "target", "review"), undefined);
+  assert.equal(loads.beginDelivery("workspace-a", "workspace-a", "target", ""), undefined);
+  assert.equal(loads.current(), initial);
+  const abandoned = loads.beginDelivery("workspace-a", "workspace-a", "first", "outline");
+  const current = loads.beginDelivery("workspace-a", "workspace-a", "target", "review");
+  assert.equal(loads.acceptCatalog(abandoned, catalogWorkspaces, catalogProjects, {}), undefined);
+  assert.deepEqual(loads.acceptCatalog(current, catalogWorkspaces, catalogProjects, {}), {
+    workspaceID: "workspace-a", projectID: "target", preferred: {workspace: "workspace-a", project: "target"},
+    navigation: {revision: current.revision, workspaceID: "workspace-a", projectID: "target", taskID: "review", status: "found", focusPending: true},
+  });
+  const foreign = loads.beginDelivery("workspace-a", "workspace-a", "other", "review");
+  const missing = loads.acceptCatalog(foreign, catalogWorkspaces, catalogProjects, {});
+  assert.equal(missing.projectID, "");
+  assert.equal(missing.navigation.status, "project-missing");
+  const revoked = loads.beginDelivery("workspace-a", "workspace-a", "target", "review");
+  const unavailable = loads.acceptCatalog(revoked, [{id: "workspace-b"}], catalogProjects, {});
+  assert.equal(unavailable.workspaceID, "");
+  assert.equal(unavailable.projectID, "");
+  assert.equal(unavailable.navigation.status, "workspace-missing");
+  const rejected = loads.beginDelivery("workspace-a", "workspace-a", "target", "review");
+  assert.equal(loads.fail(rejected), true);
+  assert.equal(loads.acceptCatalog(rejected, catalogWorkspaces, catalogProjects, {}), undefined);
+});
+
+test("Delivery initial task reads wait for an exact fresh graph without a default task", async () => {
+  const {createProjectTaskViewLoads, reconcileProjectTaskSelection} = await loadAttentionNavigation();
+  const loads = createProjectTaskViewLoads("review");
+  const initial = loads.current();
+  assert.equal(loads.isAwaitingAttention(initial), true);
+  assert.equal(loads.deferLiveRefresh(initial), true);
+  assert.deepEqual(loads.acceptSnapshot(initial, navigationTasks), {
+    navigation: {revision: 0, taskID: "review", status: "found", focusPending: true}, followupLiveRefresh: true,
+  });
+  const missing = createProjectTaskViewLoads("unavailable-delivery-task");
+  assert.deepEqual(missing.acceptSnapshot(missing.current(), navigationTasks), {
+    navigation: {revision: 0, taskID: "unavailable-delivery-task", status: "missing", focusPending: true}, followupLiveRefresh: false,
+  });
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, ""), "");
+  const superseded = createProjectTaskViewLoads("review");
+  const older = superseded.current();
+  const later = superseded.begin("outline");
+  assert.equal(superseded.acceptSnapshot(older, navigationTasks), undefined);
+  assert.equal(superseded.acceptSnapshot(later, navigationTasks).navigation.taskID, "outline");
+});
+
+test("Delivery project focus delegates only confirmed task routes to the fresh task view", async () => {
+  const {notificationProjectFocusTarget, consumeNotificationProjectFocus} = await loadWorkspaceNavigation();
+  const route = {revision: 2, workspaceID: "workspace-a", projectID: "target", status: "found", focusPending: true};
+  const delivery = {...route, taskID: "review"};
+  assert.equal(notificationProjectFocusTarget(route, "workspace-a", catalogProjects[1]), "project");
+  assert.equal(notificationProjectFocusTarget(delivery, "workspace-a", catalogProjects[1]), "task");
+  assert.equal(notificationProjectFocusTarget(delivery, "workspace-a", catalogProjects[0]), "project");
+  assert.equal(notificationProjectFocusTarget({...delivery, status: "project-missing"}, "workspace-a", undefined), "project");
+  assert.equal(notificationProjectFocusTarget({...delivery, status: "workspace-missing"}, "", undefined), "project");
+  const consumed = consumeNotificationProjectFocus(delivery, 2);
+  assert.equal(consumed.taskID, "review", "the task pointer survives consumption of the outer focus request");
+  assert.equal(notificationProjectFocusTarget(consumed, "workspace-a", catalogProjects[1]), undefined);
+});
+
+test("Delivery task buttons are named, available only for populated reads, and independent of acknowledgement", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {DeviceDeliveryResult} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const phone = fixtureDevice("synthetic-phone", "Fixture phone");
+    const data = fixtureDelivery(phone, "Phone pointer");
+    const success = (value) => ({status: "success", queryKey: "fixture-query", data: value});
+    const props = {l: (english) => english, retry: () => {}, onAcknowledge: () => {}, onOpenTask: () => {}};
+    const render = (view, busy = false) => renderToStaticMarkup(React.createElement(DeviceDeliveryResult, {...props, view, busy}));
+    const named = (html) => collectMatches(html, /<button\b([^>]*)>/g).map((match) => match[1]).find((attrs) => attrs.includes('aria-label="Open delivery task: Phone pointer"'));
+    const disabled = /\sdisabled(?:=""|(?=[\s>]))/;
+    const populated = render(success(data));
+    assert.match(named(populated), /type="button"/);
+    assert.doesNotMatch(named(populated), disabled);
+    assert.match(populated, /Acknowledge shown/);
+    assert.doesNotMatch(populated, /<a\b[^>]*href=/);
+    assert.match(named(render(success(data), true)), disabled);
+    for (const view of [{status: "idle"}, {status: "loading"}, {status: "error", queryKey: "fixture-query", error: new Error("fixture")}, success(fixtureDelivery(phone))]) {
+      const html = render(view);
+      assert.doesNotMatch(html, /Open delivery task|Phone pointer/);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test("Device panel opens structured delivery pointers through fresh catalogs and task reads without a write", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const panel = source.slice(source.indexOf("function DevicePanel("), source.indexOf("export function DeviceInventoryResult("));
+  const opener = panel.slice(panel.indexOf("const openTask ="), panel.indexOf("return <Card"));
+  assert.match(opener, /deliveryTaskPointerForView\(openGeneration\.current, deliveryKey, workspace\.id, selected, deliveryView\.data, id\)/);
+  assert.match(opener, /if \(!pointer\) \{return;\}/);
+  assert.match(opener, /openGeneration\.current = undefined;\s*onOpenTask\(pointer\)/);
+  assert.doesNotMatch(opener, /Backend\.|\.path\b|location\.|window\.open/);
+  assert.match(panel, /<DeviceDeliveryResult[^>]*onOpenTask=\{openTask\}/);
+  const organization = source.slice(source.indexOf("function OrganizationWorkbench("), source.indexOf("function LiveWorkbench("));
+  assert.match(organization, /catalogLoads\.beginDelivery\(preferred\.current\.workspace[^,]*, sourceWorkspaceID, pointer\.projectID, pointer\.taskID\)/);
+  assert.match(organization, /onOpenTask=\{\(pointer\) => openDeliveryTask\(workspace\.id, pointer\)\}/);
+  assert.match(organization, /<LiveProject[^>]*initialTaskID=\{deliveryTaskID\}/);
+  const region = source.slice(source.indexOf("export function ProjectWorkspaceRegion("), source.indexOf("function OrganizationWorkbench("));
+  assert.match(region, /notificationProjectFocusTarget\(navigation, workspaceID, project\)/);
+  assert.match(region, /if \(focusTarget === "project"\) \{scrollToWorkbenchSection\(ref\.current\);\}/);
+  const live = source.slice(source.indexOf("function LiveProject("), source.indexOf("function CapabilityDiagnosticsPanel("));
+  assert.match(live, /createProjectTaskViewLoads\(initialTaskID\)/);
+  assert.match(live, /React\.useState<string \| undefined>\(initialTaskID !== undefined \? "" : undefined\)/);
+});
+
 test("Device read views bind inventory and delivery results to the active query generation", async () => {
   const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
   try {
@@ -791,6 +925,31 @@ test("Opt-in notification fixture exposes an unavailable project pointer without
     assert.ok(!(await Backend.projects(org)).some((item) => item.id === "unavailable-fixture-project"));
     assert.equal((await Backend.workspaces(org)).length, 1);
     assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await server.close();
+  }
+});
+
+test("Opt-in delivery fixture exposes an unavailable task pointer without inventing task records or writes", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const originalFetch = globalThis.fetch;
+  try {
+    const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
+    const Backend = await server.ssrLoadModule("/src/backend/CommandCenterBackend.ts");
+    const org = "sample-org", workspace = "sample-workspace";
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid");
+    const [phone, tablet] = await Backend.devices(org, workspace);
+    assert.equal((await Backend.deliveries(org, workspace, phone.id)).items.length, 1);
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid", {staleDelivery: true});
+    const feed = await Backend.deliveries(org, workspace, phone.id);
+    assert.equal(feed.side_effects, false);
+    assert.equal(feed.counts.total, 2);
+    assert.ok(feed.items.some((item) => item.task_id === "unavailable-delivery-task"));
+    const [project] = await Backend.projects(org);
+    assert.ok(!(await Backend.snapshot(org, project)).graph.tasks.some((item) => item.id === "unavailable-delivery-task"));
+    assert.deepEqual((await Backend.deliveries(org, workspace, tablet.id)).items, []);
+    assert.equal((await fetch(`/api/command-center/v1/workspaces/${workspace}/devices/${phone.id}/deliveries/ack`, {method: "POST"})).status, 403);
   } finally {
     globalThis.fetch = originalFetch;
     await server.close();

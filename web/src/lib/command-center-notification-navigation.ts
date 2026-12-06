@@ -6,7 +6,7 @@ import type {Project, Workspace} from "./command-center";
 type WorkspaceKey = Pick<Workspace, "id">;
 type ProjectKey = Pick<Project, "id" | "workspace_id">;
 export type WorkspaceProjectPreference = Readonly<{workspace?: string; project?: string}>;
-type NotificationPointer = Readonly<{workspaceID: string; projectID: string}>;
+type NotificationPointer = Readonly<{workspaceID: string; projectID: string; taskID?: string}>;
 export type WorkspaceCatalogRequest = Readonly<{revision: number; notification?: NotificationPointer}>;
 export type NotificationProjectNavigation = Readonly<NotificationPointer & {revision: number; status: "found" | "workspace-missing" | "project-missing"; focusPending: boolean}>;
 type CatalogSelection = {workspaceID: string; projectID: string; preferred: WorkspaceProjectPreference};
@@ -25,8 +25,8 @@ export function reconcileWorkspaceProjectSelection(workspaces: readonly Workspac
   return {workspaceID: workspace.id, projectID: project?.id ?? "", preferred: {workspace: workspace.id, ...(nextProject === undefined ? {} : {project: nextProject})}};
 }
 
-// Local catalog-read generations only. Notification pointers never authorize
-// access and may not pick a different workspace or project as a fallback.
+// Local catalog-read generations only. Notification and delivery pointers
+// never authorize access or pick a different workspace/project as a fallback.
 export function createWorkspaceProjectLoads() {
   let currentRequest: WorkspaceCatalogRequest = {revision: 0};
   let settled = false;
@@ -43,6 +43,10 @@ export function createWorkspaceProjectLoads() {
     beginNotification(activeWorkspaceID: string, sourceWorkspaceID: string, projectID: string): WorkspaceCatalogRequest | undefined {
       if (!sourceWorkspaceID || activeWorkspaceID !== sourceWorkspaceID || !projectID) {return undefined;}
       return begin({workspaceID: sourceWorkspaceID, projectID});
+    },
+    beginDelivery(activeWorkspaceID: string, sourceWorkspaceID: string, projectID: string, taskID: string): WorkspaceCatalogRequest | undefined {
+      if (!sourceWorkspaceID || activeWorkspaceID !== sourceWorkspaceID || !projectID || !taskID) {return undefined;}
+      return begin({workspaceID: sourceWorkspaceID, projectID, taskID});
     },
     isCurrent,
     isPending,
@@ -79,6 +83,13 @@ export function notificationProjectUnavailable(navigation: NotificationProjectNa
   if (!navigation) {return undefined;}
   if (navigation.status === "workspace-missing" || workspaceID !== navigation.workspaceID) {return "workspace-missing";}
   return navigation.status !== "found" || project?.id !== navigation.projectID || project.workspace_id !== navigation.workspaceID ? "project-missing" : undefined;
+}
+
+export function notificationProjectFocusTarget(navigation: NotificationProjectNavigation | undefined, workspaceID: string, project: ProjectKey | undefined): "project" | "task" | undefined {
+  if (!navigation?.focusPending) {return undefined;}
+  // A confirmed delivery route delegates focus to the exact fresh task view;
+  // a missing project still needs the outer region's unavailable notice.
+  return navigation.taskID && !notificationProjectUnavailable(navigation, workspaceID, project) ? "task" : "project";
 }
 
 export function consumeNotificationProjectFocus(navigation: NotificationProjectNavigation | undefined, revision: number): NotificationProjectNavigation | undefined {

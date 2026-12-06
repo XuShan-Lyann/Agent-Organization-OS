@@ -12,7 +12,7 @@ import {createReadOnlyFixtureFetch} from "./command-center-responsive-fixture";
 
 function installReadOnlyFixture() {
   const flags = new URLSearchParams(location.search);
-  window.fetch = createReadOnlyFixtureFetch(location.origin, {staleAttention: flags.has("staleAttention"), staleNotification: flags.has("staleNotification")});
+  window.fetch = createReadOnlyFixtureFetch(location.origin, {staleAttention: flags.has("staleAttention"), staleNotification: flags.has("staleNotification"), staleDelivery: flags.has("staleDelivery")});
   const BrowserWebSocket = window.WebSocket;
   window.WebSocket = class extends BrowserWebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {

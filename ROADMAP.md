@@ -201,7 +201,14 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    project, rejects superseded responses, and focuses the named project
    region with the fresh name or an unavailable announcement. Six named
    regressions, 128/128 Web tests, production/fixture builds and the extended
-   three-viewport test compilation passed (§3.52); actual new DOM assertions
+   three-viewport test compilation passed (§3.52). Device delivery now offers
+   a named in-app Open task action, using only the current device generation
+   and structured IDs. It re-reads the exact workspace/project catalogs and
+   task graph, focuses only the confirmed task (or the named unavailable
+   region), and never follows the pointer URL or implicitly acknowledges or
+   performs a task action. Seven new named regressions and 136/136 Web tests,
+   typecheck/lint, isolated production/fixture builds and the expanded
+   three-viewport test compilation passed (§3.57). Actual new DOM assertions
    still require candidate CI. Physical devices and screen readers remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness

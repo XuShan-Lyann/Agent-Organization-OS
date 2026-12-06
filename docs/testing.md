@@ -895,6 +895,20 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - **实测证据**：修复后 `npm.cmd --prefix web run test:command-center` **129/129 PASS**（0 FAIL / 0 SKIP）、`npm.cmd --prefix web run typecheck`、`lint` 与隔离临时目录生产 Vite build（`22.37s`）全部退出 `0`；同步运行 `go run ./tools/skillregistry -check`（54 skills）、`go run ./tools/dependencyreport -check`（184 modules）、`go run ./tools/teamtemplate`（3 templates）与 `go run ./sdk/conformance/runner`（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）全部通过。
 - **未验证**：本次前端/文档修改未重跑全仓 Go 测试或本机 Chromium，尚待提交并推送触发远程四流同 SHA 验收；实体设备/屏幕阅读器、原始 ZIP 核验、低权限隔离与外部部署门禁仍开放。
 
+## 3.57 设备投递打开任务的范围、代次和只读焦点（2026-12-06）
+
+- **测试先行**：在 `web/tests/command-center-a11y.test.mjs` 新增以下七项命名回归，先运行 `cd web; node --experimental-strip-types --test --test-name-pattern '^(Delivery |Device panel opens structured|Opt-in delivery fixture)' tests/command-center-a11y.test.mjs`，实现前 7/7 FAIL（功能尚不存在），实现后七项全部 PASS：
+  - `Delivery task pointers resolve only from the committed device query and scope`
+  - `Delivery catalog reads carry the exact task only within the current workspace`
+  - `Delivery initial task reads wait for an exact fresh graph without a default task`
+  - `Delivery project focus delegates only confirmed task routes to the fresh task view`
+  - `Delivery task buttons are named, available only for populated reads, and independent of acknowledgement`
+  - `Device panel opens structured delivery pointers through fresh catalogs and task reads without a write`
+  - `Opt-in delivery fixture exposes an unavailable task pointer without inventing task records or writes`
+- **本地执行**：Web 目录 `npm.cmd run test:command-center` **136/136 PASS**（0 FAIL / 0 SKIP，`14.620s`），根目录 `npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web run lint` 与分别在临时目录构建生产 `index.html` / 响应式 `tests/command-center-responsive.html` 的 Vite build 退出 0；`gofmt -w` 格式化浏览器测试后 `go test -c -o <临时目录>/browsertest.exe ./internal/commandcenter/browsertest` 退出 0 且二进制存在。
+- **扩展浏览器门禁（尚待运行）**：`TestCommandCenterResponsivePanelsInBrowser` URL 新增 `staleDelivery=1`，保留已有待办、通知及设备切换断言。390/768/1280 三视口须从 Settings 用 Enter 打开真实合成 pointer：`Editorial review` 重新读取工作区、项目及图后聚焦精确详情；`Unavailable delivery task` 在新图缺席时聚焦具名任务图，无选中卡片、无缺失 ID 的详情请求。观测两次最新双目录/任务图请求和全程零非 GET 请求，确保未暗中确认/写入。`web/tests/command-center-responsive.md` 已登记复测流程。
+- **未验证**：此前本机 Chromium 导航/初始化受环境影响，本次仅编译测试及构建夹具，未运行新增实际 DOM 断言，亦未重跑全仓 Go 测试；新候选同 SHA 远程四流、实体设备/辅助技术、原始 ZIP 和外部运行时门禁保持开放。既有治理权限、schema 与 CI 证据解析契约未修改。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

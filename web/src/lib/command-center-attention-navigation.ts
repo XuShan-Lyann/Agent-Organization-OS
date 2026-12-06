@@ -16,10 +16,10 @@ export function reconcileProjectTaskSelection(tasks: readonly Pick<Task, "id">[]
 
 // This coordinates local read generations and one-shot focus requests only.
 // It owns no task state, authorization, mutation, network or runtime action.
-export function createProjectTaskViewLoads() {
-  let currentRequest: ProjectTaskViewRequest = {revision: 0};
+export function createProjectTaskViewLoads(initialTaskID?: string) {
+  let currentRequest: ProjectTaskViewRequest = {revision: 0, ...(initialTaskID === undefined ? {} : {attentionTaskID: initialTaskID})};
   let invalidated = false;
-  let awaitingAttention = false;
+  let awaitingAttention = initialTaskID !== undefined;
   let deferredLiveRefresh = false;
   const isCurrent = (request: ProjectTaskViewRequest) => request === currentRequest && !invalidated;
   return {
