@@ -191,8 +191,8 @@ func TestTeamMatrixSchemaMigrationFromVersion33(t *testing.T) {
 	s = okVal[*Store](t)(Open(path))
 	defer s.Close()
 	var version int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 34 {
-		t.Fatalf("version=%d err=%v", version, err)
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != currentSchemaVersion {
+		t.Fatalf("version=%d want=%d err=%v", version, currentSchemaVersion, err)
 	}
 	projects := okVal[[]Project](t)(s.Projects(ctx, operator))
 	if len(projects) != 1 || projects[0].ID != "demo" {

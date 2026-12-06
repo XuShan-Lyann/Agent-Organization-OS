@@ -460,12 +460,18 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	if version < 34 {
-		for _, query := range strings.Split(teamMatrixSchema, ";") {
-			if strings.TrimSpace(query) == "" {
-				continue
-			}
-			if _, err := tx.Exec(query); err != nil {
-				return err
+		hasAgentIdent, err := tableExists(tx, "cc_agent_identity")
+		if err != nil {
+			return err
+		}
+		if hasAgentIdent {
+			for _, query := range strings.Split(teamMatrixSchema, ";") {
+				if strings.TrimSpace(query) == "" {
+					continue
+				}
+				if _, err := tx.Exec(query); err != nil {
+					return err
+				}
 			}
 		}
 	}
