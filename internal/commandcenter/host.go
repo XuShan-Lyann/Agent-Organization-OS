@@ -124,6 +124,7 @@ func HostRoutes() []HostRoute {
 		{"/v1/projects/{project}/tasks/{task}/verify", []string{http.MethodPost}},
 		{"/v1/projects/{project}/tasks/{task}/draft/edit", []string{http.MethodPost}},
 		{"/v1/projects/{project}/tasks/{task}/publish", []string{http.MethodPost}},
+		{"/v1/projects/{project}/tasks/{task}/dependencies", []string{http.MethodPost}},
 		{"/v1/projects/{project}/tasks/{task}/artifacts/{version}/content", []string{http.MethodGet}},
 		{"/v1/projects/{project}/tasks/{task}/cancel", []string{http.MethodPost}},
 		{"/v1/projects/{project}/tasks/{task}/retry", []string{http.MethodPost}},

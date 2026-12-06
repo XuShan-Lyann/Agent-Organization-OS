@@ -1054,3 +1054,14 @@ test("CapabilityDiagnosticsPanel cancels in-flight conflict checks on unmount or
   assert.match(panel, /Backend\.diagnoseProjectConflicts\(organization,\s*project\.id,\s*\{snapshots:\s*\[\]\},\s*controller\.signal\)/, "CapabilityDiagnosticsPanel must pass AbortSignal to diagnoseProjectConflicts");
   assert.match(panel, /<p\b[^>]*role="status"\s+aria-live="polite"[^>]*>[^<]*Checking conflicts/, "CapabilityDiagnosticsPanel must announce conflict checking via polite live region");
 });
+
+test("TaskIntervention exposes runtime dependency editor for ready and blocked tasks", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function TaskIntervention(");
+  const end = source.indexOf("function BudgetPanel(", start + 1);
+  assert.ok(start >= 0 && end > start, "missing TaskIntervention");
+  const section = source.slice(start, end);
+  assert.match(section, /Backend\.updateTaskDependencies\(/, "TaskIntervention must call Backend.updateTaskDependencies");
+  assert.match(section, /Runtime dependencies/, "TaskIntervention must label runtime dependency controls");
+  assert.match(section, /task\.state === "ready" \|\| task\.state === "blocked"/, "Runtime dependency editor must target only ready or blocked tasks");
+});

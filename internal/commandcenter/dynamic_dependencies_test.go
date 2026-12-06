@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 )
 
@@ -121,5 +122,62 @@ func TestRuntimeTaskDependenciesRejectsCyclesUnsatisfiableAndInvalidStates(t *te
 	}
 	if got.State != Ready || got.Version != b.Version+1 {
 		t.Fatalf("expected HTTP Ready v+1, got %+v", got)
+	}
+}
+
+func TestRuntimeTaskDependenciesHostRoutesAndAuthorization(t *testing.T) {
+	found := false
+	for _, route := range HostRoutes() {
+		if route.Path == "/v1/projects/{project}/tasks/{task}/dependencies" && len(route.Methods) == 1 && route.Methods[0] == http.MethodPost {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("HostRoutes missing POST /v1/projects/{project}/tasks/{task}/dependencies")
+	}
+
+	s := okVal[*Store](t)(Open(filepath.Join(t.TempDir(), "dyn-host.db")))
+	defer s.Close()
+	h := okVal[http.Handler](t)(NewHostHTTPHandler(s, verifyFixtureSession, ""))
+	const origin = "http://localhost:14000"
+	for _, step := range []struct{ path, key, body string }{
+		{"/v1/organizations", "dyn-org", `{"name":"Dynamic deps org"}`},
+		{"/v1/projects", "dyn-proj", `{"id":"demo","name":"Demo"}`},
+		{"/v1/workspaces/default/members", "dyn-viewer", `{"actor_id":"viewer","role":"viewer"}`},
+		{"/v1/projects/demo/tasks", "dyn-ta", `{"id":"dep-a","title":"A","objective":"Fixture","acceptance":"Done","budget":5}`},
+		{"/v1/projects/demo/tasks", "dyn-tb", `{"id":"dep-b","title":"B","objective":"Fixture","acceptance":"Done","budget":5}`},
+	} {
+		resp := hostRequest(h, http.MethodPost, step.path, "owner", origin, step.key, step.body, nil)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", step.path, resp.Code, resp.Body.String())
+		}
+	}
+
+	// Viewer cannot update runtime dependencies.
+	denied := hostRequest(h, http.MethodPost, "/v1/projects/demo/tasks/dep-b/dependencies", "viewer", origin, "dyn-deny", `{"version":1,"dependency_gates":[{"depends_on":"dep-a","condition":"on_completed"}]}`, nil)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("viewer status = %d, want 403", denied.Code)
+	}
+
+	// Owner updates dep-b -> dep-a (on_completed) -> transitions Ready -> Blocked.
+	updBody := `{"version":1,"dependency_gates":[{"depends_on":"dep-a","condition":"on_completed"}]}`
+	upd := hostRequest(h, http.MethodPost, "/v1/projects/demo/tasks/dep-b/dependencies", "owner", origin, "dyn-upd-1", updBody, nil)
+	var updated Task
+	if upd.Code != http.StatusOK || json.Unmarshal(upd.Body.Bytes(), &updated) != nil || updated.State != Blocked || updated.Version != 2 {
+		t.Fatalf("host update deps status=%d body=%s", upd.Code, upd.Body.String())
+	}
+
+	// Idempotent replay preserves version and state.
+	replay := hostRequest(h, http.MethodPost, "/v1/projects/demo/tasks/dep-b/dependencies", "owner", origin, "dyn-upd-1", updBody, nil)
+	var replayed Task
+	if replay.Code != http.StatusOK || json.Unmarshal(replay.Body.Bytes(), &replayed) != nil || replayed.Version != 2 || replayed.State != Blocked {
+		t.Fatalf("idempotent replay status=%d body=%s", replay.Code, replay.Body.String())
+	}
+
+	// Cycle dep-a -> dep-b is rejected before write.
+	cycle := hostRequest(h, http.MethodPost, "/v1/projects/demo/tasks/dep-a/dependencies", "owner", origin, "dyn-cyc", `{"version":1,"dependency_gates":[{"depends_on":"dep-b","condition":"on_completed"}]}`, nil)
+	if cycle.Code != http.StatusBadRequest {
+		t.Fatalf("cycle status = %d, want 400 body=%s", cycle.Code, cycle.Body.String())
 	}
 }

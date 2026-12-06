@@ -1696,3 +1696,31 @@ test("role template export and import validate schema, workspace scope, idempote
   await assert.rejects(Backend.importRoleTemplates("org-one", "target", exported, "key-rt-import"), (error) => error.code === "invalid_response");
   await assert.rejects(Backend.importRoleTemplates("org-one", "target", {...bundle, roles: []}, "key-rt-import"), (error) => error.code === "invalid_response");
 });
+
+test("updateTaskDependencies validates version, gates, idempotency key, and response envelope", async (t) => {
+  await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 0, [], "key-1"), (error) => error.code === "invalid_response");
+  await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 1, [{depends_on: "task-a", condition: "invalid_gate"}], "key-1"), (error) => error.code === "invalid_response");
+  await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 1, [{depends_on: "task-a", condition: "on_completed"}], ""), (error) => error.code === "invalid_response");
+
+  let mode = "ok";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(path, "/api/command-center/v1/projects/proj-a/tasks/task-b/dependencies");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["Idempotency-Key"], "key-deps-1");
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body, {version: 2, dependency_gates: [{depends_on: "task-a", condition: "on_any_terminal"}]});
+    if (mode === "bad-version") {return json({id: "task-b", project_id: "proj-a", state: "blocked", version: 2});}
+    if (mode === "bad-state") {return json({id: "task-b", project_id: "proj-a", state: "completed", version: 3});}
+    return json({id: "task-b", project_id: "proj-a", state: "blocked", version: 3});
+  });
+
+  const updated = await Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 2, [{depends_on: "task-a", condition: "on_any_terminal"}], "key-deps-1");
+  assert.equal(updated.state, "blocked");
+  assert.equal(updated.version, 3);
+
+  mode = "bad-version";
+  await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 2, [{depends_on: "task-a", condition: "on_any_terminal"}], "key-deps-1"), (error) => error.code === "invalid_response");
+  mode = "bad-state";
+  await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 2, [{depends_on: "task-a", condition: "on_any_terminal"}], "key-deps-1"), (error) => error.code === "invalid_response");
+});

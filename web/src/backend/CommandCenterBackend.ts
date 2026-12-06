@@ -371,6 +371,15 @@ export interface NewTaskRecord {
   draft?: boolean;
 }
 
+function validateDependencyGates(gates: readonly DependencyGate[]) {
+  for (const gate of checkedArray([...gates])) {
+    if (!gate || !dependencyConditions.has(gate.condition)) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+    pathPart(gate.depends_on);
+  }
+}
+
 function validateNewTaskRecord(value: NewTaskRecord) {
   if (!value || typeof value !== "object" || !Array.isArray(value.dependencies) ||
     typeof value.title !== "string" || !value.title.trim() || typeof value.objective !== "string" || !value.objective.trim() ||
@@ -380,12 +389,7 @@ function validateNewTaskRecord(value: NewTaskRecord) {
   pathPart(value.id);
   for (const dependency of value.dependencies) {pathPart(dependency);}
   if (value.dependency_gates !== undefined) {
-    for (const gate of checkedArray(value.dependency_gates)) {
-      if (!gate || !dependencyConditions.has(gate.condition)) {
-        throw new CommandCenterError(200, "invalid_response");
-      }
-      pathPart(gate.depends_on);
-    }
+    validateDependencyGates(value.dependency_gates);
   }
   if (!Number.isSafeInteger(value.budget) || value.budget <= 0) {throw new CommandCenterError(200, "invalid_response");}
   if (value.max_attempts !== undefined && (!Number.isSafeInteger(value.max_attempts) || value.max_attempts < 1 || value.max_attempts > 5)) {
@@ -433,6 +437,16 @@ export async function editDraftTaskRecord(organization: string, project: string,
 export async function publishDraftTask(organization: string, project: string, task: string, version: number, key: string): Promise<Task> {
   if (!key) throw new CommandCenterError(200, "invalid_response");
   const result = checkedTaskResult(await request<Task>(`${taskPath(project, task)}/publish`, organization, undefined, {version: commandVersion(version)}, key), project, task);
+  if ((result.state !== "ready" && result.state !== "blocked") || result.version !== version + 1) throw new CommandCenterError(200, "invalid_response");
+  return result;
+}
+
+export async function updateTaskDependencies(organization: string, project: string, task: string, version: number, dependencyGates: readonly DependencyGate[], key: string): Promise<Task> {
+  pathPart(project);
+  pathPart(task);
+  if (!key) throw new CommandCenterError(200, "invalid_response");
+  validateDependencyGates(dependencyGates);
+  const result = checkedTaskResult(await request<Task>(`${taskPath(project, task)}/dependencies`, organization, undefined, {version: commandVersion(version), dependency_gates: dependencyGates}, key), project, task);
   if ((result.state !== "ready" && result.state !== "blocked") || result.version !== version + 1) throw new CommandCenterError(200, "invalid_response");
   return result;
 }

@@ -9,7 +9,7 @@ import {Button} from "@/components/ui/button";
 import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import * as Backend from "@/backend/CommandCenterBackend";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "@/lib/command-center";
-import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
+import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
@@ -146,11 +146,26 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   const pendingCancel = task.state === "cancel_requested";
   const canRetry = task.state === "failed_retryable";
   const canReassign = (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
+  const canUpdateDeps = (task.state === "ready" || task.state === "blocked") && (project.state ?? "active") === "active";
   const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && task.artifact_version > 0 && Boolean(task.artifact_hash);
+  const initialGates = React.useMemo<DependencyGate[]>(
+    () => (graph?.dependencies || []).filter((edge) => edge.task_id === task.id).map((edge) => ({depends_on: edge.depends_on, condition: edge.condition || "on_completed"})),
+    [graph, task.id],
+  );
+  const [gates, setGates] = React.useState<DependencyGate[]>(initialGates);
+  const [newDepID, setNewDepID] = React.useState("");
+  const [newDepCondition, setNewDepCondition] = React.useState<DependencyCondition>("on_completed");
+  React.useEffect(() => {
+    setGates(initialGates);
+    setNewDepID("");
+    setNewDepCondition("on_completed");
+  }, [initialGates, task.id, task.version]);
   if (task.state === "draft") {
     return <DraftTaskPanel key={`${task.id}:${task.version}`} organization={organization} project={project} task={task} graph={graph} disabled={disabled || (project.state ?? "active") !== "active"} l={l} onDone={onDone} />;
   }
-  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign)) {return null;}
+  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign && !canUpdateDeps)) {return null;}
+  const candidateDeps = (graph?.tasks || []).filter((candidate) => candidate.id !== task.id && candidate.state !== "draft" && !gates.some((g) => g.depends_on === candidate.id));
+  const selectedDepID = candidateDeps.some((candidate) => candidate.id === newDepID) ? newDepID : (candidateDeps[0]?.id || "");
   const cascadeCancelCount = graph && (active || pendingCancel) ? countCascadeCancelDependents(task.id, graph) : 0;
   const key = (kind: string) => `workbench-task:${project.id}:${task.id}:${task.version}:${kind}:${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
   const run = async (action: () => Promise<unknown>) => {
@@ -172,6 +187,22 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
       {canReassign && <Button size="sm" variant="outline" disabled={busy || !reason.trim() || !targetActor} onClick={() => run(() => Backend.reassignTask(organization, project.id, task.id, task.version, targetActor, reason, key("reassign")))}>{l("Reassign", "人工转派")}</Button>}
       {active && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.deferTaskOnQuota(organization, project.id, task.id, task.version, reason.trim() || "quota exhausted", key("defer-quota")))}>{l("Defer on quota", "按配额退回就绪")}</Button>}
     </div>
+    {canUpdateDeps && <details className="rounded border bg-background/60 p-2 text-xs">
+      <summary className="cursor-pointer font-medium">{l("Runtime dependencies", "运行期依赖调整")}</summary>
+      <div className="mt-2 space-y-2">
+        <p className="text-[11px] text-muted-foreground">{l("Replace prerequisite gates for this unassigned ready/blocked task. Pre-write cycle detection and gate satisfiability are enforced by the platform.", "调整未认领且处于 ready/blocked 状态的任务依赖。平台会在写入前校验 DAG 无环并重算阻塞状态。")}</p>
+        {gates.length > 0 ? <div className="space-y-1">{gates.map((gate) => <div key={gate.depends_on} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1 text-[11px]">
+          <span className="font-mono">{gate.depends_on} · {gate.condition}</span>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setGates((prev) => prev.filter((item) => item.depends_on !== gate.depends_on))}>{l("Remove", "移除")}</Button>
+        </div>)}</div> : <p className="text-[11px] text-muted-foreground">{l("No prerequisite gates.", "当前无前置依赖。")}</p>}
+        {candidateDeps.length > 0 && <div className="flex flex-wrap items-end gap-2">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted-foreground">{l("Prerequisite task", "前置任务")}<select className={selectClass} value={selectedDepID} disabled={busy} onChange={(event) => setNewDepID(event.target.value)}>{candidateDeps.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.id} · {candidate.title}</option>)}</select></label>
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Gate condition", "条件门")}<select className={selectClass} value={newDepCondition} disabled={busy} onChange={(event) => setNewDepCondition(event.target.value as DependencyCondition)}><option value="on_completed">on_completed</option><option value="on_failed_terminal">on_failed_terminal</option><option value="on_cancelled">on_cancelled</option><option value="on_any_terminal">on_any_terminal</option></select></label>
+          <Button type="button" size="sm" variant="outline" disabled={busy || !selectedDepID} onClick={() => {if (selectedDepID) {setGates((prev) => [...prev, {depends_on: selectedDepID, condition: newDepCondition}]);}}}>{l("Add gate", "添加依赖")}</Button>
+        </div>}
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.updateTaskDependencies(organization, project.id, task.id, task.version, gates, key("deps")))}>{l("Update dependencies", "保存运行期依赖")}</Button>
+      </div>
+    </details>}
     {cascadeCancelCount > 0 && <p role="note" className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">{l(`Irreversible: cancelling this task will cascade-cancel ${formatNumber(cascadeCancelCount)} blocked downstream ${cascadeCancelCount === 1 ? "task" : "tasks"} whose dependency gates cannot be satisfied.`, `不可逆操作：取消此任务将级联取消 ${formatNumber(cascadeCancelCount)} 个依赖条件无法再满足的等待下游任务。`)}</p>}
     {Boolean(error) && <ErrorNotice error={error} l={l} />}
   </div>;
