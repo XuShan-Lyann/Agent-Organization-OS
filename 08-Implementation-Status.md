@@ -723,6 +723,12 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **FR-045 v1 Web/PWA 交付范围决策**：新增 [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 并登记于 [docs/adr/README.md](docs/adr/README.md) 与 [ROADMAP.md](ROADMAP.md)，正式确认 v1 交互界面仅交付 Web/PWA（共用 `/v1/` API、权限模型与跨设备投递指针），`clients/desktop` 与 `clients/mobile` 作为零依赖 TypeScript 共享 API/深链接骨架保留，不打包原生壳；关闭 `ROADMAP.md` 门禁 #1。
 - **本地实测与待验证边界**：先写后测 `TestTenantPolicyArtifactPublishDenyBudgetAndRateLimit` 与 `TestAutoRecoverySchedulerCooldownRetryableHandoffAndLifecycleSafety` 等 6/6 PASS（`15.611s`）；`gofmt -w`、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1`（**889 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `173.885s`、`routers` `12.803s`、`sdk/adapter` `10.451s`、`tools/ccrelease-evidence` `0.978s`）、`go run ./sdk/conformance/runner`（`typescript_steps:8, python_steps:8, idempotent:true`）、Web **153/153 PASS**（`14.25s`）及 `clients/desktop`（2/2 + `tsc`）、`clients/mobile`（2/2 + `tsc`）全部退出 0。新提交待推送由目标分支四流远程复验（含 Linux `-race`），原始 ZIP 字节核验、`FR-051` 低权限 OS/容器/SSH 隔离、真机/屏幕阅读器与实模评估门禁仍开放。
 
+## 3.75 `dc6345f6` 浏览器偶发点击竞态定位与稳定性修复（2026-12-06）
+
+- **`dc6345f6` 远程运行观测**：推送 `dc6345f6328ad1cb20f41dad60297565142b4c1c11189da4d1c7d7c9a580f692` 后，`Build`（`47649025722`，含 Linux `-race` 等 5 个必需 job）、`sdk-conformance`（`47649025698`）与 `dependency-audit`（`47649025669`）均 `completed / success`；`Command Center browser acceptance`（`47649025668`，Job `146080561197`）在 `Render all three browser viewports` 失败（`19s`）。
+- **根因复现与修复**：本机 Edge 连续复跑 `TestCommandCenterResponsivePanelsInBrowser -count=2` 复现该偶发超时（分别在 `responsive_test.go:285` 与 `:279`）：`IDE Workspace` 等分区切换/展开时引起页面高度重排，使 `chromedp.Click` 鼠标坐标偶发点空。将 [responsive_test.go](internal/commandcenter/browsertest/responsive_test.go) 中 `IDE Workspace`/`Replay`/`Observability`/`Settings` 切换及 `IDE panel filter` 按钮激活统一改为 `WaitVisible + Focus + KeyEvent(kb.Enter)` 键盘触发。
+- **修复后压测**：`gofmt -w`、`go vet ./internal/commandcenter/browsertest` 与本机 Edge `TestCommandCenterResponsivePanelsInBrowser -count=5`（5 轮共 15 次视口）**5/5 全部 PASS**（总耗时 `69.080s`）。待推送触发新候选同 SHA 四流远程复验。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

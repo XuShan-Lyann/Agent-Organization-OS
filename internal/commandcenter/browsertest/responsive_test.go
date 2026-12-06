@@ -275,16 +275,19 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			// These sections are hydrated through the production REST client and
 			// must render populated synthetic content, not just empty cards.
 			for _, panel := range []struct{ suffix, content string }{{"workspace", "IDE multi-panel workbench"}, {"replay", "Reconstructed task states"}, {"observability", "fixture.execution"}} {
-				run(chromedp.Click(`nav[aria-label="Project sections"] button[aria-controls$="-`+panel.suffix+`"]`, chromedp.ByQuery))
+				panelBtn := `nav[aria-label="Project sections"] button[aria-controls$="-` + panel.suffix + `"]`
+				run(chromedp.WaitVisible(panelBtn, chromedp.ByQuery), chromedp.Focus(panelBtn, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
 				wait(fmt.Sprintf(`document.querySelector('section[id$="-%s"]:not([hidden])')?.innerText.includes(%q)`, panel.suffix, panel.content))
 				switch panel.suffix {
 				case "workspace":
 					wait(`(() => { const s = document.querySelector('section[id$="-workspace"]:not([hidden])'); return !!s && s.innerText.includes('Synthetic read-only handoff checkpoint') && s.innerText.includes('mock-local') && s.innerText.includes('fixture verification output line 1') && s.innerText.includes('33333333'); })()`)
 					checkLayout()
-					run(chromedp.Click(`//section[contains(@id, '-workspace') and not(@hidden)]//div[@role='group' and @aria-label='IDE panel filter']//button[normalize-space(.)='Scoped files & artifacts']`, chromedp.BySearch))
+					scopedBtn := `//section[contains(@id, '-workspace') and not(@hidden)]//div[@role='group' and @aria-label='IDE panel filter']//button[normalize-space(.)='Scoped files & artifacts']`
+					run(chromedp.WaitVisible(scopedBtn, chromedp.BySearch), chromedp.Focus(scopedBtn, chromedp.BySearch), chromedp.KeyEvent(kb.Enter))
 					wait(`(() => { const s = document.querySelector('section[id$="-workspace"]:not([hidden])'); return !!s && !!s.querySelector('section[aria-label="Scoped files & artifacts"]') && !s.querySelector('section[aria-label="Runtime console"]'); })()`)
 					checkLayout()
-					run(chromedp.Click(`//section[contains(@id, '-workspace') and not(@hidden)]//div[@role='group' and @aria-label='IDE panel filter']//button[normalize-space(.)='All panes']`, chromedp.BySearch))
+					allPanesBtn := `//section[contains(@id, '-workspace') and not(@hidden)]//div[@role='group' and @aria-label='IDE panel filter']//button[normalize-space(.)='All panes']`
+					run(chromedp.WaitVisible(allPanesBtn, chromedp.BySearch), chromedp.Focus(allPanesBtn, chromedp.BySearch), chromedp.KeyEvent(kb.Enter))
 					wait(`(() => { const s = document.querySelector('section[id$="-workspace"]:not([hidden])'); return !!s && !!s.querySelector('section[aria-label="Runtime console"]'); })()`)
 				case "replay":
 					wait(`document.querySelector('section[id$="-replay"]').innerText.includes('Editorial review')`)
@@ -295,7 +298,8 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			}
 			run(chromedp.KeyEvent(kb.End))
 			wait(`document.activeElement?.textContent === 'Overview' && document.activeElement.getAttribute('aria-pressed') === 'true'`)
-			run(chromedp.Click(`nav[aria-label="Workspace sections"] button[aria-controls$="-settings"]`, chromedp.ByQuery))
+			settingsBtn := `nav[aria-label="Workspace sections"] button[aria-controls$="-settings"]`
+			run(chromedp.WaitVisible(settingsBtn, chromedp.ByQuery), chromedp.Focus(settingsBtn, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
 			wait(`(() => { const s = document.querySelector('section[id$="-settings"]:not([hidden])'); return !!s && s.innerText.includes('Fixture phone') && s.innerText.includes('Editorial review') && s.innerText.includes('Planning team matrix (FR-025)') && s.innerText.includes('Core planning') && s.innerText.includes('Available for planning') && s.innerText.includes('cap-create') && s.innerText.includes('prop-cap-1'); })()`)
 			checkLayout()
 			// Switch between a populated and a genuinely empty device. The
