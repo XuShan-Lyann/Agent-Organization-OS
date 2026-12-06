@@ -881,7 +881,13 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 
 - **TDD 与实现**：`internal/commandcenter/policy_engine.go`（`PolicyEvalContext.SkipRate`）与 `task_draft.go` / `store.go`（`Store.evaluateTaskCreatePolicyTx`）使 `EditDraftTask`（按修改后预算）和 `PublishDraftTask`（在 `reserveNewTask` 前按 `task.Budget`）均重验 `PolicyActionTaskCreate` 的 `deny` 与 `MaxBudgetCents` 约束，同时通过 `SkipRate: true` 保证单任务草稿创建-编辑-发布在同分钟只占用 `CreateTask` 的一次速率配额。
 - **实测证据**：新增 `TestDraftEditAndPublishEnforceTaskCreateTenantPolicy`；实现前在越限编辑校验 FAIL（实返回 `<nil>`），实现后 `go test ./internal/commandcenter -run '^TestDraft|^TestTenantPolicy' -count=1 -v` **6/6 PASS**（`8.511s`）。全仓 `gofmt -l internal/commandcenter` 无差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（`internal/commandcenter` `129.137s`、`routers` `11.839s`、`sdk/adapter` `7.423s`、`tools/ccrace-evidence` `0.746s`、`tools/ccrelease-evidence` `0.851s` 等全包 PASS）与 `git diff --check` 全部退出 0。
-- **待复验**：本次改动尚待提交并推送至 `agent-organization-os/main` 执行 Linux `-race` 与四流同 SHA 远程验收；外部发布门禁不变。
+- **远程进展（`37068d37`）与本轮待复验**：`37068d377ed0df0eda7974ecac7f75d69f75f935b64f46fdc0eef005ce9730c2` 推送 `agent-organization-os/main` 后实测 `Command Center browser acceptance`（`47602973440`）、`sdk-conformance`（`47602973538`）与 `dependency-audit`（`47602973518`）三流 `success`；`Build`（`47602973396`）最终完成态与 `v2` 清单因未认证 GitHub REST API 达到速率上限未能拉取。
+
+## 3.55 `VerifyTask` `AdapterCheck` 策略拦截与全仓回归（2026-12-06）
+
+- **TDD 与实现**：`internal/commandcenter/verifier.go` 的 `VerifyTask` 在通过 `checkAdapterAdmissible`、`planAdapter`、白名单程序与 `validateExecutionArgv` 检查后调用 `evaluateTenantPolicyTx(..., PolicyActionExecutionStart, PolicyEvalContext{BudgetCents: t.Budget, AdapterKind: adapter.Kind})`，并在 `precheck` 结束时无条件提交事务，使非订阅适配器的共享速率配额与订阅准入一并持久提交；前置检查失败仍回滚、已完成的幂等重放直接返回原记录且不耗配额。
+- **实测证据**：新增 `TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy`；修改前在超预算拒绝断言 FAIL（实返回 `<nil>`），修改后 `go test ./internal/commandcenter -run '^TestVerifier|^TestTenantPolicy|^TestDraft' -count=1 -v` **13/13 PASS**（`14.325s`）。全仓 `gofmt -l internal/commandcenter` 无差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（`internal/commandcenter` `129.434s`、`routers` `12.025s`、`sdk/adapter` `6.924s`、`sdk/conformance/runner` `1.155s`、`tools/ccrace-evidence` `0.714s`、`tools/ccrelease-evidence` `0.985s` 等全包 PASS）与 `git diff --check` 全部退出 0。
+- **仍待复验**：本次 `VerifyTask` 策略加固待提交并推送触发远程 Linux `-race` 与四流 CI；外部发布门禁不变。
 
 ## 4. 仍属集成层的测试
 

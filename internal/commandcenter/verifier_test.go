@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustVerification(t *testing.T) func(VerificationRecord, error) VerificationRecord {
@@ -517,5 +518,137 @@ func TestVerifierHTTPAndSchemaMigrationFromVersion21(t *testing.T) {
 	}
 	if !allowed[http.MethodPost+" "+"/v1/projects/{project}/tasks/{task}/verify"] {
 		t.Fatal("verify route is not host-allowlisted")
+	}
+}
+
+func TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy(t *testing.T) {
+	s := setup(t)
+	now := time.Unix(1_700_000_000, 0)
+	s.now = func() time.Time { return now }
+
+	root := t.TempDir()
+	program := filepath.Join(root, "helper"+executableSuffix())
+	copyFile(t, helperProgram(t), program)
+	adapter, err := s.RegisterAdapter(ctx, operator, "ver-pol-adp", DefaultWorkspace, NewAdapter{
+		ID:           "local-ver-pol",
+		Kind:         AdapterLocal,
+		Version:      "test-1",
+		Capabilities: localCapabilities(),
+		Local:        &LocalAdapterConfig{Root: root, Programs: []string{program}},
+	})
+	adapter = must(t, adapter, err)
+	adapter = checkHealth(t, s, "ver-pol-health", adapter.ID)
+
+	spec := &VerifierSpec{
+		AdapterCheck: &VerifierAdapterCheck{
+			AdapterID:           adapter.ID,
+			Argv:                []string{program, "echo", "policy-check-ok"},
+			ExpectedExitCode:    0,
+			RequiredOutputTerms: []string{"policy-check-ok"},
+		},
+	}
+	lowTask := mustTask(t)(s.CreateTask(ctx, operator, "ver-pol-low", "demo", NewTask{
+		ID: "ver-pol-low", Title: "Low budget", Objective: "Check", Acceptance: "Exit 0", Budget: 5, Verifier: spec,
+	}))
+	lowSubmitted := submitCustomResult(t, s, "ver-pol-low-sub", start(t, s, lowTask), []byte("ok"), "done")
+
+	highTask := mustTask(t)(s.CreateTask(ctx, operator, "ver-pol-high", "demo", NewTask{
+		ID: "ver-pol-high", Title: "High budget", Objective: "Check", Acceptance: "Exit 0", Budget: 50, Verifier: spec,
+	}))
+	highSubmitted := submitCustomResult(t, s, "ver-pol-high-sub", start(t, s, highTask), []byte("ok"), "done")
+
+	// Restrict execution.start to local adapters, budget <= 10, max 1/min.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-ver-exec-1", NewTenantPolicy{
+		ID:                  "pol-ver-exec",
+		WorkspaceID:         DefaultWorkspace,
+		Action:              PolicyActionExecutionStart,
+		Effect:              PolicyEffectAllow,
+		MaxBudgetCents:      10,
+		MaxRatePerMinute:    1,
+		AllowedAdapterKinds: []AdapterKind{AdapterLocal},
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy: %v", err)
+	}
+
+	// Over-budget task verification must be denied without consuming rate quota.
+	_, err = s.VerifyTask(ctx, operator, "verify-high-blocked", "demo", highTask.ID, VerifyTaskInput{
+		Version:         highSubmitted.Version,
+		ArtifactVersion: highSubmitted.ArtifactVersion,
+		ArtifactHash:    highSubmitted.ArtifactHash,
+	})
+	requireError(t, err, ErrDenied)
+
+	// In-policy verification runs and consumes 1 rate slot in cc_shared_rate_quota.
+	rec1 := mustVerification(t)(s.VerifyTask(ctx, operator, "verify-low-1", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	}))
+	if !rec1.Passed {
+		t.Fatalf("expected low-budget verification pass, got %+v", rec1)
+	}
+
+	// Exact idempotent replay returns stored verification without failing rate limit.
+	replay := mustVerification(t)(s.VerifyTask(ctx, operator, "verify-low-1", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	}))
+	if replay.ID != rec1.ID {
+		t.Fatalf("replay ID=%q want=%q", replay.ID, rec1.ID)
+	}
+
+	// Fresh verification within same minute window hits persisted rate limit.
+	_, err = s.VerifyTask(ctx, operator, "verify-low-rate-limited", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	})
+	requireError(t, err, ErrDenied)
+
+	// Next window admits if kind matches, and blocks when AllowedAdapterKinds excludes local.
+	now = now.Add(61 * time.Second)
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-ver-exec-ssh", NewTenantPolicy{
+		ID:                  "pol-ver-exec",
+		WorkspaceID:         DefaultWorkspace,
+		Action:              PolicyActionExecutionStart,
+		Effect:              PolicyEffectAllow,
+		MaxBudgetCents:      10,
+		MaxRatePerMinute:    1,
+		AllowedAdapterKinds: []AdapterKind{AdapterSSH},
+		Version:             1,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy ssh-only: %v", err)
+	}
+	_, err = s.VerifyTask(ctx, operator, "verify-low-kind-blocked", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	})
+	requireError(t, err, ErrDenied)
+
+	// Explicit deny blocks fresh AdapterCheck while preserving prior idempotent replays.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-ver-exec-deny", NewTenantPolicy{
+		ID:          "pol-ver-exec",
+		WorkspaceID: DefaultWorkspace,
+		Action:      PolicyActionExecutionStart,
+		Effect:      PolicyEffectDeny,
+		Version:     2,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy deny: %v", err)
+	}
+	_, err = s.VerifyTask(ctx, operator, "verify-low-denied", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	})
+	requireError(t, err, ErrDenied)
+	replayAfterDeny := mustVerification(t)(s.VerifyTask(ctx, operator, "verify-low-1", "demo", lowTask.ID, VerifyTaskInput{
+		Version:         lowSubmitted.Version,
+		ArtifactVersion: lowSubmitted.ArtifactVersion,
+		ArtifactHash:    lowSubmitted.ArtifactHash,
+	}))
+	if replayAfterDeny.ID != rec1.ID {
+		t.Fatalf("replayAfterDeny ID=%q want=%q", replayAfterDeny.ID, rec1.ID)
 	}
 }

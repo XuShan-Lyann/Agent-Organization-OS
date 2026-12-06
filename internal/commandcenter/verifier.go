@@ -380,6 +380,12 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 					return precheck{}, ErrDenied
 				}
 			}
+			if err := evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionExecutionStart, PolicyEvalContext{
+				BudgetCents: t.Budget,
+				AdapterKind: adapter.Kind,
+			}); err != nil {
+				return precheck{}, err
+			}
 			verifID, err := newID()
 			if err != nil {
 				return precheck{}, err
@@ -402,9 +408,9 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 				if err != nil {
 					return precheck{}, err
 				}
-				if err := tx.Commit(); err != nil {
-					return precheck{}, err
-				}
+			}
+			if err := tx.Commit(); err != nil {
+				return precheck{}, err
 			}
 			out.adapter = adapter
 			out.plan = plan

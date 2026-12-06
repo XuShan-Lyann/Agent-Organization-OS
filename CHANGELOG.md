@@ -9,6 +9,13 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Enforced `PolicyActionExecutionStart` (`execution.start`) tenant policies
+  (budget ceiling, allowed adapter kinds, deny, and cross-replica rate quota)
+  in `VerifyTask` before `AdapterCheck` execution (`internal/commandcenter/verifier.go`),
+  committing `precheck` unconditionally after validation so shared rate quotas
+  persist even for non-subscription adapters while keeping completed replays
+  unaffected (`TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy`, 13/13
+  targeted and full `-tags skipCi` Go regression PASS; `docs/testing.md` §3.55).
 - Enforced `PolicyActionTaskCreate` (`deny` and `MaxBudgetCents`) during both
   `EditDraftTask` and `PublishDraftTask` before budget reservation via shared
   `evaluateTaskCreatePolicyTx` and `PolicyEvalContext.SkipRate` (`internal/commandcenter/task_draft.go`,

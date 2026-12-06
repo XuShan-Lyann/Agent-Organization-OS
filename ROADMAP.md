@@ -285,13 +285,23 @@ for the conditional compatibility result.
 
 ## Verification snapshot at 2026-12-06
 
+- **Verifier `AdapterCheck` `execution.start` policy enforcement (`docs/testing.md` §3.55)**:
+  `VerifyTask` (`internal/commandcenter/verifier.go`) now evaluates `PolicyActionExecutionStart`
+  against task budget, adapter kind, deny, and cross-replica rate quota before
+  launching external `AdapterCheck` processes and commits `precheck` unconditionally
+  so rate quotas persist for non-subscription adapters (`TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy`,
+  `13/13 PASS`, plus full Go `build`/`vet`/`unsafeptr`/`-tags skipCi` regression with
+  `internal/commandcenter` `129.434s`). Pending commit, push, and fresh same-SHA CI.
 - **Draft edit/publish policy re-validation (`docs/testing.md` §3.54)**:
   `EditDraftTask` and `PublishDraftTask` now re-check `PolicyActionTaskCreate`
   (`deny` and `MaxBudgetCents`, using `PolicyEvalContext.SkipRate` so edits and
   publication do not double-charge creation rate limits), backed by
   `TestDraftEditAndPublishEnforceTaskCreateTenantPolicy` (`6/6 PASS`) and full
   Go `build`/`vet`/`unsafeptr`/`-tags skipCi` regression (`internal/commandcenter`
-  `129.137s`). Pending commit, push, and fresh same-SHA CI.
+  `129.137s`). Pushing `37068d37` to `agent-organization-os/main` verified
+  `Command Center browser acceptance` (`47602973440`), `sdk-conformance`
+  (`47602973538`), and `dependency-audit` (`47602973518`) as `success`; final `Build`
+  (`47602973396`) status was not retrieved due to unauthenticated GitHub REST rate limits.
 - **Webhook delivery tenant policy enforcement (`docs/testing.md` §3.53)**:
   Based on `2c52a4d0`, `PolicyActionWebhookDeliver` (`webhook.deliver`) is enforced
   in `beginWebhookDelivery` (`enforceWebhookPolicyTx`), checking workspace/tenant
