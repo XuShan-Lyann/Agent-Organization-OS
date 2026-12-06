@@ -886,6 +886,50 @@ test("responsive fixture serves populated Phase 5 records through the real clien
   }
 });
 
+test("responsive fixture serves populated Phase 7 governance, team matrix, and IDE workspace records and stays read-only", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const originalFetch = globalThis.fetch;
+  try {
+    const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
+    const Backend = await server.ssrLoadModule("/src/backend/CommandCenterBackend.ts");
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid");
+    const org = "sample-org";
+    const [workspace] = await Backend.workspaces(org);
+    const [project] = await Backend.projects(org);
+    const policies = await Backend.tenantPolicies(org, workspace.id);
+    assert.equal(policies.length, 1);
+    assert.equal(policies[0].id, "cap-create");
+    assert.equal(policies[0].action, "task.create");
+    const proposals = await Backend.orgProposals(org, workspace.id);
+    assert.equal(proposals.length, 1);
+    assert.equal(proposals[0].id, "prop-cap-1");
+    assert.equal(proposals[0].status, "pending");
+    const matrix = await Backend.teamMatrix(org, workspace.id);
+    assert.equal(matrix.authority, "human_planning_non_authoritative");
+    assert.equal(matrix.side_effects, false);
+    assert.equal(matrix.teams[0].id, "core-team");
+    assert.equal(matrix.assignments[0].available_for_planning, true);
+    const ide = await Backend.ideWorkspace(org, project.id, "review");
+    assert.equal(ide.side_effects, false);
+    assert.equal(ide.task_id, "review");
+    assert.equal(ide.scoped_artifacts.length, 1);
+    assert.equal(ide.scoped_artifacts[0].hash.length, 64);
+    assert.equal(ide.adapters.length, 1);
+    assert.equal(ide.adapters[0].id, "mock-local");
+    assert.equal(ide.executions.length, 1);
+    assert.equal(ide.executions[0].task_id, "review");
+    assert.equal(ide.harness_handoffs.length, 1);
+    assert.equal(ide.harness_handoffs[0].id, "handoff-1");
+    assert.equal((await fetch(`/api/command-center/v1/workspaces/${workspace.id}/policies`, {method: "POST"})).status, 403);
+    assert.equal((await fetch(`/api/command-center/v1/workspaces/${workspace.id}/proposals`, {method: "POST"})).status, 403);
+    assert.equal((await fetch(`/api/command-center/v1/workspaces/${workspace.id}/teams`, {method: "POST"})).status, 403);
+    assert.equal((await fetch(`/api/command-center/v1/projects/${project.id}/tasks/review/harness-handoff`, {method: "POST"})).status, 403);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await server.close();
+  }
+});
+
 test("Opt-in attention fixture exposes an unavailable pointer without inventing a task record", async () => {
   const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
   const originalFetch = globalThis.fetch;

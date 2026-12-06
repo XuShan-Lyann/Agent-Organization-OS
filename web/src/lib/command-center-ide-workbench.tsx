@@ -102,7 +102,7 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
               {l("Context & DAG", "上下文与图")}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-3 text-xs">
+          <CardContent className="min-w-0 space-y-3 text-xs">
             <div className="flex flex-wrap gap-1.5">
               {tasks.map((t) => (
                 <Button key={t.id} size="sm" type="button" variant={activeTask?.id === t.id ? "secondary" : "outline"} onClick={() => onSelectTask(t.id)}>
@@ -111,20 +111,20 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
                 </Button>
               ))}
             </div>
-            {activeTask ? <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5">
+            {activeTask ? <div className="min-w-0 space-y-1.5 rounded-md border bg-muted/20 p-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium">{activeTask.title}</span>
-                <span className="font-mono text-[10px] text-muted-foreground">v{activeTask.version} · {activeTask.claimant || activeTask.assigned_claimant || l("unassigned", "未认领")}</span>
+                <span className="break-all font-mono text-[10px] text-muted-foreground">v{activeTask.version} · {activeTask.claimant || activeTask.assigned_claimant || l("unassigned", "未认领")}</span>
               </div>
-              <p className="text-muted-foreground">{activeTask.objective}</p>
-              <p className="text-[11px] text-muted-foreground">{l("Acceptance:", "验收标准：")} {activeTask.acceptance}</p>
+              <p className="break-words text-muted-foreground">{activeTask.objective}</p>
+              <p className="break-words text-[11px] text-muted-foreground">{l("Acceptance:", "验收标准：")} {activeTask.acceptance}</p>
             </div> : <p className="text-muted-foreground">{l("No task selected.", "暂无选中任务。")}</p>}
-            {handoffs.length > 0 && <div className="space-y-1">
+            {handoffs.length > 0 && <div className="min-w-0 space-y-1">
               <p className="text-[11px] font-medium text-muted-foreground">{l("Cross-harness handoff checkpoints", "跨 Harness 交接检查点")}</p>
               {handoffs.map((h) => (
-                <div key={h.id} className="rounded border px-2 py-1.5 text-[11px]">
-                  <span className="font-mono">{h.from_actor || "—"} ({h.from_adapter_id || "—"}) → {h.to_actor} ({h.to_adapter_id})</span>
-                  <span className="ml-2 text-muted-foreground">v{h.task_version} · {h.reason}</span>
+                <div key={h.id} className="min-w-0 rounded border px-2 py-1.5 text-[11px]">
+                  <span className="break-all font-mono">{h.from_actor || "—"} ({h.from_adapter_id || "—"}) → {h.to_actor} ({h.to_adapter_id})</span>
+                  <span className="ml-2 break-words text-muted-foreground">v{h.task_version} · {h.reason}</span>
                 </div>
               ))}
             </div>}
@@ -140,14 +140,14 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
               {l("Scoped files & artifacts", "受限产物与文件")}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2 text-xs">
+          <CardContent className="min-w-0 space-y-2 text-xs">
             <p className="text-[11px] text-muted-foreground">{l("Immutable artifact versions and SHA-256 hashes scoped to this project. Host filesystem reads are disabled by platform policy.", "仅展示该项目作用域内的不可变成果版本与 SHA-256 摘要，禁止直接读取宿主机任意路径。")}</p>
             {artifacts.length === 0 ? <p className="text-muted-foreground">{l("No immutable artifacts recorded for this scope.", "当前作用域尚未上传不可变产物。")}</p> : (
-              <div className="max-h-60 space-y-1.5 overflow-y-auto">
+              <div className="max-h-60 min-w-0 space-y-1.5 overflow-y-auto">
                 {artifacts.map((art) => (
-                  <div key={`${art.task_id}:${art.version}`} className="rounded border p-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-medium">{art.task_id} · v{art.version}</span>
+                  <div key={`${art.task_id}:${art.version}`} className="min-w-0 rounded border p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="break-all font-mono font-medium">{art.task_id} · v{art.version}</span>
                       <span className="text-[10px] text-muted-foreground">{art.size} B · {art.content_type}</span>
                     </div>
                     <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">{art.hash}</p>
@@ -167,13 +167,13 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
               {l("Session transcript", "会话转录")}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2 text-xs">
+          <CardContent className="min-w-0 space-y-2 text-xs">
             {transcripts.length === 0 ? <p className="text-muted-foreground">{l("No transcript messages recorded.", "暂无会话转录消息。")}</p> : (
-              <div className="max-h-64 space-y-1.5 overflow-y-auto">
+              <div className="max-h-64 min-w-0 space-y-1.5 overflow-y-auto">
                 {transcripts.map((msg) => (
-                  <div key={msg.message_id} className="rounded border p-2">
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                      <span className="font-mono">{msg.actor.id} ({msg.actor.type}) · #{msg.sequence}</span>
+                  <div key={msg.message_id} className="min-w-0 rounded border p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                      <span className="break-all font-mono">{msg.actor.id} ({msg.actor.type}) · #{msg.sequence}</span>
                       <span>{msg.message_type}</span>
                     </div>
                     <p className="mt-1 break-words">{(msg.redacted_at ?? 0) > 0 ? l("[Redacted message body]", "[正文已脱敏]") : (msg.text || l("[Structured message]", "[结构化消息]"))}</p>
@@ -193,18 +193,18 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
               {l("Runtime console", "执行控制台")}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-3 text-xs">
+          <CardContent className="min-w-0 space-y-3 text-xs">
             <div className="flex flex-wrap gap-1.5">
               {adapters.length === 0 ? <p className="text-muted-foreground">{l("No adapters registered in this workspace.", "当前工作区尚未注册运行时适配器。")}</p> : adapters.map((adp) => (
-                <Badge key={adp.id} variant="outline">{adp.id} · {adp.kind} ({adp.health || "unknown"})</Badge>
+                <Badge key={adp.id} variant="outline" className="max-w-full break-all">{adp.id} · {adp.kind} ({adp.health || "unknown"})</Badge>
               ))}
             </div>
             {executions.length === 0 ? <p className="text-muted-foreground">{l("No recent executions recorded.", "暂无受控执行记录。")}</p> : (
-              <div className="max-h-56 space-y-1.5 overflow-y-auto">
+              <div className="max-h-56 min-w-0 space-y-1.5 overflow-y-auto">
                 {executions.map((ex) => (
-                  <div key={ex.id} className="rounded border bg-muted/20 p-2">
-                    <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
-                      <span>{ex.task_id} · {ex.adapter_id}</span>
+                  <div key={ex.id} className="min-w-0 rounded border bg-muted/20 p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                      <span className="break-all">{ex.task_id} · {ex.adapter_id}</span>
                       <Badge variant="outline" className="text-[10px]">{ex.state}</Badge>
                     </div>
                     {ex.output && <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] text-muted-foreground">{ex.output}</pre>}

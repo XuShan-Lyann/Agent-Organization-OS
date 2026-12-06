@@ -5,7 +5,7 @@
 // production build. All data comes from local synthetic records; it must not
 // contact a configured backend, issue mutations, or open a runtime stream.
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "../src/lib/command-center-demo";
-import type {Attention, Device, DeviceDeliveries, MetricExport, ProjectCapabilityReport, RecoveryEvidencePoint, Replay, ReplayState, TraceExport, WorkspaceNotifications} from "../src/lib/command-center";
+import type {Attention, Device, DeviceDeliveries, HarnessHandoffRecord, IDEAdapterSummary, IDEArtifactRef, IDEExecutionSummary, MetricExport, OrgProposal, ProjectCapabilityReport, RecoveryEvidencePoint, Replay, ReplayState, TenantPolicy, TraceExport, WorkspaceNotifications} from "../src/lib/command-center";
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json"}});
 const prefix = "/api/command-center/v1";
@@ -87,6 +87,102 @@ const capabilityReport: ProjectCapabilityReport = {
   agents: [],
   advisories: [{code: "insufficient_sample", severity: "info", subject_id: demoProject.id, message: "Only 1 terminal task recorded in fixture", requires_human_approval: true}],
 };
+const tenantPolicies: TenantPolicy[] = [{
+  tenant_id: "sample-org",
+  id: "cap-create",
+  workspace_id: demoWorkspace.id,
+  action: "task.create",
+  effect: "allow",
+  max_budget_cents: 500,
+  max_rate_per_minute: 10,
+  priority: 10,
+  active: true,
+  version: 1,
+  updated_by: actorID,
+  updated_at: generatedAt,
+}];
+const orgProposals: OrgProposal[] = [{
+  tenant_id: "sample-org",
+  workspace_id: demoWorkspace.id,
+  id: "prop-cap-1",
+  kind: "tenant_policy",
+  project_id: demoProject.id,
+  advisory_code: "insufficient_sample",
+  statistics_version: "openagent.capability-stats/v1",
+  target_id: "cap-create",
+  summary: "Synthetic capability advisory proposal for read-only review",
+  policy: {
+    id: "cap-create",
+    workspace_id: demoWorkspace.id,
+    action: "task.create",
+    effect: "allow",
+    max_budget_cents: 500,
+    max_rate_per_minute: 10,
+    active: true,
+  },
+  evidence_refs: [`stats:${demoProject.id}`],
+  status: "pending",
+  version: 1,
+  proposed_by: actorID,
+  created_at: generatedAt,
+}];
+const ideArtifacts: IDEArtifactRef[] = [{
+  task_id: "review",
+  version: 2,
+  hash: "3".repeat(64),
+  size: 128,
+  content_type: "text/markdown",
+  created_at: generatedAt,
+}];
+const ideAdapters: IDEAdapterSummary[] = [{
+  id: "mock-local",
+  kind: "mock",
+  version: "1.0.0",
+  health: "healthy",
+  active: true,
+}];
+const ideExecutions: IDEExecutionSummary[] = [{
+  id: "exec-1",
+  task_id: "review",
+  adapter_id: "mock-local",
+  state: "succeeded",
+  exit_code: 0,
+  output: "fixture verification output line 1\nfixture verification output line 2",
+  duration_ms: 42,
+  created_at: generatedAt,
+  finished_at: generatedAt + 1,
+}];
+const ideHandoffs: HarnessHandoffRecord[] = [{
+  tenant_id: "sample-org",
+  project_id: demoProject.id,
+  task_id: "review",
+  id: "handoff-1",
+  from_actor: "sample-researcher",
+  from_adapter_id: "mock-local",
+  to_actor: "sample-editor",
+  to_adapter_id: "mock-backup",
+  prior_state: "awaiting_review",
+  reason: "Synthetic read-only handoff checkpoint",
+  control_lease_cleared: false,
+  checkpoint: {
+    schema_version: "openagent.recovery-evidence/v1",
+    project_id: demoProject.id,
+    task_id: "review",
+    side_effects: false,
+    authority: "diagnostic_only_non_authoritative",
+    task_state: "awaiting_review",
+    task_version: 8,
+    artifact_version: 2,
+    artifact_hash: "3".repeat(64),
+    verified: false,
+    control_held: false,
+    quota_deferred: false,
+    audit_refs: ["demo-event-5"],
+  },
+  task_version: 8,
+  created_by: actorID,
+  created_at: generatedAt,
+}];
 
 function fixtureReplay(query: URLSearchParams): Replay {
   const task = query.get("task") || undefined;
@@ -128,7 +224,9 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     if (path === `${projectPath}/graph`) {return response(demoSnapshot.graph);}
     if (path === `${workspacePath}/budget`) {return response(demoSnapshot.budget);}
     if (path === `${workspacePath}/agents`) {return response(demoSnapshot.agents);}
-    if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${workspacePath}/policies`, `${workspacePath}/proposals`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
+    if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
+    if (path === `${workspacePath}/policies`) {return response(tenantPolicies);}
+    if (path === `${workspacePath}/proposals`) {return response(orgProposals);}
     if (path === `${workspacePath}/team-matrix`) {
       return response({
         workspace_id: demoWorkspace.id,
@@ -154,11 +252,11 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
         project: demoProject,
         task_id: url.searchParams.get("task") || undefined,
         graph: demoSnapshot.graph,
-        scoped_artifacts: [],
+        scoped_artifacts: ideArtifacts,
         transcripts: demoMessages,
-        adapters: [],
-        executions: [],
-        harness_handoffs: [],
+        adapters: ideAdapters,
+        executions: ideExecutions,
+        harness_handoffs: ideHandoffs,
         side_effects: false,
       });
     }
