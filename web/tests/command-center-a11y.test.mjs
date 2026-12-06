@@ -1099,3 +1099,16 @@ test("IDEWorkbenchPanel exposes multi-panel regions, aria-hidden icons, and Dash
   assert.match(pageSource, /IDEWorkbenchPanel/, "CommandCenterPage must mount IDEWorkbenchPanel");
   assert.match(pageSource, /value:\s*"workspace"/, "Dashboard SectionNavigation must include workspace IDE tab");
 });
+
+test("TeamMatrixPanel exposes semantic headings, decorative icon, live status, non-authoritative notice, and min-w-0 responsive grids", () => {
+  const matrixSource = readFileSync(new URL("../src/lib/command-center-team-matrix.tsx", import.meta.url), "utf8");
+  assert.match(matrixSource, /aria-hidden="true"/, "TeamMatrixPanel decorative icon must be hidden");
+  assert.match(matrixSource, /role="status"\s+aria-live="polite"/, "TeamMatrixPanel must announce loading state politely");
+  assert.match(matrixSource, /Backend\.teamMatrix\(/, "TeamMatrixPanel must read team matrix via Backend.teamMatrix");
+  assert.match(matrixSource, /Backend\.createTeam\(/, "TeamMatrixPanel must support Backend.createTeam");
+  assert.match(matrixSource, /Backend\.updateTeam\(/, "TeamMatrixPanel must support Backend.updateTeam");
+  assert.match(matrixSource, /Backend\.setTeamAssignment\(/, "TeamMatrixPanel must support Backend.setTeamAssignment");
+  assert.match(matrixSource, /min-w-0/, "TeamMatrixPanel grids must constrain narrow viewport width");
+  const pageSource = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  assert.match(pageSource, /TeamMatrixPanel/, "CommandCenterPage must mount TeamMatrixPanel");
+});

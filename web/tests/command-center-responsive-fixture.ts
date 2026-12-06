@@ -129,6 +129,24 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     if (path === `${workspacePath}/budget`) {return response(demoSnapshot.budget);}
     if (path === `${workspacePath}/agents`) {return response(demoSnapshot.agents);}
     if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${workspacePath}/policies`, `${workspacePath}/proposals`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
+    if (path === `${workspacePath}/team-matrix`) {
+      return response({
+        workspace_id: demoWorkspace.id,
+        authority: "human_planning_non_authoritative",
+        side_effects: false,
+        teams: [{
+          tenant_id: "sample-org", workspace_id: demoWorkspace.id, id: "core-team", name: "Core planning",
+          description: "Synthetic planning fixture", active: true, version: 1,
+          created_by: actorID, created_at: generatedAt, updated_at: generatedAt,
+        }],
+        assignments: [{
+          tenant_id: "sample-org", workspace_id: demoWorkspace.id, team_id: "core-team",
+          project_id: demoProject.id, agent_id: demoSnapshot.agents[0]?.id ?? "sample-agent",
+          role_id: "reviewer", active: true, version: 1, updated_by: actorID,
+          updated_at: generatedAt, available_for_planning: true,
+        }],
+      });
+    }
     if (path === `${projectPath}/ide-workspace`) {
       return response({
         protocol_version: "1.0",

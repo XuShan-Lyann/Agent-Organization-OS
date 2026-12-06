@@ -986,6 +986,11 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - **本地 Edge 实机渲染修复**：针对 `8ce7c5d3` 在 `rendered-viewports` 的 `390px` 失败，经 `CHROME_PATH="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" go test -count=1 -v ./internal/commandcenter/browsertest` 复现确认 `settings` 分区触发 `scrollWidth > clientWidth + 1`。为 `WorkspaceGovernancePanel` 与 `IDEWorkbenchPanel` 网格/容器补充 `min-w-0` 并在 `web/tests/command-center-responsive-fixture.ts` 桩定 `/policies`、`/proposals`、`/ide-workspace` 后，本机重跑 **390/768/1280 全 PASS**（`13.66s`：`390px` `1.60s`、`768px` `1.04s`、`1280px` `0.94s`），同步复跑 Web **150/150 PASS**、`typecheck`、`lint` 与 `git diff --check` 全部退出 0。
 - **远程同 SHA 四流 CI 与元数据对账（`7cab1030520a25c92b1d713db7b7b7843f21600be3eb638df4db49627fe72a60`）**：四流全部 push/attempt 1/`completed | success`——`Build` `47633383874`（含 Linux `-race` 与 `Go-Linter`）、`sdk-conformance` `47633383839`、`Command Center browser acceptance` `47633383902`、`dependency-audit` `47633383849`；`node web/scripts/check-command-center-release-metadata.mjs` 返回 `schema: "openagent.release-metadata/v2"`、`metadata_consistent: true`、`artifact_contents_verified: false`（`command-center-race-evidence` `15981217117` / `34617` bytes，`command-center-browser-evidence` `15980806778` / `1026` bytes）。原始 ZIP 本地按字节核验及 OS/SSH 隔离/实机/外部部署门禁仍开放。
 
+### 3.63 `500eb5cc` 远程复核与 Web `TeamMatrixPanel` 回归（2026-12-06）
+
+- **目标分支 `500eb5cc` 实测**：四流均 `completed | success`（`Build` `47634839053`、`sdk-conformance` `47634839048`、`Command Center browser acceptance` `47634839079`、`dependency-audit` `47634839047`），`check-command-center-release-metadata.mjs` 返回 `metadata_consistent: true`、`artifact_contents_verified: false`。
+- **Web `TeamMatrixPanel` 最终编辑后回归**：`npm.cmd --prefix web run test:command-center` **152/152 PASS**（0 FAIL / 0 SKIP）、`typecheck`、`lint`、生产与响应式夹具 Vite 构建全部退出 0；本机 Edge `TestCommandCenterResponsivePanelsInBrowser` **390px（`1.61s`）/ 768px（`0.95s`）/ 1280px（`0.80s`）全部 PASS**（总耗时 `13.70s`）。新提交仍须在推送后取得目标分支同 SHA 远程 CI 复验，原始 ZIP 与外部隔离/真机/实模评估门禁不变。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

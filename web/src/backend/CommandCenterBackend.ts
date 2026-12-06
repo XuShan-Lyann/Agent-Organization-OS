@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, IDEWorkspaceView, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, IDEWorkspaceView, NewOrgProposal, NewTeam, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, SetTeamAssignmentInput, TaskEvidenceDiagnosticRequest, Team, TeamAssignment, TeamMatrix, TenantPolicy, UpdateTeam} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1688,4 +1688,95 @@ export async function ideWorkspace(organization: string, project: string, taskId
     throw new CommandCenterError(200, "invalid_response");
   }
   return result;
+}
+
+export async function workspaceAgents(organization: string, workspace: string, signal?: AbortSignal): Promise<AgentIdentity[]> {
+  const result = await request<AgentIdentity[]>(`${workspacePath(workspace)}/agents`, organization, signal);
+  return checkedArray(result).filter((item) => {
+    if (!item || typeof item.id !== "string" || !item.id || typeof item.name !== "string" || typeof item.active !== "boolean") {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+    return true;
+  });
+}
+
+function checkedTeam(value: Team, workspace: string, expectedID?: string): Team {
+  if (!value || value.workspace_id !== workspace || typeof value.id !== "string" || !value.id ||
+    (expectedID !== undefined && value.id !== expectedID) ||
+    typeof value.name !== "string" || !value.name.trim() ||
+    typeof value.active !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 1 ||
+    !Number.isSafeInteger(value.created_at) || value.created_at <= 0 ||
+    !Number.isSafeInteger(value.updated_at) || value.updated_at <= 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(value.id);
+  return value;
+}
+
+function checkedTeamAssignment(value: TeamAssignment, workspace: string, expectedTeamID?: string): TeamAssignment {
+  if (!value || value.workspace_id !== workspace ||
+    typeof value.team_id !== "string" || !value.team_id ||
+    (expectedTeamID !== undefined && value.team_id !== expectedTeamID) ||
+    typeof value.project_id !== "string" || !value.project_id ||
+    typeof value.agent_id !== "string" || !value.agent_id ||
+    typeof value.role_id !== "string" || !value.role_id ||
+    typeof value.active !== "boolean" || typeof value.available_for_planning !== "boolean" ||
+    !Number.isSafeInteger(value.version) || value.version < 1 ||
+    !Number.isSafeInteger(value.updated_at) || value.updated_at <= 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(value.team_id);
+  pathPart(value.project_id);
+  pathPart(value.agent_id);
+  pathPart(value.role_id);
+  return value;
+}
+
+export async function teamMatrix(organization: string, workspace: string, signal?: AbortSignal): Promise<TeamMatrix> {
+  const result = await request<TeamMatrix>(`${workspacePath(workspace)}/team-matrix`, organization, signal);
+  if (!result || result.workspace_id !== workspace || result.authority !== "human_planning_non_authoritative" || result.side_effects !== false ||
+    !Array.isArray(result.teams) || !Array.isArray(result.assignments)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return {
+    ...result,
+    teams: result.teams.map((item) => checkedTeam(item, workspace)),
+    assignments: result.assignments.map((item) => checkedTeamAssignment(item, workspace)),
+  };
+}
+
+export async function createTeam(organization: string, workspace: string, input: NewTeam, idempotencyKey: string): Promise<Team> {
+  if (!input || !input.id || !input.name.trim()) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(input.id);
+  const result = await request<Team>(`${workspacePath(workspace)}/teams`, organization, undefined, input, idempotencyKey);
+  return checkedTeam(result, workspace, input.id);
+}
+
+export async function updateTeam(organization: string, workspace: string, teamID: string, input: UpdateTeam, idempotencyKey: string): Promise<Team> {
+  if (!input || !Number.isSafeInteger(input.version) || input.version < 1 || !input.name.trim()) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  const result = await request<Team>(`${workspacePath(workspace)}/teams/${pathPart(teamID)}`, organization, undefined, input, idempotencyKey);
+  const validated = checkedTeam(result, workspace, teamID);
+  if (validated.version <= input.version) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return validated;
+}
+
+export async function setTeamAssignment(organization: string, workspace: string, teamID: string, input: SetTeamAssignmentInput, idempotencyKey: string): Promise<TeamAssignment> {
+  if (!input || !input.project_id || !input.agent_id || !input.role_id || !Number.isSafeInteger(input.version) || input.version < 0 || typeof input.active !== "boolean") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(input.project_id);
+  pathPart(input.agent_id);
+  pathPart(input.role_id);
+  const result = await request<TeamAssignment>(`${workspacePath(workspace)}/teams/${pathPart(teamID)}/assignments`, organization, undefined, input, idempotencyKey);
+  const validated = checkedTeamAssignment(result, workspace, teamID);
+  if (validated.version <= input.version) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return validated;
 }

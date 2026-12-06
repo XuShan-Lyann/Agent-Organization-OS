@@ -20,6 +20,7 @@ import type {NotificationProjectNavigation, WorkspaceProjectPreference} from "@/
 import {deliveryTaskPointerForView} from "@/lib/command-center-device-navigation";
 import type {DeliveryTaskPointer} from "@/lib/command-center-device-navigation";
 import {IDEWorkbenchPanel} from "@/lib/command-center-ide-workbench";
+import {TeamMatrixPanel} from "@/lib/command-center-team-matrix";
 import {runtimeDependencyEditBase} from "@/lib/command-center-runtime-dependencies";
 
 type Labels = (english: string, chinese: string) => string;
@@ -2605,6 +2606,7 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
       }} /></div></details>}
       {workspace && <TokenPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} owner={workspace.role === "owner"} currentActorID={currentActorID} l={l} />}
       {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} l={l} />}
+      {workspace && <TeamMatrixPanel key={`matrix:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} canManage={Boolean(canManage)} l={l} />}
       {workspace && <WorkspaceGovernancePanel key={`gov:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} isOwner={workspace.role === "owner"} l={l} />}
       {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} visible={section === "settings"} onOpenTask={(pointer) => openDeliveryTask(workspace.id, pointer)} l={l} />}
     </section>

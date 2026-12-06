@@ -1914,3 +1914,70 @@ test("ideWorkspace validates read-only side_effects, project scope, and fail-clo
   mode = "wrong-project";
   await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
 });
+
+test("teamMatrix, createTeam, updateTeam, and setTeamAssignment enforce non-authoritative authority, scope, and versioning", async (t) => {
+  const sampleTeam = {
+    tenant_id: "org-one", workspace_id: "default", id: "alpha", name: "Alpha",
+    description: "Planning group", active: true, version: 1, created_by: "owner", created_at: 1000, updated_at: 1000,
+  };
+  const sampleAssignment = {
+    tenant_id: "org-one", workspace_id: "default", team_id: "alpha", project_id: "demo",
+    agent_id: "mock-1", role_id: "coder", active: true, version: 1, updated_by: "owner",
+    updated_at: 1001, available_for_planning: true,
+  };
+  const sampleMatrix = {
+    workspace_id: "default",
+    authority: "human_planning_non_authoritative",
+    side_effects: false,
+    teams: [sampleTeam],
+    assignments: [sampleAssignment],
+  };
+  let mode = "ok";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    if (path.endsWith("/workspaces/default/team-matrix") && options.method === "GET") {
+      if (mode === "bad-authority") {return json({...sampleMatrix, authority: "authoritative"});}
+      if (mode === "side-effects") {return json({...sampleMatrix, side_effects: true});}
+      return json(sampleMatrix);
+    }
+    if (path.endsWith("/workspaces/default/teams") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-team-1");
+      return json(mode === "bad-team" ? {...sampleTeam, id: "other"} : sampleTeam);
+    }
+    if (path.endsWith("/workspaces/default/teams/alpha") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-team-2");
+      return json({...sampleTeam, version: 2, name: "Alpha revised", active: false});
+    }
+    if (path.endsWith("/workspaces/default/teams/alpha/assignments") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-cell-1");
+      return json(sampleAssignment);
+    }
+    return json({});
+  });
+
+  const matrix = await Backend.teamMatrix("org-one", "default");
+  assert.equal(matrix.authority, "human_planning_non_authoritative");
+  assert.equal(matrix.side_effects, false);
+  assert.equal(matrix.assignments.length, 1);
+
+  const created = await Backend.createTeam("org-one", "default", {id: "alpha", name: "Alpha"}, "key-team-1");
+  assert.equal(created.id, "alpha");
+
+  const updated = await Backend.updateTeam("org-one", "default", "alpha", {version: 1, name: "Alpha revised", active: false}, "key-team-2");
+  assert.equal(updated.version, 2);
+  assert.equal(updated.active, false);
+
+  const cell = await Backend.setTeamAssignment("org-one", "default", "alpha", {
+    project_id: "demo", agent_id: "mock-1", role_id: "coder", version: 0, active: true,
+  }, "key-cell-1");
+  assert.equal(cell.available_for_planning, true);
+
+  mode = "bad-authority";
+  await assert.rejects(Backend.teamMatrix("org-one", "default"), (error) => error.code === "invalid_response");
+
+  mode = "side-effects";
+  await assert.rejects(Backend.teamMatrix("org-one", "default"), (error) => error.code === "invalid_response");
+
+  mode = "bad-team";
+  await assert.rejects(Backend.createTeam("org-one", "default", {id: "alpha", name: "Alpha"}, "key-team-1"), (error) => error.code === "invalid_response");
+});

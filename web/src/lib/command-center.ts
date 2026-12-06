@@ -1372,3 +1372,61 @@ export interface IDEWorkspaceView {
   harness_handoffs: HarnessHandoffRecord[];
   side_effects: false;
 }
+
+export const TEAM_MATRIX_AUTHORITY = "human_planning_non_authoritative" as const;
+
+export interface Team {
+  tenant_id: string;
+  workspace_id: string;
+  id: string;
+  name: string;
+  description?: string;
+  active: boolean;
+  version: number;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface NewTeam {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface UpdateTeam {
+  version: number;
+  name: string;
+  description?: string;
+  active?: boolean;
+}
+
+export interface TeamAssignment {
+  tenant_id: string;
+  workspace_id: string;
+  team_id: string;
+  project_id: string;
+  agent_id: string;
+  role_id: string;
+  active: boolean;
+  version: number;
+  updated_by: string;
+  updated_at: number;
+  available_for_planning: boolean;
+}
+
+export interface SetTeamAssignmentInput {
+  project_id: string;
+  agent_id: string;
+  role_id: string;
+  version: number;
+  active: boolean;
+}
+
+export interface TeamMatrix {
+  workspace_id: string;
+  authority: typeof TEAM_MATRIX_AUTHORITY;
+  side_effects: false;
+  teams: Team[];
+  assignments: TeamAssignment[];
+}
