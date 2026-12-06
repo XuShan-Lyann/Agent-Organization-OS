@@ -2070,7 +2070,7 @@ function TokenPanel({organization, workspace, owner, currentActorID, l}: {organi
 }
 
 
-function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organization: string; workspace: Workspace; canManage: boolean; l: Labels}) {
+function WorkspaceRolesPanel({organization, workspace, canManage, onRolesChanged, l}: {organization: string; workspace: Workspace; canManage: boolean; onRolesChanged: () => void; l: Labels}) {
   const [roles, setRoles] = React.useState<AgentRole[]>([]);
   const [id, setId] = React.useState("");
   const [name, setName] = React.useState("");
@@ -2125,6 +2125,7 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
       const created = await Backend.createRole(organization, workspace.id, payload, attempt.current.key);
       attempt.current = null;
       setRoles((previous) => [...previous.filter((item) => item.id !== created.id), created].sort((a, b) => a.id.localeCompare(b.id)));
+      onRolesChanged();
       setId(""); setName(""); setObjective(""); setToolsText(""); setMaxBudget(0); setInputTerms(""); setOutputTerms("");
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
@@ -2142,6 +2143,7 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
         version: role.version,
       }, `workbench-role-toggle:${workspace.id}:${role.id}:${role.version}:${!role.active}`);
       setRoles((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+      onRolesChanged();
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
   const exportTemplates = async (after = "") => {
@@ -2170,6 +2172,7 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
         for (const item of res.roles) {byID.set(item.id, item);}
         return [...byID.values()].sort((a, b) => a.id.localeCompare(b.id));
       });
+      onRolesChanged();
       setTemplateNotice(l(`Imported ${res.imported_count} role(s).`, `已导入 ${res.imported_count} 个角色。`));
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
@@ -2218,26 +2221,79 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
   </Card>;
 }
 
-function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l}: {
-  organization: string; workspace: Workspace; projects: Project[]; isOwner: boolean; l: Labels;
+type TenantPolicyFields = Required<Pick<NewTenantPolicy, "action" | "effect" | "max_budget_cents" | "max_rate_per_minute">>;
+const defaultTenantPolicyFields: TenantPolicyFields = {action: "task.create", effect: "allow", max_budget_cents: 500, max_rate_per_minute: 0};
+const tenantPolicyActions: TenantPolicyAction[] = ["task.create", "adapter.register", "execution.start", "webhook.deliver", "artifact.publish", "*"];
+
+function TenantPolicyInputs({value, onChange, disabled, l}: {value: TenantPolicyFields; onChange: (value: TenantPolicyFields) => void; disabled: boolean; l: Labels}) {
+  return <>
+    <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Action", "受控动作")}<select className={selectClass} value={value.action} disabled={disabled} onChange={(e) => onChange({...value, action: e.target.value as TenantPolicyAction})}>{tenantPolicyActions.map((action) => <option key={action} value={action}>{action}</option>)}</select></label>
+    <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Effect", "决策效果")}<select className={selectClass} value={value.effect} disabled={disabled} onChange={(e) => onChange({...value, effect: e.target.value as TenantPolicyEffect})}><option value="allow">allow</option><option value="deny">deny</option></select></label>
+    <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max budget cents (0 = unlimited)", "预算上限（0 不限）")}<input className={selectClass} type="number" min={0} value={value.max_budget_cents} disabled={disabled} onChange={(e) => onChange({...value, max_budget_cents: Number(e.target.value)})} /></label>
+    <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max rate per minute (0 = unlimited)", "每分钟调用上限（0 不限）")}<input className={selectClass} type="number" min={0} value={value.max_rate_per_minute} disabled={disabled} onChange={(e) => onChange({...value, max_rate_per_minute: Number(e.target.value)})} /></label>
+  </>;
+}
+
+function ProposalChangeDetails({proposal, l}: {proposal: OrgProposal; l: Labels}) {
+  const policy = proposal.policy;
+  const role = proposal.role_update;
+  const unlimited = l("Unlimited", "不限");
+  const empty = l("None", "无");
+  const state = (active: boolean | undefined) => active === undefined ? l("Keep current status", "保留当前状态") : active ? l("Active", "启用") : l("Inactive", "停用");
+  let fields: [string, string | number][];
+  if (proposal.kind === "tenant_policy" && policy) {
+    fields = [
+      [l("Action", "受控动作"), policy.action],
+      [l("Effect", "决策效果"), policy.effect],
+      [l("Max budget cents", "预算上限（分）"), policy.max_budget_cents || unlimited],
+      [l("Max rate per minute", "每分钟调用上限"), policy.max_rate_per_minute || unlimited],
+      [l("Allowed adapter kinds", "允许的适配器类型"), policy.allowed_adapter_kinds?.join(", ") || l("Any", "不限")],
+      [l("Priority", "优先级"), policy.priority ?? 100],
+      [l("Status after approval", "批准后状态"), state(policy.active ?? true)],
+      [l("Policy version", "策略版本"), policy.version ? `v${policy.version}` : l("New policy", "新建策略")],
+    ];
+  } else if (proposal.kind === "role_update" && role) {
+    fields = [
+      [l("Role name", "角色名称"), role.name],
+      [l("Objective", "角色目标"), role.objective],
+      [l("Max task budget", "单任务预算上限"), role.max_budget || unlimited],
+      [l("Tools allowlist", "工具白名单"), role.tools_allowlist?.join(", ") || empty],
+      [l("Required input terms", "输入契约关键词"), role.io_contract?.required_input_terms?.join(", ") || empty],
+      [l("Required output terms", "输出契约关键词"), role.io_contract?.required_output_terms?.join(", ") || empty],
+      [l("Status after approval", "批准后状态"), state(role.active)],
+      [l("Role version", "角色版本"), `v${role.version}`],
+    ];
+  } else {
+    return null;
+  }
+  return <div className="min-w-0 space-y-1 rounded-md bg-muted/30 p-2">
+    <p className="font-medium">{l("Proposed changes", "拟应用的变更")}</p>
+    <dl className="grid min-w-0 gap-x-3 gap-y-1 sm:grid-cols-2">
+      {fields.map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
+    </dl>
+  </div>;
+}
+
+function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, onRolesChanged, l}: {
+  organization: string; workspace: Workspace; projects: Project[]; isOwner: boolean; onRolesChanged: () => void; l: Labels;
 }) {
   const [policies, setPolicies] = React.useState<TenantPolicy[]>([]);
   const [proposals, setProposals] = React.useState<OrgProposal[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<unknown>(null);
   const [busy, setBusy] = React.useState(false);
+  const policyAttempt = React.useRef<{fingerprint: string; key: string} | null>(null);
 
   const [policyID, setPolicyID] = React.useState("");
-  const [policyAction, setPolicyAction] = React.useState<TenantPolicyAction>("task.create");
-  const [policyEffect, setPolicyEffect] = React.useState<TenantPolicyEffect>("allow");
-  const [policyBudgetCents, setPolicyBudgetCents] = React.useState(500);
-  const [policyRate, setPolicyRate] = React.useState(0);
+  const [policyFields, setPolicyFields] = React.useState(defaultTenantPolicyFields);
+  const [editingPolicy, setEditingPolicy] = React.useState<TenantPolicy>();
 
   const [proposalID, setProposalID] = React.useState("");
   const [proposalProject, setProposalProject] = React.useState(projects[0]?.id ?? "");
   const [advisoryCode, setAdvisoryCode] = React.useState("high_rework_rate");
   const [targetID, setTargetID] = React.useState("");
   const [summary, setSummary] = React.useState("");
+  const [proposalFields, setProposalFields] = React.useState(defaultTenantPolicyFields);
   const [decisionReasons, setDecisionReasons] = React.useState<Record<string, string>>({});
 
   React.useEffect(() => {
@@ -2268,29 +2324,54 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
     return () => controller.abort();
   }, [load]);
 
-  const savePolicy = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (busy || !isOwner || !policyID.trim()) {return;}
+  const activeWorkspace = (workspace.state ?? "active") === "active";
+  const canEditPolicies = isOwner && activeWorkspace;
+  const currentEditingPolicy = policies.find((policy) => policy.id === editingPolicy?.id && policy.workspace_id === workspace.id);
+  const stalePolicyDraft = editingPolicy !== undefined && currentEditingPolicy?.version !== editingPolicy.version;
+
+  const editPolicy = (policy?: TenantPolicy) => {
+    setEditingPolicy(policy);
+    setPolicyID(policy?.id ?? "");
+    setPolicyFields(policy ? {
+      action: policy.action, effect: policy.effect, max_budget_cents: policy.max_budget_cents, max_rate_per_minute: policy.max_rate_per_minute,
+    } : defaultTenantPolicyFields);
+  };
+
+  const persistPolicy = async (payload: NewTenantPolicy, onSaved?: () => void) => {
+    if (busy || !canEditPolicies) {return;}
     setBusy(true);
     setError(null);
     try {
-      const payload: NewTenantPolicy = {
-        id: policyID.trim(),
-        workspace_id: workspace.id,
-        action: policyAction,
-        effect: policyEffect,
-        max_budget_cents: policyBudgetCents,
-        max_rate_per_minute: policyRate,
-        active: true,
-      };
-      await Backend.upsertTenantPolicy(organization, workspace.id, payload, idempotencyAttempt("policy", workspace.id, payload.id).key);
-      setPolicyID("");
+      policyAttempt.current = idempotencyAttempt("policy", workspace.id, JSON.stringify(payload), policyAttempt.current);
+      await Backend.upsertTenantPolicy(organization, workspace.id, payload, policyAttempt.current.key);
+      policyAttempt.current = null;
+      onSaved?.();
       await load();
     } catch (err) {
+      if (err instanceof Backend.CommandCenterError && err.status === 409) {await load();}
       setError(err);
     } finally {
       setBusy(false);
     }
+  };
+
+  const savePolicy = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!policyID.trim() || stalePolicyDraft) {return;}
+    await persistPolicy({
+      id: policyID.trim(),
+      ...policyFields,
+      allowed_adapter_kinds: editingPolicy?.allowed_adapter_kinds,
+      priority: editingPolicy?.priority,
+      active: editingPolicy?.active ?? true,
+      version: editingPolicy?.version,
+    }, () => editPolicy());
+  };
+
+  const togglePolicy = (policy: TenantPolicy) => {
+    if (policy.workspace_id !== workspace.id) {return;}
+    const {id, action, effect, max_budget_cents, max_rate_per_minute, allowed_adapter_kinds, priority, active, version} = policy;
+    return persistPolicy({id, action, effect, max_budget_cents, max_rate_per_minute, allowed_adapter_kinds, priority, active: !active, version});
   };
 
   const createProposal = async (event: React.FormEvent) => {
@@ -2310,10 +2391,7 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
         policy: {
           id: targetID.trim(),
           workspace_id: workspace.id,
-          action: policyAction,
-          effect: policyEffect,
-          max_budget_cents: policyBudgetCents,
-          max_rate_per_minute: policyRate,
+          ...proposalFields,
           active: true,
         },
         evidence_refs: [`stats:${proposalProject}`],
@@ -2343,6 +2421,7 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
         reason,
         idempotencyAttempt("proposal-decide", workspace.id, `${proposal.id}:${proposal.version}:${approve ? "approve" : "reject"}`).key,
       );
+      if (approve && proposal.kind === "role_update") {onRolesChanged();}
       await load();
     } catch (err) {
       setError(err);
@@ -2350,8 +2429,6 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
       setBusy(false);
     }
   };
-
-  const activeWorkspace = (workspace.state ?? "active") === "active";
 
   return <Card className="min-w-0">
     <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><ShieldCheck className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />{l("Tenant policy & org learning governance", "租户策略与组织学习治理")}</CardTitle></CardHeader>
@@ -2367,6 +2444,8 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
                 <span className="break-all font-mono font-medium">{pol.id}</span>
                 <Badge variant="outline">{pol.action}</Badge>
                 <Badge variant={pol.effect === "deny" ? "destructive" : "secondary"}>{pol.effect}</Badge>
+                <Badge variant="outline">{pol.active ? l("Active", "启用") : l("Inactive", "停用")}</Badge>
+                {pol.workspace_id === "" && <Badge variant="outline">{l("Tenant-wide", "租户全局")}</Badge>}
                 <span className="text-[10px] text-muted-foreground">v{pol.version}</span>
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
@@ -2374,14 +2453,19 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
                 {pol.max_rate_per_minute > 0 ? ` · ${l("rate/min", "每分钟限额")}: ${pol.max_rate_per_minute}` : ""}
               </p>
             </div>
+            {canEditPolicies && pol.workspace_id === workspace.id && <div className="flex min-w-0 flex-wrap gap-2">
+              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => editPolicy(pol)}>{l("Edit policy", "编辑策略")}</Button>
+              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void togglePolicy(pol)}>{pol.active ? l("Disable policy", "停用策略") : l("Enable policy", "启用策略")}</Button>
+            </div>}
           </div>)}</div>}
-          {isOwner && activeWorkspace && <form className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" onSubmit={savePolicy}>
-            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Policy ID", "策略 ID")}<input className={selectClass} value={policyID} maxLength={100} disabled={busy} onChange={(e) => setPolicyID(e.target.value)} placeholder="cap-create" /></label>
-            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Action", "受控动作")}<select className={selectClass} value={policyAction} disabled={busy} onChange={(e) => setPolicyAction(e.target.value as TenantPolicyAction)}><option value="task.create">task.create</option><option value="execution.start">execution.start</option><option value="webhook.deliver">webhook.deliver</option><option value="artifact.publish">artifact.publish</option></select></label>
-            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Effect", "决策效果")}<select className={selectClass} value={policyEffect} disabled={busy} onChange={(e) => setPolicyEffect(e.target.value as TenantPolicyEffect)}><option value="allow">allow</option><option value="deny">deny</option></select></label>
-            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max budget cents (0 = unlimited)", "预算上限（0 不限）")}<input className={selectClass} type="number" min={0} value={policyBudgetCents} disabled={busy} onChange={(e) => setPolicyBudgetCents(Number(e.target.value))} /></label>
-            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max rate per minute", "每分钟调用上限")}<input className={selectClass} type="number" min={0} value={policyRate} disabled={busy} onChange={(e) => setPolicyRate(Number(e.target.value))} /></label>
-            <div className="flex min-w-0 items-end"><Button size="sm" type="submit" disabled={busy || !policyID.trim()}>{busy ? l("Saving…", "保存中…") : l("Upsert tenant policy", "保存租户策略")}</Button></div>
+          {canEditPolicies && <form className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" onSubmit={savePolicy}>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Policy ID", "策略 ID")}<input className={selectClass} value={policyID} maxLength={100} disabled={busy || Boolean(editingPolicy)} onChange={(e) => setPolicyID(e.target.value)} placeholder="cap-create" /></label>
+            <TenantPolicyInputs value={policyFields} disabled={busy || stalePolicyDraft} onChange={setPolicyFields} l={l} />
+            {stalePolicyDraft && <p role="status" className="text-xs text-muted-foreground sm:col-span-2">{l("This policy changed. Choose Edit policy again to load the current version.", "策略已变更。请再次选择编辑策略以加载当前版本。")}</p>}
+            <div className="flex min-w-0 flex-wrap items-end gap-2">
+              <Button size="sm" type="submit" disabled={busy || !policyID.trim() || stalePolicyDraft}>{busy ? l("Saving…", "保存中…") : editingPolicy ? l("Save policy changes", "保存策略修改") : l("Create policy", "创建策略")}</Button>
+              {editingPolicy && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => editPolicy()}>{l("Cancel editing", "取消编辑")}</Button>}
+            </div>
           </form>}
         </div>
 
@@ -2399,6 +2483,7 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
             </div>
             <p className="break-words text-xs">{prop.summary}</p>
             <p className="break-all text-[10px] text-muted-foreground">{l("Target", "目标")}: <span className="font-mono">{prop.target_id}</span> · {prop.statistics_version}</p>
+            <ProposalChangeDetails proposal={prop} l={l} />
             {isOwner && activeWorkspace && prop.status === "pending" && <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
               <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " min-w-0 flex-1"} value={decisionReasons[prop.id] ?? ""} maxLength={300} disabled={busy} onChange={(e) => setDecisionReasons((prev) => ({...prev, [prop.id]: e.target.value}))} placeholder={l("Owner rationale", "所有者审批理由")} />
               <Button size="sm" type="button" disabled={busy} onClick={() => void decide(prop, true)}>{l("Approve", "批准")}</Button>
@@ -2411,6 +2496,7 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
             <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Advisory code", "统计建议码")}<input className={selectClass} value={advisoryCode} maxLength={100} disabled={busy} onChange={(e) => setAdvisoryCode(e.target.value)} /></label>
             <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Target policy ID", "目标策略 ID")}<input className={selectClass} value={targetID} maxLength={100} disabled={busy} onChange={(e) => setTargetID(e.target.value)} placeholder="cap-create" /></label>
             <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground sm:col-span-2">{l("Summary", "提案摘要")}<input className={selectClass} value={summary} maxLength={300} disabled={busy} onChange={(e) => setSummary(e.target.value)} placeholder={l("Recommend tighter task budget cap based on rework rate", "依据返工率建议收紧任务预算上限")} /></label>
+            <TenantPolicyInputs value={proposalFields} disabled={busy} onChange={setProposalFields} l={l} />
             <div className="min-w-0 sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !proposalID.trim() || !targetID.trim() || !summary.trim()}>{busy ? l("Submitting…", "提交中…") : l("Propose policy update", "提交组织学习提案")}</Button></div>
           </form>}
         </div>
@@ -2520,9 +2606,11 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
   const [error, setError] = React.useState<unknown>(null);
   const [projectNavigation, setProjectNavigation] = React.useState<NotificationProjectNavigation>();
   const [activityRevision, setActivityRevision] = React.useState(0);
+  const [roleCatalogRevision, setRoleCatalogRevision] = React.useState(0);
   const [section, setSection] = React.useState<"project" | "notifications" | "settings">("project");
   const navID = React.useId();
   const onMessageActivity = React.useCallback(() => setActivityRevision((value) => value + 1), []);
+  const onRolesChanged = React.useCallback(() => setRoleCatalogRevision((value) => value + 1), []);
   const preferred = React.useRef<WorkspaceProjectPreference>({});
   const refresh = React.useCallback(() => {
     const request = catalogLoads.begin();
@@ -2605,9 +2693,9 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
         preferred.current = {workspace: workspaceID, project: created.id}; setSection("project"); refresh();
       }} /></div></details>}
       {workspace && <TokenPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} owner={workspace.role === "owner"} currentActorID={currentActorID} l={l} />}
-      {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} l={l} />}
-      {workspace && <TeamMatrixPanel key={`matrix:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} canManage={Boolean(canManage)} l={l} />}
-      {workspace && <WorkspaceGovernancePanel key={`gov:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} isOwner={workspace.role === "owner"} l={l} />}
+      {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} onRolesChanged={onRolesChanged} l={l} />}
+      {workspace && <TeamMatrixPanel key={`matrix:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} canManage={Boolean(canManage)} roleCatalogRevision={roleCatalogRevision} l={l} />}
+      {workspace && <WorkspaceGovernancePanel key={`gov:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} isOwner={workspace.role === "owner"} onRolesChanged={onRolesChanged} l={l} />}
       {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} visible={section === "settings"} onOpenTask={(pointer) => openDeliveryTask(workspace.id, pointer)} l={l} />}
     </section>
     <section id={`${navID}-notifications`} hidden={section !== "notifications"} aria-label={l("Notifications", "通知与提醒")}>

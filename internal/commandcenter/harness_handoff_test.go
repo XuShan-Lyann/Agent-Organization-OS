@@ -90,6 +90,36 @@ func TestHarnessHandoffStopsExecutionVerifiesTargetAndRecordsObjectiveCheckpoint
 	}
 }
 
+func TestHarnessHandoffRequiresTargetRuntimeBinding(t *testing.T) {
+	s := setup(t)
+	okVal[AgentIdentity](t)(s.CreateAgent(ctx, operator, "target-agent", DefaultWorkspace, "target", "Target agent"))
+	if err := s.RegisterMock(ctx, operator, "register-target", "demo", "target"); err != nil {
+		t.Fatal(err)
+	}
+	adapter, _ := registerNamedLocalAdapter(t, s, "target-adapter")
+	task := create(t, s, "binding-required")
+	input := HarnessHandoffInput{
+		Version: task.Version, TargetActor: "target", TargetAdapterID: adapter.ID, Reason: "Transfer to the selected harness",
+	}
+	_, err := s.HandoffExecution(ctx, operator, "handoff", "demo", task.ID, input)
+	requireError(t, err, ErrDenied)
+	current := okVal[Task](t)(s.GetTask(ctx, operator, "demo", task.ID))
+	if current.Version != task.Version || current.AssignedClaimant != "" {
+		t.Fatalf("rejected handoff changed task: %+v", current)
+	}
+	if history := okVal[[]HarnessHandoffRecord](t)(s.ListHarnessHandoffs(ctx, operator, "demo", task.ID)); len(history) != 0 {
+		t.Fatalf("rejected handoff wrote history: %+v", history)
+	}
+
+	okVal[AgentRuntimeBinding](t)(s.BindAgentRuntime(ctx, operator, "bind-target", DefaultWorkspace, "target", BindAgentRuntimeInput{
+		ActiveAdapterID: adapter.ID, AllowedAdapters: []string{adapter.ID},
+	}))
+	handoff := okVal[HarnessHandoffRecord](t)(s.HandoffExecution(ctx, operator, "handoff", "demo", task.ID, input))
+	if handoff.ToAdapterID != adapter.ID || handoff.Task.AssignedClaimant != "target" {
+		t.Fatalf("handoff target = %+v", handoff)
+	}
+}
+
 func TestHarnessHandoffRejectsUntrustedInputsLeasesAndUnauthorizedActors(t *testing.T) {
 	s := setup(t)
 	viewer := secondHuman(t, s, "handoff-viewer", RoleViewer)

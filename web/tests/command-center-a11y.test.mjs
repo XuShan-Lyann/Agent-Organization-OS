@@ -1121,6 +1121,10 @@ test("WorkspaceGovernancePanel exposes semantic headings, decorative icon, and o
   assert.match(panel, /Backend\.upsertTenantPolicy\(/, "WorkspaceGovernancePanel must support tenant policy upsert");
   assert.match(panel, /Backend\.createOrgProposal\(/, "WorkspaceGovernancePanel must support org learning proposal creation");
   assert.match(panel, /Backend\.decideOrgProposal\(/, "WorkspaceGovernancePanel must support explicit owner approval/rejection");
+  assert.match(panel, /version: editingPolicy\?\.version/, "Policy edits must retain their original version");
+  assert.match(panel, /active: !active, version/, "Enable/disable must submit the displayed policy version");
+  assert.match(panel, /disabled=\{busy \|\| !policyID\.trim\(\) \|\| stalePolicyDraft\}/, "A stale policy version cannot silently overwrite refreshed state");
+  assert.match(panel, /<ProposalChangeDetails proposal=\{prop\} l=\{l\} \/>[\s\S]*?l\("Approve",/, "Proposal changes must be displayed before the approval action");
 });
 
 test("TaskIntervention exposes governed cross-harness execution handoff controls", () => {
@@ -1152,6 +1156,8 @@ test("TeamMatrixPanel exposes semantic headings, decorative icon, live status, n
   assert.match(matrixSource, /Backend\.createTeam\(/, "TeamMatrixPanel must support Backend.createTeam");
   assert.match(matrixSource, /Backend\.updateTeam\(/, "TeamMatrixPanel must support Backend.updateTeam");
   assert.match(matrixSource, /Backend\.setTeamAssignment\(/, "TeamMatrixPanel must support Backend.setTeamAssignment");
+  assert.match(matrixSource, /\[load, roleCatalogRevision\]/, "TeamMatrixPanel must reload the workspace role catalog after role mutations");
+  assert.match(matrixSource, /cell\.active && canRetire\(cell\.project_id\)/, "Retirement must respect workspace and project lifecycle");
   assert.match(matrixSource, /min-w-0/, "TeamMatrixPanel grids must constrain narrow viewport width");
   const pageSource = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
   assert.match(pageSource, /TeamMatrixPanel/, "CommandCenterPage must mount TeamMatrixPanel");

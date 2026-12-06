@@ -1811,6 +1811,71 @@ test("tenantPolicies, upsertTenantPolicy, orgProposals, createOrgProposal, and d
   await assert.rejects(Backend.decideOrgProposal("org-one", "default", "prop-1", 1, true, "owner approved", "key-dec-1"), (error) => error.code === "invalid_response");
 });
 
+test("tenant policy reads normalize omitted zero values and updates preserve explicit inactive state and version", async (t) => {
+  const policy = {
+    tenant_id: "org-one", id: "workspace-policy", workspace_id: "default",
+    action: "artifact.publish", effect: "deny", priority: 100, active: false, version: 2, updated_at: 1000,
+  };
+  const {workspace_id: _scope, ...tenantPolicy} = {...policy, id: "tenant-policy", action: "*"};
+  let response = [policy, tenantPolicy];
+  t.mock.method(globalThis, "fetch", async (_path, options) => {
+    if (options.method === "POST") {
+      assert.deepEqual(JSON.parse(options.body), {
+        id: policy.id, action: policy.action, effect: policy.effect, active: false, version: 1, workspace_id: "default",
+      });
+      return json(policy);
+    }
+    return json(response);
+  });
+
+  const policies = await Backend.tenantPolicies("org-one", "default");
+  assert.deepEqual(policies.map(({id, workspace_id, max_budget_cents, max_rate_per_minute}) => ({
+    id, workspace_id, max_budget_cents, max_rate_per_minute,
+  })), [
+    {id: policy.id, workspace_id: "default", max_budget_cents: 0, max_rate_per_minute: 0},
+    {id: tenantPolicy.id, workspace_id: "", max_budget_cents: 0, max_rate_per_minute: 0},
+  ]);
+  const updated = await Backend.upsertTenantPolicy("org-one", "default", {
+    id: policy.id, action: policy.action, effect: policy.effect, active: false, version: 1,
+  }, "key-disable");
+  assert.equal(updated.active, false);
+  assert.equal(updated.version, 2);
+  assert.equal(updated.max_rate_per_minute, 0);
+
+  for (const invalid of [
+    {...policy, max_budget_cents: null}, {...policy, max_rate_per_minute: -1},
+    {...policy, workspace_id: null}, {...policy, workspace_id: "other"},
+  ]) {
+    response = [invalid];
+    await assert.rejects(Backend.tenantPolicies("org-one", "default"), (error) => error.code === "invalid_response");
+  }
+});
+
+test("organization proposal reads require actual policy or role changes before Web approval", async (t) => {
+  const proposal = {
+    tenant_id: "org-one", workspace_id: "default", id: "prop-preview", kind: "tenant_policy",
+    project_id: "demo", advisory_code: "high_rework_rate", statistics_version: "openagent.capability-stats/v1",
+    target_id: "scope-target", summary: "Review the proposed change", evidence_refs: ["stats:demo"],
+    status: "pending", version: 1, proposed_by: "operator", created_at: 1000,
+  };
+  const policy = {id: proposal.target_id, workspace_id: "default", action: "artifact.publish", effect: "deny", active: false, version: 2};
+  const role = {name: "Auditor", objective: "Review evidence", max_budget: 50, tools_allowlist: ["git"], active: false, version: 3};
+  let response = {...proposal, policy};
+  t.mock.method(globalThis, "fetch", async () => json([response]));
+
+  assert.deepEqual((await Backend.orgProposals("org-one", "default"))[0].policy, policy);
+  response = {...proposal, kind: "role_update", role_update: role};
+  assert.deepEqual((await Backend.orgProposals("org-one", "default"))[0].role_update, role);
+
+  for (const invalid of [proposal, {...proposal, policy: {...policy, workspace_id: "other"}},
+    {...proposal, policy: {...policy, max_rate_per_minute: "5"}},
+    {...proposal, kind: "role_update", role_update: {...role, tools_allowlist: null}},
+  ]) {
+    response = invalid;
+    await assert.rejects(Backend.orgProposals("org-one", "default"), (error) => error.code === "invalid_response");
+  }
+});
+
 test("handoffExecution and harnessHandoffs enforce objective checkpoint contract and idempotency", async (t) => {
   const sampleTask = {
     project_id: "demo", id: "task-1", title: "Task", objective: "Obj", acceptance: "Acc",

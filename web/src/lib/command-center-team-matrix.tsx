@@ -13,11 +13,12 @@ import type {AgentIdentity, AgentRole, Project, Team, TeamAssignment, TeamMatrix
 type Labels = (english: string, chinese: string) => string;
 const selectClass = "h-11 min-w-0 max-w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm";
 
-export function TeamMatrixPanel({organization, workspace, projects, canManage, l}: {
+export function TeamMatrixPanel({organization, workspace, projects, canManage, roleCatalogRevision, l}: {
   organization: string;
   workspace: Workspace;
   projects: Project[];
   canManage: boolean;
+  roleCatalogRevision: number;
   l: Labels;
 }) {
   const [matrix, setMatrix] = React.useState<TeamMatrix | undefined>(undefined);
@@ -26,17 +27,22 @@ export function TeamMatrixPanel({organization, workspace, projects, canManage, l
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const currentLoad = React.useRef<AbortController | undefined>(undefined);
 
   const [teamID, setTeamID] = React.useState("");
   const [teamName, setTeamName] = React.useState("");
   const [teamDesc, setTeamDesc] = React.useState("");
 
   const [assignTeamID, setAssignTeamID] = React.useState("");
-  const [assignProjectID, setAssignProjectID] = React.useState(projects[0]?.id ?? "");
+  const [assignProjectID, setAssignProjectID] = React.useState("");
   const [assignAgentID, setAssignAgentID] = React.useState("");
   const [assignRoleID, setAssignRoleID] = React.useState("");
 
-  const load = React.useCallback((signal?: AbortSignal) => {
+  const load = React.useCallback(() => {
+    currentLoad.current?.abort();
+    const controller = new AbortController();
+    currentLoad.current = controller;
+    const {signal} = controller;
     setLoading(true);
     setError(null);
     return Promise.all([
@@ -44,35 +50,43 @@ export function TeamMatrixPanel({organization, workspace, projects, canManage, l
       Backend.workspaceAgents(organization, workspace.id, signal),
       Backend.roles(organization, workspace.id, signal),
     ]).then(([matrixView, agentItems, roleItems]) => {
-      if (signal?.aborted) {return;}
+      if (signal.aborted) {return;}
+      const activeTeams = matrixView.teams.filter((team) => team.active);
+      const activeAgents = agentItems.filter((agent) => agent.active);
+      const activeRoles = roleItems.filter((role) => role.active);
       setMatrix(matrixView);
-      setAgents(agentItems);
-      setRoles(roleItems);
-      setAssignTeamID((prev) => prev || matrixView.teams.find((t) => t.active)?.id || matrixView.teams[0]?.id || "");
-      setAssignAgentID((prev) => prev || agentItems.find((a) => a.active)?.id || agentItems[0]?.id || "");
-      setAssignRoleID((prev) => prev || roleItems.find((r) => r.active)?.id || roleItems[0]?.id || "");
+      setAgents(activeAgents);
+      setRoles(activeRoles);
+      setAssignTeamID((prev) => activeTeams.some((team) => team.id === prev) ? prev : activeTeams[0]?.id ?? "");
+      setAssignAgentID((prev) => activeAgents.some((agent) => agent.id === prev) ? prev : activeAgents[0]?.id ?? "");
+      setAssignRoleID((prev) => activeRoles.some((role) => role.id === prev) ? prev : activeRoles[0]?.id ?? "");
       setLoading(false);
     }).catch((err: unknown) => {
-      if (signal?.aborted) {return;}
+      if (signal.aborted) {return;}
       setError(err instanceof Error ? err.message : "load_failed");
       setLoading(false);
     });
   }, [organization, workspace.id]);
 
   React.useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+    void load();
+    return () => currentLoad.current?.abort();
+  }, [load, roleCatalogRevision]);
 
+  const activeProjects = React.useMemo(() => projects.filter((project) => (project.state ?? "active") === "active"), [projects]);
   React.useEffect(() => {
-    if (!assignProjectID && projects[0]) {
-      setAssignProjectID(projects[0].id);
-    }
-  }, [projects, assignProjectID]);
+    setAssignProjectID((prev) => activeProjects.some((project) => project.id === prev) ? prev : activeProjects[0]?.id ?? "");
+  }, [activeProjects]);
 
   const activeWorkspace = (workspace.state ?? "active") === "active";
   const editable = canManage && activeWorkspace;
+  const canRetire = (projectID: string) => {
+    const project = projects.find((item) => item.id === projectID);
+    const workspaceState = workspace.state ?? "active";
+    const projectState = project?.state ?? "active";
+    return canManage && project !== undefined && (workspaceState === "active" || workspaceState === "paused") &&
+      (projectState === "active" || projectState === "paused");
+  };
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -143,7 +157,7 @@ export function TeamMatrixPanel({organization, workspace, projects, canManage, l
   };
 
   const retireCell = async (cell: TeamAssignment) => {
-    if (busy || !canManage) {return;}
+    if (busy || !canRetire(cell.project_id)) {return;}
     setBusy(true);
     setError(null);
     try {
@@ -163,6 +177,7 @@ export function TeamMatrixPanel({organization, workspace, projects, canManage, l
   };
 
   const teams = matrix?.teams ?? [];
+  const activeTeams = teams.filter((team) => team.active);
   const assignments = matrix?.assignments ?? [];
 
   return <Card className="min-w-0">
@@ -217,15 +232,15 @@ export function TeamMatrixPanel({organization, workspace, projects, canManage, l
                       <span className="text-[10px] text-muted-foreground">v{cell.version}</span>
                     </div>
                   </div>
-                  {canManage && cell.active && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void retireCell(cell)}>{l("Retire", "退出规划")}</Button>}
+                  {cell.active && canRetire(cell.project_id) && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void retireCell(cell)}>{l("Retire", "退出规划")}</Button>}
                 </div>
               ))}
             </div>
           )}
-          {editable && teams.length > 0 && projects.length > 0 && agents.length > 0 && roles.length > 0 && (
+          {editable && activeTeams.length > 0 && activeProjects.length > 0 && agents.length > 0 && roles.length > 0 && (
             <form className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/20 p-3 sm:grid-cols-2" onSubmit={assign}>
-              <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Team", "团队")}<select className={selectClass + " w-full"} value={assignTeamID} disabled={busy} onChange={(e) => setAssignTeamID(e.target.value)}>{teams.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></label>
-              <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Project", "项目")}<select className={selectClass + " w-full"} value={assignProjectID} disabled={busy} onChange={(e) => setAssignProjectID(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>
+              <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Team", "团队")}<select className={selectClass + " w-full"} value={assignTeamID} disabled={busy} onChange={(e) => setAssignTeamID(e.target.value)}>{activeTeams.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></label>
+              <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Project", "项目")}<select className={selectClass + " w-full"} value={assignProjectID} disabled={busy} onChange={(e) => setAssignProjectID(e.target.value)}>{activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>
               <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Agent identity", "Agent 身份")}<select className={selectClass + " w-full"} value={assignAgentID} disabled={busy} onChange={(e) => setAssignAgentID(e.target.value)}>{agents.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}</select></label>
               <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Planned role", "规划角色")}<select className={selectClass + " w-full"} value={assignRoleID} disabled={busy} onChange={(e) => setAssignRoleID(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.id})</option>)}</select></label>
               <div className="min-w-0 sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !assignTeamID || !assignProjectID || !assignAgentID || !assignRoleID}>{busy ? l("Saving…", "保存中…") : l("Assign matrix cell", "保存矩阵分工")}</Button></div>

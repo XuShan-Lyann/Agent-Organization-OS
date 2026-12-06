@@ -6,6 +6,7 @@ package commandcenter
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -131,7 +132,9 @@ func (s *Store) retryEligibleTasksTx(ctx context.Context, tx *sql.Tx) (int, erro
 	candidates, err := queryAutoRecoveryCandidatesTx(
 		ctx,
 		tx,
-		`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts`,
+		`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts
+		  AND NOT EXISTS (SELECT 1 FROM cc_execution e WHERE e.tenant_id=t.tenant_id
+		    AND e.project_id=t.project_id AND e.task_id=t.id AND e.termination_confirmed=0)`,
 		FailedRetryable,
 	)
 	if err != nil {
@@ -148,9 +151,12 @@ func (s *Store) retryEligibleTasksTx(ctx context.Context, tx *sql.Tx) (int, erro
 		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts || sessionControlHeld(t) {
 			continue
 		}
-		if err := s.requireTaskExecutionIdle(ctx, tx, actor, c.projectID, c.taskID); err != nil {
+		if err := s.requireTaskExecutionIdle(ctx, tx, actor, c.projectID, c.taskID); errors.Is(err, ErrBusy) {
 			continue
+		} else if err != nil {
+			return retried, err
 		}
+		failureReason := redactExecutionOutput(t.FailureReason)
 		prevVersion := t.Version
 		t.Version++
 		t.State = Ready
@@ -161,7 +167,8 @@ func (s *Store) retryEligibleTasksTx(ctx context.Context, tx *sql.Tx) (int, erro
 		if err := s.event(ctx, tx, actor, c.projectID, c.taskID, "task.auto_retried", t.State, t.Version); err != nil {
 			return retried, err
 		}
-		if err := s.governanceEvent(ctx, tx, actor, c.workspaceID, c.taskID, "task.auto_retried", fmt.Sprintf("attempt_no=%d max_attempts=%d", t.AttemptNo, t.MaxAttempts)); err != nil {
+		detail := fmt.Sprintf("project=%s attempt_no=%d max_attempts=%d failure_reason=%q", c.projectID, t.AttemptNo, t.MaxAttempts, failureReason)
+		if err := s.governanceEvent(ctx, tx, actor, c.workspaceID, c.taskID, "task.auto_retried", detail); err != nil {
 			return retried, err
 		}
 		retried++

@@ -72,6 +72,8 @@ func newRemoteFixture(t *testing.T, version string, caps AdapterCapabilities, pr
 				return
 			}
 			switch fixture.mode.Load().(string) {
+			case "hold-unconfirmed":
+				<-r.Context().Done()
 			case "drop":
 				// Simulate a lost response: the connector accepted the work but the
 				// client never sees the terminal record on this connection.
@@ -93,6 +95,10 @@ func newRemoteFixture(t *testing.T, version string, caps AdapterCapabilities, pr
 			}
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/executions/"):
 			fixture.gets.Add(1)
+			if fixture.mode.Load().(string) == "hold-unconfirmed" {
+				writeRemoteJSON(w, r, fixture.token, http.StatusOK, remoteExecution{State: ExecutionRunning})
+				return
+			}
 			if fixture.mode.Load().(string) == "unsigned" {
 				body, _ := json.Marshal(remoteExecution{State: ExecutionSucceeded, Output: "recovered"})
 				w.Header().Set("Content-Type", "application/json")
@@ -305,4 +311,31 @@ func TestRemoteExecutionRejectsUnsignedOutcome(t *testing.T) {
 	if failed.State != ExecutionFailed || failed.Error == "" {
 		t.Fatalf("unsigned outcome was trusted: %+v", failed)
 	}
+}
+
+func TestRemoteCancellationAcknowledgmentDoesNotReleaseExecution(t *testing.T) {
+	caps := AdapterCapabilities{ForceCancel: true, MaxConcurrency: 1, Network: true, FileSystem: "workspace"}
+	fixture := newRemoteFixture(t, "1.0.0", caps, []string{"/usr/bin/echo"})
+	s := setup(t)
+	s.secrets = stubWebhookSecretResolver{secrets: map[string]Secret{"remote-ref": {RemoteToken: fixture.token}}}
+	adapter := registerRemoteAdapter(t, s, fixture, "remote")
+	mustHealth(t, s, "health-before-timeout", adapter)
+	task := start(t, s, create(t, s, "unconfirmed-remote"))
+
+	fixture.mode.Store("hold-unconfirmed")
+	request := executionRequest(task, adapter, "/usr/bin/echo", "fixture")
+	request.TimeoutSeconds = 1
+	execution := okVal[Execution](t)(s.Execute(ctx, mock, "remote-unconfirmed", "demo", task.ID, request))
+	if execution.State != ExecutionTimedOut || !execution.TerminationUnconfirmed || fixture.deletes.Load() != 1 || fixture.gets.Load() == 0 {
+		t.Fatalf("execution=%+v deletes=%d gets=%d", execution, fixture.deletes.Load(), fixture.gets.Load())
+	}
+	_, err := s.Execute(ctx, mock, "remote-second", "demo", task.ID, request)
+	requireError(t, err, ErrBusy)
+
+	fixture.mode.Store("success")
+	confirmed := okVal[Execution](t)(s.CancelExecution(ctx, operator, "check-terminated", "demo", task.ID, execution.ID, CancelExecution{}))
+	if confirmed.TerminationUnconfirmed || fixture.posts.Load() != 1 {
+		t.Fatalf("confirmation=%+v posts=%d", confirmed, fixture.posts.Load())
+	}
+	okVal[Execution](t)(s.Execute(ctx, mock, "remote-next", "demo", task.ID, request))
 }

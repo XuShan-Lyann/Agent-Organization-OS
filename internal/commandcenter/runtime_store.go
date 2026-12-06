@@ -80,6 +80,11 @@ func (s *Store) RegisterAdapter(ctx context.Context, p Principal, key, workspace
 	if err := validateAdapterSecurityPaths(normalized, s.secretsDir()); err != nil {
 		return Adapter{}, err
 	}
+	if normalized.Local != nil && normalized.Local.Isolation != nil && normalized.Local.Isolation.Mode == IsolationContainer {
+		if s.containerRuntimeConfig() == nil {
+			return Adapter{}, ErrUnsupported
+		}
+	}
 	return mutate(ctx, s, p, key, "adapter.register", struct {
 		Workspace string
 		Adapter   NewAdapter
@@ -310,7 +315,7 @@ type executionStart struct {
 }
 
 func executionColumns() string {
-	return `id, workspace_id, project_id, task_id, adapter_id, state, exit_code, output, output_truncated, duration_ms, error, error_class, retry_after, usage_json, requested_by, created_at, started_at, finished_at`
+	return `id, workspace_id, project_id, task_id, adapter_id, state, exit_code, output, output_truncated, duration_ms, error, error_class, retry_after, usage_json, requested_by, created_at, started_at, finished_at, termination_confirmed`
 }
 
 func scanExecution(row rowScanner) (Execution, error) {
@@ -318,14 +323,16 @@ func scanExecution(row rowScanner) (Execution, error) {
 		execution Execution
 		truncated int
 		usageJSON string
+		confirmed bool
 	)
-	if err := row.Scan(&execution.ID, &execution.WorkspaceID, &execution.ProjectID, &execution.TaskID, &execution.AdapterID, &execution.State, &execution.ExitCode, &execution.Output, &truncated, &execution.DurationMS, &execution.Error, &execution.ErrorClass, &execution.RetryAfter, &usageJSON, &execution.RequestedBy, &execution.CreatedAt, &execution.StartedAt, &execution.FinishedAt); err != nil {
+	if err := row.Scan(&execution.ID, &execution.WorkspaceID, &execution.ProjectID, &execution.TaskID, &execution.AdapterID, &execution.State, &execution.ExitCode, &execution.Output, &truncated, &execution.DurationMS, &execution.Error, &execution.ErrorClass, &execution.RetryAfter, &usageJSON, &execution.RequestedBy, &execution.CreatedAt, &execution.StartedAt, &execution.FinishedAt, &confirmed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Execution{}, ErrNotFound
 		}
 		return Execution{}, err
 	}
 	execution.OutputTruncated = truncated == 1
+	execution.TerminationUnconfirmed = execution.State != ExecutionRunning && !confirmed
 	if strings.TrimSpace(usageJSON) != "" {
 		var u CLIUsage
 		if err := json.Unmarshal([]byte(usageJSON), &u); err != nil {
@@ -340,42 +347,26 @@ func readExecution(ctx context.Context, tx *sql.Tx, p Principal, project, task, 
 	return scanExecution(tx.QueryRowContext(ctx, `SELECT `+executionColumns()+` FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND id=?`, p.TenantID, project, task, id))
 }
 
-// durableExecutionState is the pre-start guard. It reads only the state column
-// and deliberately ignores caller cancellation so a client disconnect cannot
-// make a live execution look settled.
+// durableExecutionState supports the pre-start guard and the cancellation
+// observer without materializing an execution's output.
 func (s *Store) durableExecutionState(ctx context.Context, id string) (ExecutionState, error) {
 	var state ExecutionState
-	err := s.db.QueryRowContext(context.WithoutCancel(ctx), `SELECT state FROM cc_execution WHERE id=?`, id).Scan(&state)
+	err := s.db.QueryRowContext(ctx, `SELECT state FROM cc_execution WHERE id=?`, id).Scan(&state)
 	return state, err
 }
 
-// requireTaskExecutionIdle guards a new claim or an expired-lease recovery.
-// A cancellation row may already be terminal while its local runner is still
-// stopping. Neither that row nor a live execution is an admission grant.
+// requireTaskExecutionIdle guards a new claim, retry, or execution. Only
+// durable termination confirmation from the owning runner releases the gate.
 func (s *Store) requireTaskExecutionIdle(ctx context.Context, tx *sql.Tx, p Principal, project, task string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,state FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND state IN (?,?)`,
-		p.TenantID, project, task, ExecutionRunning, ExecutionCancelled)
+	busy, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND termination_confirmed=0)`,
+		p.TenantID, project, task)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var state ExecutionState
-		if err := rows.Scan(&id, &state); err != nil {
-			return err
-		}
-		if state == ExecutionRunning {
-			return ErrBusy
-		}
-		s.mu.Lock()
-		tracked := s.running[id] != nil
-		s.mu.Unlock()
-		if tracked {
-			return ErrBusy
-		}
+	if busy {
+		return ErrBusy
 	}
-	return rows.Err()
+	return nil
 }
 
 // Execute runs one bounded, synchronous command for the lease-owning mock. The
@@ -554,6 +545,9 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	if sessionControlHeld(t) {
 		return executionStart{}, ErrDenied
 	}
+	if err := s.requireTaskExecutionIdle(ctx, tx, p, project, task); err != nil {
+		return executionStart{}, err
+	}
 	adapter, err := readAdapter(ctx, tx, p, workspace, request.AdapterID)
 	if err != nil {
 		return executionStart{}, err
@@ -679,6 +673,7 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 	contract := evaluateCLIContractOutcome(started.Adapter.CLI, outcome, nowUnix)
 	final := started.Execution
 	final.State = contract.State
+	final.TerminationUnconfirmed = outcome.TerminationUnknown
 	final.ExitCode = outcome.ExitCode
 	final.Output = outcome.Output
 	final.OutputTruncated = outcome.Truncated
@@ -699,7 +694,7 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 		}
 		usageJSON = string(encodedUsage)
 	}
-	result, err := tx.ExecContext(base, `UPDATE cc_execution SET state=?, exit_code=?, output=?, output_truncated=?, duration_ms=?, error=?, error_class=?, retry_after=?, usage_json=?, finished_at=? WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`, final.State, final.ExitCode, final.Output, boolInt(final.OutputTruncated), final.DurationMS, final.Error, final.ErrorClass, final.RetryAfter, usageJSON, final.FinishedAt, p.TenantID, final.ProjectID, final.TaskID, final.ID, ExecutionRunning)
+	result, err := tx.ExecContext(base, `UPDATE cc_execution SET state=?, exit_code=?, output=?, output_truncated=?, duration_ms=?, error=?, error_class=?, retry_after=?, usage_json=?, finished_at=?, termination_confirmed=? WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`, final.State, final.ExitCode, final.Output, boolInt(final.OutputTruncated), final.DurationMS, final.Error, final.ErrorClass, final.RetryAfter, usageJSON, final.FinishedAt, boolInt(!outcome.TerminationUnknown), p.TenantID, final.ProjectID, final.TaskID, final.ID, ExecutionRunning)
 	if err != nil {
 		return Execution{}, err
 	}
@@ -716,6 +711,11 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 	if affected == 0 {
 		// A concurrent cancel already recorded a terminal state. Keep it and
 		// report what the platform recorded, not what this goroutine observed.
+		if !outcome.TerminationUnknown {
+			if _, err := tx.ExecContext(base, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`, p.TenantID, final.ProjectID, final.TaskID, final.ID, ExecutionCancelled); err != nil {
+				return Execution{}, err
+			}
+		}
 		stored, err := readExecution(base, tx, p, final.ProjectID, final.TaskID, final.ID)
 		if err != nil {
 			return Execution{}, err
@@ -857,7 +857,24 @@ func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, 
 		return Execution{}, err
 	}
 	defer readTx.Rollback()
-	return readExecution(readCtx, readTx, p, project, task, id)
+	execution, err = readExecution(readCtx, readTx, p, project, task, id)
+	if err != nil || !execution.TerminationUnconfirmed {
+		return execution, err
+	}
+	adapter, err := readAdapter(readCtx, readTx, p, execution.WorkspaceID, execution.AdapterID)
+	if err != nil {
+		return Execution{}, err
+	}
+	if err := readTx.Commit(); err != nil {
+		return Execution{}, err
+	}
+	if adapter.Kind == AdapterRemote && s.confirmRemoteTermination(readCtx, p.TenantID, execution, adapter) {
+		if _, err := s.db.ExecContext(readCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning); err != nil {
+			return Execution{}, err
+		}
+		execution.TerminationUnconfirmed = false
+	}
+	return execution, nil
 }
 
 // Executions lists the recorded execution history of one task for humans with

@@ -291,30 +291,30 @@ func (s *Store) runRemote(ctx context.Context, scope SecretScope, id string, cfg
 
 	select {
 	case <-ctx.Done():
-		// Ask the connector to stop, but keep the platform's own deadline or
-		// cancellation verdict; the response is deliberately not authoritative.
-		s.cancelRemote(id, cfg, token, client)
-		select {
-		case <-done:
-		case <-time.After(remoteCancelTimeout):
-		}
-		if errors.Is(context.Cause(ctx), errExecutionCancelled) {
-			return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: "cancelled by operator"}
-		}
-		return executionOutcome{State: ExecutionTimedOut, ExitCode: -1, Error: "execution exceeded its deadline"}
+		return s.interruptRemote(ctx, id, cfg, token, client, maxOutput)
 	case result := <-done:
-		if result.err != nil && ctx.Err() == nil {
-			// A dropped response is not proof that nothing ran. Recover the
-			// terminal record by id before calling the execution failed.
-			if recovered, ok := s.recoverRemote(ctx, id, cfg, token, client, maxOutput); ok {
-				return recovered
+		if result.err == nil && result.status >= 200 && result.status < 300 {
+			if outcome, ok := remoteOutcomeStrict(result.data, maxOutput); ok {
+				return outcome
 			}
-			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(result.err)}
+		}
+		if ctx.Err() != nil {
+			return s.interruptRemote(ctx, id, cfg, token, client, maxOutput)
+		}
+		// A dropped or invalid response is not proof that nothing ran.
+		if recovered, ok := s.recoverRemote(ctx, id, cfg, token, client, maxOutput); ok {
+			return recovered
+		}
+		if ctx.Err() != nil {
+			return s.interruptRemote(ctx, id, cfg, token, client, maxOutput)
+		}
+		if result.err != nil {
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(result.err), TerminationUnknown: true}
 		}
 		if result.status < 200 || result.status > 299 {
-			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: fmt.Sprintf("connector returned status %d", result.status)}
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: fmt.Sprintf("connector returned status %d", result.status), TerminationUnknown: true}
 		}
-		return remoteOutcome(result.data, maxOutput)
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "connector returned an invalid execution record", TerminationUnknown: true}
 	}
 }
 
@@ -338,18 +338,41 @@ func (s *Store) recoverRemote(ctx context.Context, id string, cfg *RemoteAdapter
 	return executionOutcome{}, false
 }
 
-func (s *Store) cancelRemote(id string, cfg *RemoteAdapterConfig, token []byte, client *http.Client) {
-	ctx, cancel := context.WithTimeout(context.Background(), remoteCancelTimeout)
+func (s *Store) interruptRemote(ctx context.Context, id string, cfg *RemoteAdapterConfig, token []byte, client *http.Client, maxOutput int64) executionOutcome {
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteCancelTimeout)
 	defer cancel()
-	_, _, _ = remoteCall(ctx, client, cfg, token, http.MethodDelete, "/v1/executions/"+id, nil)
+	_, _, _ = remoteCall(cancelCtx, client, cfg, token, http.MethodDelete, "/v1/executions/"+id, nil)
+
+	// A DELETE acknowledgment can mean that a stop was requested. Only a
+	// signed terminal execution record confirms that the runner has stopped.
+	confirmCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), remoteCancelTimeout)
+	defer stop()
+	_, confirmed := s.recoverRemote(confirmCtx, id, cfg, token, client, maxOutput)
+	if errors.Is(context.Cause(ctx), errExecutionCancelled) {
+		return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: "cancelled by operator", TerminationUnknown: !confirmed}
+	}
+	return executionOutcome{State: ExecutionTimedOut, ExitCode: -1, Error: "execution exceeded its deadline", TerminationUnknown: !confirmed}
 }
 
-func remoteOutcome(data []byte, maxOutput int64) executionOutcome {
-	outcome, ok := remoteOutcomeStrict(data, maxOutput)
-	if !ok {
-		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "connector returned an invalid execution record"}
+// A later explicit cancellation can check for a signed terminal record when
+// the original runner could not confirm exit. This only reads the existing
+// execution ID and never replays its command.
+func (s *Store) confirmRemoteTermination(ctx context.Context, tenant string, execution Execution, adapter Adapter) bool {
+	requester, ok := strings.CutPrefix(execution.RequestedBy, string(Mock)+":")
+	if !ok || !validID(requester) || adapter.Remote == nil {
+		return false
 	}
-	return outcome
+	scope := SecretScope{TenantID: tenant, WorkspaceID: execution.WorkspaceID, ActorID: requester}
+	token, err := s.remoteToken(ctx, scope, adapter.CredentialRef)
+	if err != nil {
+		return false
+	}
+	client, err := remoteHTTPClient(adapter.Remote)
+	if err != nil {
+		return false
+	}
+	_, confirmed := s.recoverRemote(ctx, execution.ID, adapter.Remote, token, client, 0)
+	return confirmed
 }
 
 func remoteOutcomeStrict(data []byte, maxOutput int64) (executionOutcome, bool) {

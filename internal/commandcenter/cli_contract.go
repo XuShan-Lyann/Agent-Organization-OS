@@ -293,6 +293,9 @@ func sanitizeErrorClass(value string) string {
 }
 
 func (s *Store) probeLocalCLIContract(ctx context.Context, adapter Adapter, plan adapterPlan) (AdapterHealth, string, string, int64) {
+	if plan.local != nil && plan.local.Isolation != nil && plan.local.Isolation.Mode == IsolationContainer && s.containerRuntimeConfig() == nil {
+		return HealthUnhealthy, ErrUnsupported.Error(), "probe_error", 0
+	}
 	if err := probeLocal(plan.local); err != nil {
 		return HealthUnhealthy, err.Error(), "probe_error", 0
 	}
@@ -304,7 +307,7 @@ func (s *Store) probeLocalCLIContract(ctx context.Context, adapter Adapter, plan
 		program = plan.local.Programs[0]
 	}
 	argv := append([]string{program}, adapter.CLI.VersionArgs...)
-	outcome := runLocalWithSecrets(ctx, plan.local, argv, 16<<10, s.secretsDir())
+	outcome := runLocalWithOptions(ctx, plan.local, argv, 16<<10, s.secretsDir(), s.containerRuntimeConfig(), plan.network)
 	redactExecutionOutcome(&outcome)
 	parsed := evaluateCLIContractOutcome(adapter.CLI, outcome, s.now().Unix())
 	switch parsed.State {

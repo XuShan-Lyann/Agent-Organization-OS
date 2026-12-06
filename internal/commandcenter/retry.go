@@ -37,6 +37,7 @@ func (s *Store) FailTask(ctx context.Context, p Principal, key, project, id stri
 	if in.ErrorClass == "quota_exhausted" || in.ErrorClass == "rate_limit" || in.ErrorClass == "auth_required" {
 		return Task{}, ErrInvalid
 	}
+	reason := redactExecutionOutput(in.Reason)
 	var executionIDs []string
 	task, err := s.transition(ctx, p, key, project, id, "", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if err := s.checkLease(p, t, in.LeaseID); err != nil {
@@ -54,13 +55,13 @@ func (s *Store) FailTask(ctx context.Context, p Principal, key, project, id stri
 			}
 			t.Usage += in.Usage
 		}
-		ids, err := s.cancelTaskExecutions(ctx, tx, p, *t, "failed: "+in.Reason)
+		ids, err := s.cancelTaskExecutions(ctx, tx, p, *t, "failed: "+reason)
 		if err != nil {
 			return err
 		}
 		executionIDs = append(executionIDs, ids...)
 		t.Claimant, t.LeaseID, t.LeaseExpires = "", "", 0
-		t.FailureReason = in.Reason
+		t.FailureReason = reason
 
 		eventKind := "task.failed_terminal"
 		if in.Retryable && t.Idempotent && t.AttemptNo < t.MaxAttempts {
@@ -90,9 +91,12 @@ func (s *Store) RetryTask(ctx context.Context, p Principal, key, project, id str
 	if err := authorize(p, Human); err != nil {
 		return Task{}, err
 	}
-	return s.transition(ctx, p, key, project, id, "task.retried", in.Version, in, func(_ *sql.Tx, t *Task) error {
+	return s.transition(ctx, p, key, project, id, "task.retried", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts {
 			return ErrConflict
+		}
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		t.State = Ready
 		t.Claimant, t.LeaseID, t.LeaseExpires, t.FailureReason = "", "", 0, ""

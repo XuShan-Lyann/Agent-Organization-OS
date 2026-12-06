@@ -56,7 +56,7 @@ func TestQuotaDeferralRequiresEvidenceAndSingleUsePerAttempt(t *testing.T) {
 	}
 
 	stamp := s.now().Unix()
-	_, err = s.db.Exec(`INSERT INTO cc_execution(tenant_id,workspace_id,project_id,task_id,adapter_id,id,state,exit_code,output,output_truncated,duration_ms,error,error_class,retry_after,usage_json,requested_by,created_at,started_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err = s.db.Exec(`INSERT INTO cc_execution(tenant_id,workspace_id,project_id,task_id,adapter_id,id,state,exit_code,output,output_truncated,duration_ms,error,error_class,retry_after,usage_json,requested_by,created_at,started_at,finished_at,termination_confirmed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
 		operator.TenantID, DefaultWorkspace, "demo", created.ID, adapter.ID, "review-quota-evidence", ExecutionQuotaExhausted,
 		0, "", 0, 0, "rate limited", "rate_limit", 0, "", "mock_harness:mock-1", stamp, stamp, stamp)
 	if err != nil {

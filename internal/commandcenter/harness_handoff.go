@@ -137,6 +137,13 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			if err := checkAdapterAdmissible(adapter, nowTime.Unix()); err != nil {
 				return HarnessHandoffRecord{}, err
 			}
+			targetBinding, bound, err := readAgentRuntime(ctx, tx, p.TenantID, workspace, in.TargetActor)
+			if err != nil {
+				return HarnessHandoffRecord{}, err
+			}
+			if !bound || !slices.Contains(targetBinding.AllowedAdapters, in.TargetAdapterID) {
+				return HarnessHandoffRecord{}, ErrDenied
+			}
 
 			fromActor := t.Claimant
 			if fromActor == "" {
@@ -184,28 +191,19 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			// Verify and switch the target actor's runtime adapter binding after
 			// clearing this task's lease/execution so same-actor harness hops work
 			// cleanly while concurrent executions on other tasks still block.
-			targetBinding, bound, err := readAgentRuntime(ctx, tx, p.TenantID, workspace, in.TargetActor)
-			if err != nil {
-				return HarnessHandoffRecord{}, err
-			}
-			if bound {
-				if !slices.Contains(targetBinding.AllowedAdapters, in.TargetAdapterID) {
-					return HarnessHandoffRecord{}, ErrDenied
+			if targetBinding.ActiveAdapterID != in.TargetAdapterID {
+				if err := requireAgentRuntimeMutable(ctx, tx, p.TenantID, workspace, in.TargetActor); err != nil {
+					return HarnessHandoffRecord{}, err
 				}
-				if targetBinding.ActiveAdapterID != in.TargetAdapterID {
-					if err := requireAgentRuntimeMutable(ctx, tx, p.TenantID, workspace, in.TargetActor); err != nil {
-						return HarnessHandoffRecord{}, err
-					}
-					res, err := tx.ExecContext(ctx,
-						`UPDATE cc_agent_runtime SET active_adapter_id=?, version=version+1, updated_by=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND agent_id=? AND version=?`,
-						in.TargetAdapterID, p.ActorID, nowTime.Unix(), p.TenantID, workspace, in.TargetActor, targetBinding.Version,
-					)
-					if err != nil {
-						return HarnessHandoffRecord{}, err
-					}
-					if n, err := res.RowsAffected(); err != nil || n != 1 {
-						return HarnessHandoffRecord{}, ErrConflict
-					}
+				res, err := tx.ExecContext(ctx,
+					`UPDATE cc_agent_runtime SET active_adapter_id=?, version=version+1, updated_by=?, updated_at=? WHERE tenant_id=? AND workspace_id=? AND agent_id=? AND version=?`,
+					in.TargetAdapterID, p.ActorID, nowTime.Unix(), p.TenantID, workspace, in.TargetActor, targetBinding.Version,
+				)
+				if err != nil {
+					return HarnessHandoffRecord{}, err
+				}
+				if n, err := res.RowsAffected(); err != nil || n != 1 {
+					return HarnessHandoffRecord{}, ErrConflict
 				}
 			}
 

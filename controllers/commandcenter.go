@@ -79,6 +79,12 @@ func InitCommandCenter() error {
 	if err != nil {
 		return err
 	}
+	if rt := strings.TrimSpace(conf.GetConfigString("commandCenterContainerRuntime")); rt != "" {
+		if err := store.SetContainerRuntime(commandcenter.ContainerRuntimeConfig{Binary: rt}); err != nil {
+			store.Close()
+			return err
+		}
+	}
 	store.SetActorVerifier(verifyCommandCenterActor)
 	handler, err := commandcenter.NewHostHTTPHandler(store, verifyCommandCenterSession, conf.GetConfigString("commandCenterPublicOrigin"))
 	if err != nil {

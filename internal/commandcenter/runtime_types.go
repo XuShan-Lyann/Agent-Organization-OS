@@ -331,24 +331,25 @@ type CancelExecution struct {
 }
 
 type Execution struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspace_id"`
-	ProjectID       string         `json:"project_id"`
-	TaskID          string         `json:"task_id"`
-	AdapterID       string         `json:"adapter_id"`
-	State           ExecutionState `json:"state"`
-	ExitCode        int            `json:"exit_code"`
-	Output          string         `json:"output"`
-	OutputTruncated bool           `json:"output_truncated"`
-	DurationMS      int64          `json:"duration_ms"`
-	Error           string         `json:"error,omitempty"`
-	ErrorClass      string         `json:"error_class,omitempty"`
-	RetryAfter      int64          `json:"retry_after,omitempty"`
-	Usage           *CLIUsage      `json:"usage,omitempty"`
-	RequestedBy     string         `json:"requested_by"`
-	CreatedAt       int64          `json:"created_at"`
-	StartedAt       int64          `json:"started_at"`
-	FinishedAt      int64          `json:"finished_at,omitempty"`
+	TerminationUnconfirmed bool           `json:"termination_unconfirmed,omitempty"`
+	ID                     string         `json:"id"`
+	WorkspaceID            string         `json:"workspace_id"`
+	ProjectID              string         `json:"project_id"`
+	TaskID                 string         `json:"task_id"`
+	AdapterID              string         `json:"adapter_id"`
+	State                  ExecutionState `json:"state"`
+	ExitCode               int            `json:"exit_code"`
+	Output                 string         `json:"output"`
+	OutputTruncated        bool           `json:"output_truncated"`
+	DurationMS             int64          `json:"duration_ms"`
+	Error                  string         `json:"error,omitempty"`
+	ErrorClass             string         `json:"error_class,omitempty"`
+	RetryAfter             int64          `json:"retry_after,omitempty"`
+	Usage                  *CLIUsage      `json:"usage,omitempty"`
+	RequestedBy            string         `json:"requested_by"`
+	CreatedAt              int64          `json:"created_at"`
+	StartedAt              int64          `json:"started_at"`
+	FinishedAt             int64          `json:"finished_at,omitempty"`
 }
 
 // ExecutionPage is a bounded page of execution history. CreatedAt is only
@@ -674,12 +675,23 @@ func normalizeOSIsolation(in *OSIsolationConfig) (*OSIsolationConfig, error) {
 			RunAsGID: in.RunAsGID,
 		}, nil
 	case IsolationContainer:
-		if !validContainerImage(image) || !in.ReadOnlyRootFS || !in.DropAllCapabilities || in.RunAsUID < 0 || in.RunAsGID < 0 {
+		if !validContainerImage(image) || !in.ReadOnlyRootFS || !in.DropAllCapabilities ||
+			in.RunAsUID < 0 || in.RunAsGID < 0 ||
+			(in.RunAsUID == 0) != (in.RunAsGID == 0) {
 			return nil, ErrInvalid
 		}
-		// No external container runtime is wired in-process; fail closed
-		// instead of silently executing on the host.
-		return nil, ErrUnsupported
+		uid, gid := in.RunAsUID, in.RunAsGID
+		if uid == 0 && gid == 0 {
+			uid, gid = 65534, 65534
+		}
+		return &OSIsolationConfig{
+			Mode:                IsolationContainer,
+			ContainerImage:      image,
+			RunAsUID:            uid,
+			RunAsGID:            gid,
+			ReadOnlyRootFS:      true,
+			DropAllCapabilities: true,
+		}, nil
 	default:
 		return nil, ErrInvalid
 	}
@@ -715,11 +727,12 @@ type adapterPlan struct {
 	ssh           *SSHAdapterConfig
 	remote        *RemoteAdapterConfig
 	credentialRef string
+	network       bool
 	programs      map[string]bool
 }
 
 func planAdapter(adapter Adapter) (adapterPlan, error) {
-	plan := adapterPlan{kind: adapter.Kind, programs: make(map[string]bool), credentialRef: adapter.CredentialRef}
+	plan := adapterPlan{kind: adapter.Kind, programs: make(map[string]bool), credentialRef: adapter.CredentialRef, network: adapter.Capabilities.Network}
 	switch adapter.Kind {
 	case AdapterLocal:
 		if adapter.Local == nil || adapter.SSH != nil || adapter.Remote != nil {

@@ -10,6 +10,47 @@ import (
 	"testing"
 )
 
+func TestTenantPolicyScopeIsImmutable(t *testing.T) {
+	s := setup(t)
+	other := okVal[Workspace](t)(s.CreateWorkspace(ctx, operator, "policy-workspace", "other", "Other workspace"))
+	input := NewTenantPolicy{
+		ID: "workspace-budget", WorkspaceID: other.ID,
+		Action: PolicyActionTaskCreate, Effect: PolicyEffectAllow, MaxBudgetCents: 100,
+	}
+	original := okVal[TenantPolicy](t)(s.UpsertTenantPolicy(ctx, operator, "policy-create", input))
+	input.Version = original.Version
+	input.WorkspaceID = DefaultWorkspace
+	input.MaxBudgetCents = 200
+
+	_, err := s.UpsertTenantPolicy(ctx, operator, "policy-rescope", input)
+	requireError(t, err, ErrConflict)
+
+	proposal := okVal[OrgProposal](t)(s.CreateOrgProposal(ctx, operator, "policy-propose-rescope", DefaultWorkspace, NewOrgProposal{
+		ID: "proposal-budget", Kind: OrgProposalKindTenantPolicy, ProjectID: "demo",
+		AdvisoryCode: "low_completion_rate", StatisticsVersion: CapabilityStatisticsVersion,
+		TargetID: input.ID, Summary: "Review the task creation budget", Policy: &input,
+	}))
+	_, err = s.DecideOrgProposal(ctx, operator, "policy-approve-rescope", DefaultWorkspace, proposal.ID, DecideOrgProposalInput{
+		Version: proposal.Version, Approve: true, Reason: "Review requested",
+	})
+	requireError(t, err, ErrConflict)
+
+	policies := okVal[[]TenantPolicy](t)(s.ListTenantPolicies(ctx, operator, other.ID))
+	if len(policies) != 1 || policies[0].Version != original.Version || policies[0].MaxBudgetCents != original.MaxBudgetCents {
+		t.Fatalf("scope conflict changed the stored policy: %+v", policies)
+	}
+	proposals := okVal[[]OrgProposal](t)(s.OrgProposals(ctx, operator, DefaultWorkspace))
+	if len(proposals) != 1 || proposals[0].Status != OrgProposalPending || proposals[0].Version != proposal.Version {
+		t.Fatalf("scope conflict settled the proposal: %+v", proposals)
+	}
+
+	input.WorkspaceID = other.ID
+	updated := okVal[TenantPolicy](t)(s.UpsertTenantPolicy(ctx, operator, "policy-update", input))
+	if updated.WorkspaceID != original.WorkspaceID || updated.Version != original.Version+1 || updated.MaxBudgetCents != input.MaxBudgetCents {
+		t.Fatalf("same-scope policy update = %+v", updated)
+	}
+}
+
 func TestOrgProposalsRequireHumanApprovalAndApplyAtomically(t *testing.T) {
 	s := setup(t)
 	reviewer := Principal{TenantID: "org-a", ActorID: "reviewer", Kind: Human}

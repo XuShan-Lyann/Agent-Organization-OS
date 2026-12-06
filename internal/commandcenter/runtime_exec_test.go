@@ -240,7 +240,7 @@ func TestTaskExecutionIdleGate(t *testing.T) {
 		}
 	}
 	check(nil)
-	// Exercise the admission predicate on synthetic storage/handle states;
+	// Exercise the admission predicate on synthetic durable states;
 	// no adapter is dispatched and no task is recovered or reassigned.
 	const executionID = "fixture-execution"
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO cc_execution(tenant_id,workspace_id,project_id,task_id,adapter_id,id,state,exit_code,output,output_truncated,duration_ms,requested_by,created_at,started_at) VALUES(?,?,?,?,?,?,?,0,'',0,0,?,1,1)`,
@@ -251,21 +251,10 @@ func TestTaskExecutionIdleGate(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `UPDATE cc_execution SET state=? WHERE id=?`, ExecutionCancelled, executionID); err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	if s.running == nil {
-		s.running = make(map[string]*runningExecution)
-	}
-	s.running[executionID] = &runningExecution{done: make(chan struct{})}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, executionID)
-		s.mu.Unlock()
-	}()
 	check(ErrBusy)
-	s.mu.Lock()
-	delete(s.running, executionID)
-	s.mu.Unlock()
+	if _, err := s.db.ExecContext(ctx, `UPDATE cc_execution SET termination_confirmed=1 WHERE id=?`, executionID); err != nil {
+		t.Fatal(err)
+	}
 	check(nil)
 }
 

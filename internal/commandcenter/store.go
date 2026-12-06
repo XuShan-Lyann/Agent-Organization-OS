@@ -42,6 +42,9 @@ type Store struct {
 	// secrets resolves opaque credential references for the SSH connector. It
 	// is supplied by the host and is never persisted in the database.
 	secrets SecretResolver
+	// containerRuntime optionally configures a host-verified OCI CLI
+	// (docker/podman) for IsolationContainer local adapters.
+	containerRuntime *ContainerRuntimeConfig
 	// mu guards in-process executions only. Event readers have a separate
 	// bounded, process-local admission/wakeup registry.
 	mu      sync.Mutex
@@ -483,6 +486,11 @@ func migrate(db *sql.DB) error {
 			if _, err := tx.Exec(query); err != nil {
 				return err
 			}
+		}
+	}
+	if version < 36 {
+		if err := migrateExecutionTermination(tx); err != nil {
+			return err
 		}
 	}
 	var violations int

@@ -264,18 +264,22 @@ func (s *Store) SetTeamAssignment(ctx context.Context, p Principal, operationID,
 			if err != nil {
 				return TeamAssignment{}, err
 			}
-			var projectState LifecycleState
+			var projectState, workspaceState LifecycleState
 			err = tx.QueryRowContext(ctx, `
-				SELECT p.state
+				SELECT p.state, w.state
 				FROM cc_project p
 				JOIN cc_project_workspace pw ON pw.tenant_id=p.tenant_id AND pw.project_id=p.id
+				JOIN cc_workspace w ON w.tenant_id=pw.tenant_id AND w.id=pw.workspace_id
 				WHERE p.tenant_id=? AND pw.workspace_id=? AND p.id=?`,
-				p.TenantID, workspaceID, projectID).Scan(&projectState)
+				p.TenantID, workspaceID, projectID).Scan(&projectState, &workspaceState)
 			if errors.Is(err, sql.ErrNoRows) {
 				return TeamAssignment{}, ErrNotFound
 			}
 			if err != nil {
 				return TeamAssignment{}, err
+			}
+			if lifecycleClosed(projectState) || lifecycleClosed(workspaceState) || (*in.Active && projectState != LifecycleActive) {
+				return TeamAssignment{}, ErrLifecycle
 			}
 			var agentActiveInt int
 			err = tx.QueryRowContext(ctx, `
@@ -297,10 +301,6 @@ func (s *Store) SetTeamAssignment(ctx context.Context, p Principal, operationID,
 			if err != nil {
 				return TeamAssignment{}, err
 			}
-			if *in.Active && projectState != LifecycleActive {
-				return TeamAssignment{}, ErrLifecycle
-			}
-
 			existing, found, err := getTeamAssignmentTx(ctx, tx, p.TenantID, workspaceID, teamID, projectID, agentID)
 			if err != nil {
 				return TeamAssignment{}, err

@@ -1528,24 +1528,33 @@ export function openEventStream(organization: string, project: string, after: nu
 }
 
 const policyEffects = new Set(["allow", "deny"]);
-const policyActions = new Set(["task.create", "execution.start", "webhook.deliver", "artifact.publish"]);
+const policyActions = new Set(["*", "task.create", "adapter.register", "execution.start", "webhook.deliver", "artifact.publish"]);
 const proposalKinds = new Set(["role_update", "tenant_policy"]);
 const proposalStatuses = new Set(["pending", "approved", "rejected"]);
 
-function checkedTenantPolicy(value: TenantPolicy, expectedWorkspace?: string, expectedID?: string): TenantPolicy {
+function validPolicyValues(value: NewTenantPolicy) {
+  const {max_budget_cents = 0, max_rate_per_minute = 0, allowed_adapter_kinds = [], priority = 100, version = 0} = value;
+  return policyActions.has(value.action) && policyEffects.has(value.effect) &&
+    Number.isSafeInteger(max_budget_cents) && max_budget_cents >= 0 &&
+    Number.isSafeInteger(max_rate_per_minute) && max_rate_per_minute >= 0 &&
+    Number.isSafeInteger(priority) && priority >= 1 && priority <= 1000 &&
+    Number.isSafeInteger(version) && version >= 0 &&
+    (value.active === undefined || typeof value.active === "boolean") &&
+    Array.isArray(allowed_adapter_kinds) && allowed_adapter_kinds.every((kind) => typeof kind === "string" && kind.trim());
+}
+
+function checkedTenantPolicy(value: TenantPolicy, expectedWorkspace: string, expectedID?: string): TenantPolicy {
+  const {workspace_id = "", max_budget_cents = 0, max_rate_per_minute = 0} = value ?? {};
   if (!value || typeof value.id !== "string" || !value.id || typeof value.tenant_id !== "string" || !value.tenant_id ||
-    typeof value.workspace_id !== "string" || (expectedWorkspace !== undefined && value.workspace_id !== "" && value.workspace_id !== expectedWorkspace) ||
-    (expectedID !== undefined && value.id !== expectedID) ||
-    !policyActions.has(value.action) || !policyEffects.has(value.effect) ||
-    !Number.isSafeInteger(value.max_budget_cents) || value.max_budget_cents < 0 ||
-    !Number.isSafeInteger(value.max_rate_per_minute) || value.max_rate_per_minute < 0 ||
+    (workspace_id !== expectedWorkspace && (workspace_id !== "" || expectedID !== undefined)) ||
+    (expectedID !== undefined && value.id !== expectedID) || !validPolicyValues(value) ||
     !Number.isSafeInteger(value.priority) || value.priority < 1 ||
     typeof value.active !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 1 ||
     !Number.isSafeInteger(value.updated_at) || value.updated_at < 0) {
     throw new CommandCenterError(200, "invalid_response");
   }
   pathPart(value.id);
-  return value;
+  return {...value, workspace_id, max_budget_cents, max_rate_per_minute};
 }
 
 function checkedOrgProposal(value: OrgProposal, workspace: string, expectedID?: string): OrgProposal {
@@ -1562,6 +1571,20 @@ function checkedOrgProposal(value: OrgProposal, workspace: string, expectedID?: 
     throw new CommandCenterError(200, "invalid_response");
   }
   pathPart(value.id);
+  if (value.kind === "tenant_policy") {
+    if (!value.policy || value.role_update !== undefined || value.policy.id !== value.target_id ||
+      value.policy.workspace_id !== workspace || !validPolicyValues(value.policy)) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+  } else {
+    const role = value.role_update;
+    if (!role || value.policy !== undefined || !Number.isSafeInteger(role.version) || role.version < 1 ||
+      (role.active !== undefined && typeof role.active !== "boolean") ||
+      (role.io_contract !== undefined && (!role.io_contract || typeof role.io_contract !== "object" || Array.isArray(role.io_contract)))) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+    checkedRoleSpecInput({...role, id: value.target_id});
+  }
   return value;
 }
 

@@ -218,8 +218,9 @@ func upsertTenantPolicyTx(ctx context.Context, tx *sql.Tx, now int64, p Principa
 	if *normalized.Active {
 		activeInt = 1
 	}
+	var curWorkspace string
 	var curVersion int64
-	err := tx.QueryRowContext(ctx, `SELECT version FROM cc_tenant_policy WHERE tenant_id=? AND id=?`, p.TenantID, normalized.ID).Scan(&curVersion)
+	err := tx.QueryRowContext(ctx, `SELECT workspace_id,version FROM cc_tenant_policy WHERE tenant_id=? AND id=?`, p.TenantID, normalized.ID).Scan(&curWorkspace, &curVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		if normalized.Version != 0 && normalized.Version != 1 {
 			return TenantPolicy{}, ErrConflict
@@ -251,18 +252,26 @@ func upsertTenantPolicyTx(ctx context.Context, tx *sql.Tx, now int64, p Principa
 	if err != nil {
 		return TenantPolicy{}, err
 	}
-	if normalized.Version != curVersion {
+	// Writes are authorized for the requested workspace. Preserve the scope
+	// of an existing policy so that authorization cannot change another scope.
+	if normalized.WorkspaceID != curWorkspace || normalized.Version != curVersion {
 		return TenantPolicy{}, ErrConflict
 	}
 	nextVersion := curVersion + 1
-	if _, err := tx.ExecContext(
+	updated, err := tx.ExecContext(
 		ctx,
-		`UPDATE cc_tenant_policy SET workspace_id=?,action=?,effect=?,max_budget_cents=?,max_rate_per_minute=?,allowed_adapter_kinds=?,priority=?,active=?,version=?,updated_by=?,updated_at=? WHERE tenant_id=? AND id=? AND version=?`,
-		normalized.WorkspaceID, normalized.Action, normalized.Effect,
+		`UPDATE cc_tenant_policy SET action=?,effect=?,max_budget_cents=?,max_rate_per_minute=?,allowed_adapter_kinds=?,priority=?,active=?,version=?,updated_by=?,updated_at=? WHERE tenant_id=? AND id=? AND workspace_id=? AND version=?`,
+		normalized.Action, normalized.Effect,
 		normalized.MaxBudgetCents, normalized.MaxRatePerMinute, rawKinds, normalized.Priority, activeInt, nextVersion, p.ActorID, now,
-		p.TenantID, normalized.ID, curVersion,
-	); err != nil {
+		p.TenantID, normalized.ID, curWorkspace, curVersion,
+	)
+	if err != nil {
 		return TenantPolicy{}, err
+	}
+	if count, err := updated.RowsAffected(); err != nil {
+		return TenantPolicy{}, err
+	} else if count != 1 {
+		return TenantPolicy{}, ErrConflict
 	}
 	return TenantPolicy{
 		TenantID:            p.TenantID,

@@ -46,12 +46,13 @@ type runningExecution struct {
 }
 
 type executionOutcome struct {
-	State     ExecutionState
-	ExitCode  int
-	Output    string
-	Truncated bool
-	Duration  time.Duration
-	Error     string
+	TerminationUnknown bool
+	State              ExecutionState
+	ExitCode           int
+	Output             string
+	Truncated          bool
+	Duration           time.Duration
+	Error              string
 }
 
 // runPlan dispatches one already-authorized command. Request cancellation is
@@ -63,7 +64,7 @@ func (s *Store) runPlan(ctx context.Context, scope SecretScope, id string, plan 
 func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64) executionOutcome {
 	switch plan.kind {
 	case AdapterLocal:
-		return runLocalWithSecrets(runCtx, plan.local, argv, maxOutput, s.secretsDir())
+		return runLocalWithOptions(runCtx, plan.local, argv, maxOutput, s.secretsDir(), s.containerRuntimeConfig(), plan.network)
 	case AdapterSSH:
 		return s.runSSH(runCtx, scope, id, plan.ssh, plan.credentialRef, argv, maxOutput)
 	case AdapterRemote:
@@ -118,18 +119,28 @@ func (s *Store) runTrackedPlan(ctx context.Context, scope SecretScope, id string
 	// A panic inside an adapter must still produce a terminal outcome. Otherwise
 	// the execution row stays "running", finishExecution is never called, and the
 	// partial unique index turns every later execution of the task into ErrBusy
-	// until an operator cancels it by hand. runGuarded keeps the failure visible
-	// and the task retryable.
+	// until an operator cancels it by hand. runGuarded records the failure and
+	// keeps the admission gate closed if completion cannot be confirmed.
 	outcome = runGuarded(started, func() executionOutcome {
 		if durable {
 			// A cancel may have committed its terminal state between receipt commit and
 			// this goroutine registering its handle. Check the durable row before any
 			// process or SSH session is started.
-			if state, stateErr := s.durableExecutionState(runCtx, id); stateErr != nil {
+			if state, stateErr := s.durableExecutionState(context.WithoutCancel(runCtx), id); stateErr != nil {
 				return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(stateErr)}
 			} else if state != ExecutionRunning {
 				return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: "cancelled before start"}
 			}
+			watchCtx, stopWatching := context.WithCancel(runCtx)
+			watcherDone := make(chan struct{})
+			go func() {
+				defer close(watcherDone)
+				s.watchExecutionCancellation(watchCtx, id, cancelCause)
+			}()
+			defer func() {
+				stopWatching()
+				<-watcherDone
+			}()
 		}
 		return s.dispatchPlan(runCtx, scope, id, plan, argv, maxOutput)
 	})
@@ -151,16 +162,17 @@ func (s *Store) runTrackedPlan(ctx context.Context, scope SecretScope, id string
 }
 
 // runGuarded executes one adapter call and converts a panic into a failed
-// outcome. The returned value is always a terminal state, so the caller's
-// finishExecution always writes a settled row.
+// outcome. The caller can record the failure without assuming the process
+// has exited.
 func runGuarded(started time.Time, run func() executionOutcome) (outcome executionOutcome) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			outcome = executionOutcome{
-				State:    ExecutionFailed,
-				ExitCode: -1,
-				Duration: time.Since(started),
-				Error:    boundedError(fmt.Errorf("execution panicked: %v", recovered)),
+				State:              ExecutionFailed,
+				ExitCode:           -1,
+				Duration:           time.Since(started),
+				Error:              boundedError(fmt.Errorf("execution panicked: %v", recovered)),
+				TerminationUnknown: true,
 			}
 		}
 	}()
@@ -444,6 +456,10 @@ func runLocal(ctx context.Context, cfg *LocalAdapterConfig, argv []string, maxOu
 // an isolated runtime home directory. It never uses a shell, PATH lookup,
 // caller-selected directory or host credential environment variables.
 func runLocalWithSecrets(ctx context.Context, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string) executionOutcome {
+	return runLocalWithOptions(ctx, cfg, argv, maxOutput, secretsDir, nil, false)
+}
+
+func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool) executionOutcome {
 	if isDeniedCredentialPath(cfg.Root, secretsDir, cfg.RuntimeHome) {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "workspace root is denied"}
 	}
@@ -466,11 +482,25 @@ func runLocalWithSecrets(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 	if err != nil {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
 	}
-	command := exec.CommandContext(ctx, program, argv[1:]...)
-	command.Dir = root
-	command.Env = isolatedEnvironment(runtimeHome)
-	if err := applyOSUserIsolation(command, cfg.Isolation); err != nil {
-		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+	var command *exec.Cmd
+	if cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer {
+		if containerRT == nil {
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: ErrUnsupported.Error()}
+		}
+		containerArgs, err := buildContainerRunArgs(cfg, root, runtimeHome, program, argv[1:], allowNetwork, containerRT)
+		if err != nil {
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+		}
+		command = exec.CommandContext(ctx, containerRT.Binary, containerArgs...)
+		command.Dir = root
+		command.Env = isolatedEnvironment(runtimeHome)
+	} else {
+		command = exec.CommandContext(ctx, program, argv[1:]...)
+		command.Dir = root
+		command.Env = isolatedEnvironment(runtimeHome)
+		if err := applyOSUserIsolation(command, cfg.Isolation); err != nil {
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+		}
 	}
 	output := &boundedBuffer{limit: int(maxOutput)}
 	command.Stdout, command.Stderr = output, output

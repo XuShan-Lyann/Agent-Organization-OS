@@ -1232,7 +1232,7 @@ export interface RoleTemplateImportResult {
 }
 
 export type TenantPolicyEffect = "allow" | "deny";
-export type TenantPolicyAction = "task.create" | "execution.start" | "webhook.deliver" | "artifact.publish";
+export type TenantPolicyAction = "*" | "task.create" | "adapter.register" | "execution.start" | "webhook.deliver" | "artifact.publish";
 
 export interface TenantPolicy {
   tenant_id: string;
@@ -1260,6 +1260,7 @@ export interface NewTenantPolicy {
   allowed_adapter_kinds?: string[];
   priority?: number;
   active?: boolean;
+  version?: number;
 }
 
 export type OrgProposalKind = "role_update" | "tenant_policy";

@@ -142,13 +142,13 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 	nonceFile := path.Join(cfg.RemoteDir, ".cc-exec-"+id+".nonce")
 	defer s.cleanupSSHProcessGroup(client, pidfile, nonceFile)
 	if err := session.Start(sshCommand(cfg.RemoteDir, argv, pidfile, nonceFile)); err != nil {
-		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(err)}
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(err), TerminationUnknown: true}
 	}
 	done := make(chan error, 1)
 	go func() { done <- session.Wait() }()
 	select {
 	case waitErr := <-done:
-		outcome := executionOutcome{Output: output.String(), Truncated: output.Truncated()}
+		outcome := executionOutcome{Output: output.String(), Truncated: output.Truncated(), TerminationUnknown: ctx.Err() != nil}
 		if waitErr == nil {
 			outcome.State = ExecutionSucceeded
 			return outcome
@@ -163,6 +163,7 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 		outcome.State = ExecutionFailed
 		outcome.ExitCode = -1
 		outcome.Error = boundedError(waitErr)
+		outcome.TerminationUnknown = true
 		return outcome
 	case <-ctx.Done():
 		// Signal the whole remote process group before the session itself. The
@@ -174,7 +175,9 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 		_ = session.Close()
 		_ = client.Close()
 		<-done
-		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(ctx.Err())}
+		// Closing the channel shows that the local session has ended. The
+		// SSH protocol cannot prove that descendants on the remote host exited.
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(ctx.Err()), TerminationUnknown: true}
 	}
 }
 
