@@ -2352,18 +2352,18 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
 
   const activeWorkspace = (workspace.state ?? "active") === "active";
 
-  return <Card>
-    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />{l("Tenant policy & org learning governance", "租户策略与组织学习治理")}</CardTitle></CardHeader>
-    <CardContent className="space-y-4">
+  return <Card className="min-w-0">
+    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><ShieldCheck className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />{l("Tenant policy & org learning governance", "租户策略与组织学习治理")}</CardTitle></CardHeader>
+    <CardContent className="min-w-0 space-y-4">
       <p className="text-xs text-muted-foreground">{l("Tenant policies enforce server-side budget and rate limits. Organizational learning proposals record capability evidence and require explicit workspace owner approval before changing any rule.", "租户策略由服务端强制执行预算与速率限制；组织学习提案关联客观统计证据，必须经工作区所有者显式批准后才生效。")}</p>
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => load()} />}
       {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading governance policies and proposals…", "正在加载治理策略与组织学习提案…")}</p> : <>
-        <div className="space-y-2">
+        <div className="min-w-0 space-y-2">
           <h4 className="text-xs font-medium">{l("Tenant policies", "租户策略")}</h4>
-          {policies.length === 0 ? <p className="text-xs text-muted-foreground">{l("No workspace tenant policies configured.", "当前工作区尚未配置租户策略。")}</p> : <div className="space-y-2">{policies.map((pol) => <div key={pol.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-xs">
+          {policies.length === 0 ? <p className="text-xs text-muted-foreground">{l("No workspace tenant policies configured.", "当前工作区尚未配置租户策略。")}</p> : <div className="min-w-0 space-y-2">{policies.map((pol) => <div key={pol.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-xs">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-medium">{pol.id}</span>
+                <span className="break-all font-mono font-medium">{pol.id}</span>
                 <Badge variant="outline">{pol.action}</Badge>
                 <Badge variant={pol.effect === "deny" ? "destructive" : "secondary"}>{pol.effect}</Badge>
                 <span className="text-[10px] text-muted-foreground">v{pol.version}</span>
@@ -2374,43 +2374,43 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l
               </p>
             </div>
           </div>)}</div>}
-          {isOwner && activeWorkspace && <form className="grid gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" onSubmit={savePolicy}>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Policy ID", "策略 ID")}<input className={selectClass} value={policyID} maxLength={100} disabled={busy} onChange={(e) => setPolicyID(e.target.value)} placeholder="cap-create" /></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Action", "受控动作")}<select className={selectClass} value={policyAction} disabled={busy} onChange={(e) => setPolicyAction(e.target.value as TenantPolicyAction)}><option value="task.create">task.create</option><option value="execution.start">execution.start</option><option value="webhook.deliver">webhook.deliver</option><option value="artifact.publish">artifact.publish</option></select></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Effect", "决策效果")}<select className={selectClass} value={policyEffect} disabled={busy} onChange={(e) => setPolicyEffect(e.target.value as TenantPolicyEffect)}><option value="allow">allow</option><option value="deny">deny</option></select></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Max budget cents (0 = unlimited)", "预算上限（0 不限）")}<input className={selectClass} type="number" min={0} value={policyBudgetCents} disabled={busy} onChange={(e) => setPolicyBudgetCents(Number(e.target.value))} /></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Max rate per minute", "每分钟调用上限")}<input className={selectClass} type="number" min={0} value={policyRate} disabled={busy} onChange={(e) => setPolicyRate(Number(e.target.value))} /></label>
-            <div className="flex items-end"><Button size="sm" type="submit" disabled={busy || !policyID.trim()}>{busy ? l("Saving…", "保存中…") : l("Upsert tenant policy", "保存租户策略")}</Button></div>
+          {isOwner && activeWorkspace && <form className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" onSubmit={savePolicy}>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Policy ID", "策略 ID")}<input className={selectClass} value={policyID} maxLength={100} disabled={busy} onChange={(e) => setPolicyID(e.target.value)} placeholder="cap-create" /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Action", "受控动作")}<select className={selectClass} value={policyAction} disabled={busy} onChange={(e) => setPolicyAction(e.target.value as TenantPolicyAction)}><option value="task.create">task.create</option><option value="execution.start">execution.start</option><option value="webhook.deliver">webhook.deliver</option><option value="artifact.publish">artifact.publish</option></select></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Effect", "决策效果")}<select className={selectClass} value={policyEffect} disabled={busy} onChange={(e) => setPolicyEffect(e.target.value as TenantPolicyEffect)}><option value="allow">allow</option><option value="deny">deny</option></select></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max budget cents (0 = unlimited)", "预算上限（0 不限）")}<input className={selectClass} type="number" min={0} value={policyBudgetCents} disabled={busy} onChange={(e) => setPolicyBudgetCents(Number(e.target.value))} /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Max rate per minute", "每分钟调用上限")}<input className={selectClass} type="number" min={0} value={policyRate} disabled={busy} onChange={(e) => setPolicyRate(Number(e.target.value))} /></label>
+            <div className="flex min-w-0 items-end"><Button size="sm" type="submit" disabled={busy || !policyID.trim()}>{busy ? l("Saving…", "保存中…") : l("Upsert tenant policy", "保存租户策略")}</Button></div>
           </form>}
         </div>
 
-        <div className="space-y-2 border-t pt-3">
+        <div className="min-w-0 space-y-2 border-t pt-3">
           <h4 className="text-xs font-medium">{l("Organizational learning proposals", "组织学习提案")}</h4>
-          {proposals.length === 0 ? <p className="text-xs text-muted-foreground">{l("No organizational learning proposals recorded.", "当前工作区尚无组织学习提案。")}</p> : <div className="space-y-2">{proposals.map((prop) => <div key={prop.id} className="space-y-2 rounded-md border p-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-medium">{prop.id}</span>
+          {proposals.length === 0 ? <p className="text-xs text-muted-foreground">{l("No organizational learning proposals recorded.", "当前工作区尚无组织学习提案。")}</p> : <div className="min-w-0 space-y-2">{proposals.map((prop) => <div key={prop.id} className="min-w-0 space-y-2 rounded-md border p-2.5 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="break-all font-mono font-medium">{prop.id}</span>
                 <Badge variant="outline">{prop.kind}</Badge>
                 <Badge variant={prop.status === "approved" ? "default" : prop.status === "rejected" ? "destructive" : "secondary"}>{prop.status}</Badge>
-                <span className="font-mono text-[10px] text-muted-foreground">{prop.project_id} · {prop.advisory_code}</span>
+                <span className="break-all font-mono text-[10px] text-muted-foreground">{prop.project_id} · {prop.advisory_code}</span>
               </div>
               <span className="text-[10px] text-muted-foreground">v{prop.version}</span>
             </div>
             <p className="break-words text-xs">{prop.summary}</p>
-            <p className="text-[10px] text-muted-foreground">{l("Target", "目标")}: <span className="font-mono">{prop.target_id}</span> · {prop.statistics_version}</p>
-            {isOwner && activeWorkspace && prop.status === "pending" && <div className="flex flex-wrap items-center gap-2 pt-1">
-              <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " flex-1"} value={decisionReasons[prop.id] ?? ""} maxLength={300} disabled={busy} onChange={(e) => setDecisionReasons((prev) => ({...prev, [prop.id]: e.target.value}))} placeholder={l("Owner rationale", "所有者审批理由")} />
+            <p className="break-all text-[10px] text-muted-foreground">{l("Target", "目标")}: <span className="font-mono">{prop.target_id}</span> · {prop.statistics_version}</p>
+            {isOwner && activeWorkspace && prop.status === "pending" && <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
+              <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " min-w-0 flex-1"} value={decisionReasons[prop.id] ?? ""} maxLength={300} disabled={busy} onChange={(e) => setDecisionReasons((prev) => ({...prev, [prop.id]: e.target.value}))} placeholder={l("Owner rationale", "所有者审批理由")} />
               <Button size="sm" type="button" disabled={busy} onClick={() => void decide(prop, true)}>{l("Approve", "批准")}</Button>
               <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void decide(prop, false)}>{l("Reject", "拒绝")}</Button>
             </div>}
           </div>)}</div>}
-          {activeWorkspace && projects.length > 0 && <form className="grid gap-2 rounded-md border bg-muted/20 p-3 sm:grid-cols-2" onSubmit={createProposal}>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Proposal ID", "提案 ID")}<input className={selectClass} value={proposalID} maxLength={100} disabled={busy} onChange={(e) => setProposalID(e.target.value)} placeholder="prop-cap-1" /></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Project", "关联项目")}<select className={selectClass} value={proposalProject} disabled={busy} onChange={(e) => setProposalProject(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Advisory code", "统计建议码")}<input className={selectClass} value={advisoryCode} maxLength={100} disabled={busy} onChange={(e) => setAdvisoryCode(e.target.value)} /></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target policy ID", "目标策略 ID")}<input className={selectClass} value={targetID} maxLength={100} disabled={busy} onChange={(e) => setTargetID(e.target.value)} placeholder="cap-create" /></label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground sm:col-span-2">{l("Summary", "提案摘要")}<input className={selectClass} value={summary} maxLength={300} disabled={busy} onChange={(e) => setSummary(e.target.value)} placeholder={l("Recommend tighter task budget cap based on rework rate", "依据返工率建议收紧任务预算上限")} /></label>
-            <div className="sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !proposalID.trim() || !targetID.trim() || !summary.trim()}>{busy ? l("Submitting…", "提交中…") : l("Propose policy update", "提交组织学习提案")}</Button></div>
+          {activeWorkspace && projects.length > 0 && <form className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/20 p-3 sm:grid-cols-2" onSubmit={createProposal}>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Proposal ID", "提案 ID")}<input className={selectClass} value={proposalID} maxLength={100} disabled={busy} onChange={(e) => setProposalID(e.target.value)} placeholder="prop-cap-1" /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Project", "关联项目")}<select className={selectClass + " w-full"} value={proposalProject} disabled={busy} onChange={(e) => setProposalProject(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Advisory code", "统计建议码")}<input className={selectClass} value={advisoryCode} maxLength={100} disabled={busy} onChange={(e) => setAdvisoryCode(e.target.value)} /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">{l("Target policy ID", "目标策略 ID")}<input className={selectClass} value={targetID} maxLength={100} disabled={busy} onChange={(e) => setTargetID(e.target.value)} placeholder="cap-create" /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground sm:col-span-2">{l("Summary", "提案摘要")}<input className={selectClass} value={summary} maxLength={300} disabled={busy} onChange={(e) => setSummary(e.target.value)} placeholder={l("Recommend tighter task budget cap based on rework rate", "依据返工率建议收紧任务预算上限")} /></label>
+            <div className="min-w-0 sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !proposalID.trim() || !targetID.trim() || !summary.trim()}>{busy ? l("Submitting…", "提交中…") : l("Propose policy update", "提交组织学习提案")}</Button></div>
           </form>}
         </div>
       </>}

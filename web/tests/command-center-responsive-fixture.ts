@@ -128,7 +128,22 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     if (path === `${projectPath}/graph`) {return response(demoSnapshot.graph);}
     if (path === `${workspacePath}/budget`) {return response(demoSnapshot.budget);}
     if (path === `${workspacePath}/agents`) {return response(demoSnapshot.agents);}
-    if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
+    if ([`${workspacePath}/tokens`, `${workspacePath}/roles`, `${workspacePath}/policies`, `${workspacePath}/proposals`, `${projectPath}/subscriptions`, `${projectPath}/webhooks`, `${projectPath}/webhooks/deliveries`].includes(path)) {return response([]);}
+    if (path === `${projectPath}/ide-workspace`) {
+      return response({
+        protocol_version: "1.0",
+        workspace_id: demoWorkspace.id,
+        project: demoProject,
+        task_id: url.searchParams.get("task") || undefined,
+        graph: demoSnapshot.graph,
+        scoped_artifacts: [],
+        transcripts: demoMessages,
+        adapters: [],
+        executions: [],
+        harness_handoffs: [],
+        side_effects: false,
+      });
+    }
     if (path === `${workspacePath}/role-templates`) {return response({schema: "openagent.role-templates/v1", workspace_id: demoWorkspace.id, exported_at: generatedAt, side_effects: false, roles: []});}
     if (path === `${workspacePath}/devices`) {return response({workspace_id: demoWorkspace.id, items: [device, tablet]});}
     if (path === `${workspacePath}/devices/${device.id}/deliveries`) {return response(options.staleDelivery ? deliveriesWithStalePointer : deliveries);}

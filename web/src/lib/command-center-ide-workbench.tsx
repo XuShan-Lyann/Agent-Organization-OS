@@ -63,7 +63,7 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
 
   const show = (pane: Exclude<IDEWorkbenchPane, "all">) => paneFilter === "all" || paneFilter === pane;
 
-  return <div className="space-y-4">
+  return <div className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3">
       <div className="min-w-0">
         <p className="text-xs text-muted-foreground">{workspace.name} · {project.name} · FR-005</p>
@@ -93,9 +93,9 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
     {loading && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading IDE workspace projection…", "正在加载 IDE 多面板工作台…")}</p>}
     {error && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">{l("Failed to load IDE workspace projection:", "加载 IDE 工作台失败：")} {error}</p>}
 
-    <div className="grid gap-4 lg:grid-cols-12">
-      {show("context") && <section aria-label={l("Context & DAG", "上下文与图")} className={paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}>
-        <Card className="h-full">
+    <div className="grid min-w-0 gap-4 lg:grid-cols-12">
+      {show("context") && <section aria-label={l("Context & DAG", "上下文与图")} className={`min-w-0 ${paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}`}>
+        <Card className="h-full min-w-0">
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-2 text-sm">
               <GitBranch aria-hidden="true" className="h-4 w-4 text-primary" />
@@ -132,8 +132,8 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
         </Card>
       </section>}
 
-      {show("files") && <section aria-label={l("Scoped files & artifacts", "受限产物与文件")} className={paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}>
-        <Card className="h-full">
+      {show("files") && <section aria-label={l("Scoped files & artifacts", "受限产物与文件")} className={`min-w-0 ${paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}`}>
+        <Card className="h-full min-w-0">
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-2 text-sm">
               <FileCode2 aria-hidden="true" className="h-4 w-4 text-primary" />
@@ -159,8 +159,8 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
         </Card>
       </section>}
 
-      {show("transcript") && <section aria-label={l("Session transcript", "会话转录")} className={paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}>
-        <Card className="h-full">
+      {show("transcript") && <section aria-label={l("Session transcript", "会话转录")} className={`min-w-0 ${paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}`}>
+        <Card className="h-full min-w-0">
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-2 text-sm">
               <MessageSquareText aria-hidden="true" className="h-4 w-4 text-primary" />
@@ -185,8 +185,8 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
         </Card>
       </section>}
 
-      {show("console") && <section aria-label={l("Runtime console", "执行控制台")} className={paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}>
-        <Card className="h-full">
+      {show("console") && <section aria-label={l("Runtime console", "执行控制台")} className={`min-w-0 ${paneFilter === "all" ? "lg:col-span-6" : "lg:col-span-12"}`}>
+        <Card className="h-full min-w-0">
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-2 text-sm">
               <Terminal aria-hidden="true" className="h-4 w-4 text-primary" />
