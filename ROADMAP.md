@@ -285,13 +285,22 @@ for the conditional compatibility result.
 
 ## Verification snapshot at 2026-12-06
 
-- **Local workspace notification navigation (`docs/testing.md` §3.52)**:
+- **Webhook delivery tenant policy enforcement (`docs/testing.md` §3.53)**:
+  Based on `2c52a4d0`, `PolicyActionWebhookDeliver` (`webhook.deliver`) is enforced
+  in `beginWebhookDelivery` (`enforceWebhookPolicyTx`), checking workspace/tenant
+  `deny` and cross-replica `max_rate_per_minute` rules while keeping completed `"ok"`
+  idempotent replays unaffected. Targeted 14/14 policy/webhook tests and full Go
+  `build`/`vet`/`unsafeptr`/`-tags skipCi` regression pass locally; remote Linux `-race`
+  and four-workflow CI remain open for the uncommitted candidate.
+- **Workspace notification navigation (`docs/testing.md` §3.52)**:
   Based on `45eed297`, exact project/workspace catalog reads and one-shot
   accessible destination focus pass **128/128** Web tests, typecheck/lint,
   isolated production and fixture builds, and browser-test compilation.
-  `?staleNotification=1` adds a synthetic missing project pointer to the
-  same required 390/768/1280 keyboard matrix. The current changes have no
-  new rendered-browser or same-SHA remote CI evidence.
+  Pushing `2c52a4d0` to `agent-organization-os/main` verified `Command Center browser acceptance`
+  (`47598409083`, covering `?staleNotification=1` across 390/768/1280 Chromium),
+  `sdk-conformance` (`47598409100`), and `dependency-audit` (`47598409140`) as `success`;
+  final `Build` (`47598409176`) and `v2` metadata verification could not complete due to
+  unauthenticated GitHub REST rate limits.
 - **Compact task & attention navigation (`docs/testing.md` §3.50–§3.51)**: Compact task-card focus round-trip plus generation-bound Attention -> Task navigation (graph re-read, one-shot detail focus, and zero-substitute unavailable fallback) pass **122/122** Web tests, `typecheck`/`lint`, isolated production Vite build, `gofmt`, `go build ./...`, `go vet ./...`, `-unsafeptr` vet, full `-tags skipCi` Go package tests, and the four-scenario archive integration test. After pushing `45eed297` to `agent-organization-os/main`, all four same-SHA workflows passed (`Build` `47596442523`, `sdk-conformance` `47596442521`, `Command Center browser acceptance` `47596442637`, `dependency-audit` `47596442610`; `openagent.release-metadata/v2` `metadata_consistent: true`, `artifact_contents_verified: false`), covering Linux 390/768/1280 Chromium rendering of the compact focus and `?staleAttention=1` checks.
 - **Latest target-main candidate**: `af3dd4a0` passed all four workflows on the same SHA (`Build` `47531169053`, `sdk-conformance` `47531168983`, `Command Center browser acceptance` `47531169013`, `dependency-audit` `47531169063`; v2 metadata consistent, archive bytes not verified; `docs/testing.md` §3.48). On 2026-12-06 the remote branch was still at this SHA, and actual job-log projections passed all three existing validators (28/28 required race, 437 total passes, one documented platform skip, four archive-integration scenarios and three viewports; §3.49). The two original ZIP transfers still failed. The local projection helper passes 34/34 focused and 114/114 Web tests; it is not yet a new remote candidate. Entries below describe earlier snapshots.
 - **Target-main release gates (`docs/testing.md` §3.34–§3.46)**:

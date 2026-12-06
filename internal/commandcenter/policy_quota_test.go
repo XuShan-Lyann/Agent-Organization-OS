@@ -195,3 +195,85 @@ func TestSchemaMigrationFromVersion31(t *testing.T) {
 		t.Fatalf("ConsumeSharedRateQuota after v31->v32 migration err=%v allowed=%v", err, allowed)
 	}
 }
+
+func TestTenantPolicyWebhookDeliverDenyRateLimitAndIdempotentReplay(t *testing.T) {
+	s := setup(t)
+	now := time.Unix(1_700_000_000, 0)
+	s.now = func() time.Time { return now }
+
+	hook, err := s.CreateWebhook(ctx, operator, "wh-pol-create", "demo", NewWebhook{
+		ID:             "wh-pol",
+		Name:           "Policy guarded webhook",
+		AuthMode:       WebhookAuthBearer,
+		AllowedActions: []WebhookAction{WebhookActionMessageSend},
+	})
+	if err != nil {
+		t.Fatalf("CreateWebhook: %v", err)
+	}
+	handler := NewWebhookHandler(s)
+
+	post := func(deliveryID, bodyText string) *httptest.ResponseRecorder {
+		payload := `{"protocol":"harness-collab","version":"1.0","message_id":"msg-` + deliveryID + `","message_type":"message.send","idempotency_key":"` + deliveryID + `","payload":{"text":"` + bodyText + `"}}`
+		req := httptest.NewRequest(http.MethodPost, WebhookPrefix+"/"+hook.Webhook.ID, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+hook.Secret)
+		req.Header.Set("X-Command-Center-Delivery", deliveryID)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-wh-rate", NewTenantPolicy{
+		ID:               "pol-wh-rate",
+		WorkspaceID:      DefaultWorkspace,
+		Action:           PolicyActionWebhookDeliver,
+		Effect:           PolicyEffectAllow,
+		MaxRatePerMinute: 1,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy rate: %v", err)
+	}
+
+	// First delivery succeeds.
+	if rec := post("wh-del-1", "first delivery"); rec.Code != http.StatusOK {
+		t.Fatalf("first delivery status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Exact idempotent replay succeeds without burning policy rate quota.
+	if rec := post("wh-del-1", "first delivery"); rec.Code != http.StatusOK {
+		t.Fatalf("idempotent replay status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Second distinct delivery in the same minute window is denied by policy.
+	if rec := post("wh-del-2", "second delivery"); rec.Code != http.StatusForbidden {
+		t.Fatalf("rate-limited delivery expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Next window admits a fresh delivery.
+	now = now.Add(61 * time.Second)
+	if rec := post("wh-del-3", "third delivery"); rec.Code != http.StatusOK {
+		t.Fatalf("next-window delivery status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Deny policy immediately blocks new deliveries while keeping prior idempotent replays working.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-wh-deny", NewTenantPolicy{
+		ID:          "pol-wh-rate",
+		WorkspaceID: DefaultWorkspace,
+		Action:      PolicyActionWebhookDeliver,
+		Effect:      PolicyEffectDeny,
+		Version:     1,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy deny: %v", err)
+	}
+	if rec := post("wh-del-4", "fourth delivery"); rec.Code != http.StatusForbidden {
+		t.Fatalf("denied delivery expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := post("wh-del-1", "first delivery"); rec.Code != http.StatusOK {
+		t.Fatalf("replay under deny policy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	msgs, err := s.Messages(ctx, operator, "demo", 0, 10, "")
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected exactly 2 committed messages, got %d", len(msgs))
+	}
+}

@@ -611,6 +611,9 @@ func (s *Store) beginWebhookDelivery(ctx context.Context, tenant string, w Webho
 			return 0, nil, ErrConflict
 		}
 		// Previous attempt failed (e.g. transient quota/validation); allow exact-body retry.
+		if err := s.enforceWebhookPolicyTx(ctx, tx, tenant, w); err != nil {
+			return 0, nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE cc_webhook_delivery SET outcome='started',error_code='',action='',target_id='',response='',event_type=? WHERE sequence=? AND tenant_id=?`, eventType, existingSeq, tenant); err != nil {
 			return 0, nil, err
 		}
@@ -649,6 +652,9 @@ func (s *Store) beginWebhookDelivery(ctx context.Context, tenant string, w Webho
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return 0, nil, err
 	}
+	if err := s.enforceWebhookPolicyTx(ctx, tx, tenant, w); err != nil {
+		return 0, nil, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO cc_webhook_delivery(tenant_id,project_id,webhook_id,delivery_id,event_type,body_hash,outcome,created_at) VALUES(?,?,?,?,?,?,'started',?)`,
 		tenant, w.ProjectID, w.ID, deliveryID, eventType, bodyHash, s.now().Unix())
 	if err != nil {
@@ -665,6 +671,16 @@ func (s *Store) beginWebhookDelivery(ctx context.Context, tenant string, w Webho
 		return 0, nil, err
 	}
 	return seq, nil, nil
+}
+
+func (s *Store) enforceWebhookPolicyTx(ctx context.Context, tx *sql.Tx, tenant string, w Webhook) error {
+	ws := strings.TrimSpace(w.WorkspaceID)
+	if ws == "" {
+		if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM cc_project WHERE tenant_id=? AND id=?`, tenant, w.ProjectID).Scan(&ws); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), tenant, ws, PolicyActionWebhookDeliver, PolicyEvalContext{})
 }
 
 func (s *Store) finishWebhookDelivery(ctx context.Context, tenant string, sequence int64, action, targetID, errCode, responseJSON string) error {

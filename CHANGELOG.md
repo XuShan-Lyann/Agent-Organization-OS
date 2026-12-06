@@ -9,6 +9,13 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Wired `PolicyActionWebhookDeliver` (`webhook.deliver`) enforcement into
+  `beginWebhookDelivery` (`internal/commandcenter/webhook.go`) after
+  completed `"ok"` idempotent replay checks, enforcing workspace/tenant
+  deny and cross-replica `max_rate_per_minute` policies in-transaction
+  before starting or re-arming deliveries (`TestTenantPolicyWebhookDeliverDenyRateLimitAndIdempotentReplay`,
+  14/14 targeted tests and full `-tags skipCi` Go regression PASS;
+  `docs/testing.md` §3.53).
 - Fixed workspace notification project navigation: fresh workspace/project
   catalogs and generation checks select only the exact in-scope project;
   missing pointers retain an explicit empty selection and focus a named
