@@ -10,7 +10,7 @@ import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import * as Backend from "@/backend/CommandCenterBackend";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "@/lib/command-center";
 import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
-import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle, TenantPolicy, TenantPolicyAction, TenantPolicyEffect} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
 import {attentionTaskFocusTarget, consumeAttentionTaskFocus, createProjectTaskViewLoads, reconcileProjectTaskSelection} from "@/lib/command-center-attention-navigation";
@@ -19,6 +19,7 @@ import {consumeNotificationProjectFocus, createWorkspaceProjectLoads, notificati
 import type {NotificationProjectNavigation, WorkspaceProjectPreference} from "@/lib/command-center-notification-navigation";
 import {deliveryTaskPointerForView} from "@/lib/command-center-device-navigation";
 import type {DeliveryTaskPointer} from "@/lib/command-center-device-navigation";
+import {runtimeDependencyEditBase} from "@/lib/command-center-runtime-dependencies";
 
 type Labels = (english: string, chinese: string) => string;
 const selectClass = "h-11 min-w-0 max-w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm";
@@ -146,20 +147,25 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   const pendingCancel = task.state === "cancel_requested";
   const canRetry = task.state === "failed_retryable";
   const canReassign = (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
-  const canUpdateDeps = (task.state === "ready" || task.state === "blocked") && (project.state ?? "active") === "active";
+  const dependencyBase = runtimeDependencyEditBase(project, task, graph);
+  const canUpdateDeps = (task.state === "ready" || task.state === "blocked") && Boolean(dependencyBase);
   const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && task.artifact_version > 0 && Boolean(task.artifact_hash);
-  const initialGates = React.useMemo<DependencyGate[]>(
-    () => (graph?.dependencies || []).filter((edge) => edge.task_id === task.id).map((edge) => ({depends_on: edge.depends_on, condition: edge.condition || "on_completed"})),
-    [graph, task.id],
-  );
-  const [gates, setGates] = React.useState<DependencyGate[]>(initialGates);
+  // Keep edits tied to the version and edges actually read from the graph.
+  // Unrelated event refreshes must not discard edits; a new version must not
+  // submit an old draft under its newer optimistic version.
+  const [gateDraft, setGateDraft] = React.useState<{key: string; gates: DependencyGate[]} | null>(null);
+  const gates = dependencyBase && gateDraft?.key === dependencyBase.key ? gateDraft.gates : dependencyBase?.gates ?? [];
+  const setGates = (update: (previous: DependencyGate[]) => DependencyGate[]) => {
+    if (!dependencyBase) {return;}
+    setGateDraft((previous) => ({key: dependencyBase.key, gates: update(previous?.key === dependencyBase.key ? previous.gates : dependencyBase.gates)}));
+  };
+  const dependencyAttempt = React.useRef<{fingerprint: string; key: string} | null>(null);
   const [newDepID, setNewDepID] = React.useState("");
   const [newDepCondition, setNewDepCondition] = React.useState<DependencyCondition>("on_completed");
   React.useEffect(() => {
-    setGates(initialGates);
     setNewDepID("");
     setNewDepCondition("on_completed");
-  }, [initialGates, task.id, task.version]);
+  }, [dependencyBase?.key]);
   if (task.state === "draft") {
     return <DraftTaskPanel key={`${task.id}:${task.version}`} organization={organization} project={project} task={task} graph={graph} disabled={disabled || (project.state ?? "active") !== "active"} l={l} onDone={onDone} />;
   }
@@ -172,6 +178,13 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
     if (pending.current) {return;}
     pending.current = true; setBusy(true); setError(null);
     try {await action(); onDone();} catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
+  };
+  const saveDependencies = () => {
+    if (!canUpdateDeps || !dependencyBase || pending.current || disabled) {return;}
+    const fingerprint = JSON.stringify([dependencyBase.key, gates]);
+    dependencyAttempt.current = idempotencyAttempt("workbench-deps", project.id, fingerprint, dependencyAttempt.current);
+    const operationID = dependencyAttempt.current.key;
+    return run(() => Backend.updateTaskDependencies(organization, project.id, task.id, task.version, gates, operationID));
   };
   return <div className="space-y-2 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
     <p className="text-[11px] leading-snug text-muted-foreground">{canVerify && !active && !handoff && !pendingCancel ? l("Run the independent verifier before human approval. Verification records are immutable per artifact version and hash.", "人工审批通过前须先执行独立验收器。验收记录按成果版本与哈希不可变留存。") : canRetry && !active ? l("Task failed within its idempotent retry limit; retry or reassign back to ready without re-reserving budget.", "任务处于幂等可重试失败状态，可在不重复预扣预算的前提下重试或转派回待处理。") : l("Human control is exclusive: automatic transitions stay blocked until the same account releases the lease with a recorded reason.", "人工接管具有独占性：在同一账号记录原因并释放租约前，自动控制保持阻断。")}</p>
@@ -200,7 +213,7 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Gate condition", "条件门")}<select className={selectClass} value={newDepCondition} disabled={busy} onChange={(event) => setNewDepCondition(event.target.value as DependencyCondition)}><option value="on_completed">on_completed</option><option value="on_failed_terminal">on_failed_terminal</option><option value="on_cancelled">on_cancelled</option><option value="on_any_terminal">on_any_terminal</option></select></label>
           <Button type="button" size="sm" variant="outline" disabled={busy || !selectedDepID} onClick={() => {if (selectedDepID) {setGates((prev) => [...prev, {depends_on: selectedDepID, condition: newDepCondition}]);}}}>{l("Add gate", "添加依赖")}</Button>
         </div>}
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.updateTaskDependencies(organization, project.id, task.id, task.version, gates, key("deps")))}>{l("Update dependencies", "保存运行期依赖")}</Button>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={saveDependencies}>{l("Update dependencies", "保存运行期依赖")}</Button>
       </div>
     </details>}
     {cascadeCancelCount > 0 && <p role="note" className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">{l(`Irreversible: cancelling this task will cascade-cancel ${formatNumber(cascadeCancelCount)} blocked downstream ${cascadeCancelCount === 1 ? "task" : "tasks"} whose dependency gates cannot be satisfied.`, `不可逆操作：取消此任务将级联取消 ${formatNumber(cascadeCancelCount)} 个依赖条件无法再满足的等待下游任务。`)}</p>}
@@ -2187,6 +2200,207 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
   </Card>;
 }
 
+function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, l}: {
+  organization: string; workspace: Workspace; projects: Project[]; isOwner: boolean; l: Labels;
+}) {
+  const [policies, setPolicies] = React.useState<TenantPolicy[]>([]);
+  const [proposals, setProposals] = React.useState<OrgProposal[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<unknown>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const [policyID, setPolicyID] = React.useState("");
+  const [policyAction, setPolicyAction] = React.useState<TenantPolicyAction>("task.create");
+  const [policyEffect, setPolicyEffect] = React.useState<TenantPolicyEffect>("allow");
+  const [policyBudgetCents, setPolicyBudgetCents] = React.useState(500);
+  const [policyRate, setPolicyRate] = React.useState(0);
+
+  const [proposalID, setProposalID] = React.useState("");
+  const [proposalProject, setProposalProject] = React.useState(projects[0]?.id ?? "");
+  const [advisoryCode, setAdvisoryCode] = React.useState("high_rework_rate");
+  const [targetID, setTargetID] = React.useState("");
+  const [summary, setSummary] = React.useState("");
+  const [decisionReasons, setDecisionReasons] = React.useState<Record<string, string>>({});
+
+  React.useEffect(() => {
+    if (!proposalProject && projects[0]) {
+      setProposalProject(projects[0].id);
+    }
+  }, [projects, proposalProject]);
+
+  const load = React.useCallback((signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    return Promise.all([
+      Backend.tenantPolicies(organization, workspace.id, signal),
+      Backend.orgProposals(organization, workspace.id, signal),
+    ]).then(([policyItems, proposalItems]) => {
+      if (signal?.aborted) {return;}
+      setPolicies(policyItems);
+      setProposals(proposalItems);
+      setLoading(false);
+    }).catch((err) => {
+      if (!signal?.aborted) {setError(err); setLoading(false);}
+    });
+  }, [organization, workspace.id]);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  const savePolicy = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !isOwner || !policyID.trim()) {return;}
+    setBusy(true);
+    setError(null);
+    try {
+      const payload: NewTenantPolicy = {
+        id: policyID.trim(),
+        workspace_id: workspace.id,
+        action: policyAction,
+        effect: policyEffect,
+        max_budget_cents: policyBudgetCents,
+        max_rate_per_minute: policyRate,
+        active: true,
+      };
+      await Backend.upsertTenantPolicy(organization, workspace.id, payload, idempotencyAttempt("policy", workspace.id, payload.id).key);
+      setPolicyID("");
+      await load();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createProposal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !proposalID.trim() || !proposalProject || !targetID.trim() || !summary.trim()) {return;}
+    setBusy(true);
+    setError(null);
+    try {
+      await Backend.createOrgProposal(organization, workspace.id, {
+        id: proposalID.trim(),
+        kind: "tenant_policy",
+        project_id: proposalProject,
+        advisory_code: advisoryCode.trim() || "high_rework_rate",
+        statistics_version: "openagent.capability-stats/v1",
+        target_id: targetID.trim(),
+        summary: summary.trim(),
+        policy: {
+          id: targetID.trim(),
+          workspace_id: workspace.id,
+          action: policyAction,
+          effect: policyEffect,
+          max_budget_cents: policyBudgetCents,
+          max_rate_per_minute: policyRate,
+          active: true,
+        },
+        evidence_refs: [`stats:${proposalProject}`],
+      }, idempotencyAttempt("proposal", workspace.id, proposalID.trim()).key);
+      setProposalID("");
+      setSummary("");
+      await load();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decide = async (proposal: OrgProposal, approve: boolean) => {
+    if (busy || !isOwner) {return;}
+    const reason = (decisionReasons[proposal.id] ?? "").trim() || (approve ? "Owner approved governance proposal" : "Owner rejected governance proposal");
+    setBusy(true);
+    setError(null);
+    try {
+      await Backend.decideOrgProposal(
+        organization,
+        workspace.id,
+        proposal.id,
+        proposal.version,
+        approve,
+        reason,
+        idempotencyAttempt("proposal-decide", workspace.id, `${proposal.id}:${proposal.version}:${approve ? "approve" : "reject"}`).key,
+      );
+      await load();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeWorkspace = (workspace.state ?? "active") === "active";
+
+  return <Card>
+    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />{l("Tenant policy & org learning governance", "租户策略与组织学习治理")}</CardTitle></CardHeader>
+    <CardContent className="space-y-4">
+      <p className="text-xs text-muted-foreground">{l("Tenant policies enforce server-side budget and rate limits. Organizational learning proposals record capability evidence and require explicit workspace owner approval before changing any rule.", "租户策略由服务端强制执行预算与速率限制；组织学习提案关联客观统计证据，必须经工作区所有者显式批准后才生效。")}</p>
+      {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => load()} />}
+      {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading governance policies and proposals…", "正在加载治理策略与组织学习提案…")}</p> : <>
+        <div className="space-y-2">
+          <h4 className="text-xs font-medium">{l("Tenant policies", "租户策略")}</h4>
+          {policies.length === 0 ? <p className="text-xs text-muted-foreground">{l("No workspace tenant policies configured.", "当前工作区尚未配置租户策略。")}</p> : <div className="space-y-2">{policies.map((pol) => <div key={pol.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-xs">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-medium">{pol.id}</span>
+                <Badge variant="outline">{pol.action}</Badge>
+                <Badge variant={pol.effect === "deny" ? "destructive" : "secondary"}>{pol.effect}</Badge>
+                <span className="text-[10px] text-muted-foreground">v{pol.version}</span>
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {pol.max_budget_cents > 0 ? `${l("max budget cents", "预算上限")}: ${formatNumber(pol.max_budget_cents)}` : l("no budget cap", "无预算上限")}
+                {pol.max_rate_per_minute > 0 ? ` · ${l("rate/min", "每分钟限额")}: ${pol.max_rate_per_minute}` : ""}
+              </p>
+            </div>
+          </div>)}</div>}
+          {isOwner && activeWorkspace && <form className="grid gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" onSubmit={savePolicy}>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Policy ID", "策略 ID")}<input className={selectClass} value={policyID} maxLength={100} disabled={busy} onChange={(e) => setPolicyID(e.target.value)} placeholder="cap-create" /></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Action", "受控动作")}<select className={selectClass} value={policyAction} disabled={busy} onChange={(e) => setPolicyAction(e.target.value as TenantPolicyAction)}><option value="task.create">task.create</option><option value="execution.start">execution.start</option><option value="webhook.deliver">webhook.deliver</option><option value="artifact.publish">artifact.publish</option></select></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Effect", "决策效果")}<select className={selectClass} value={policyEffect} disabled={busy} onChange={(e) => setPolicyEffect(e.target.value as TenantPolicyEffect)}><option value="allow">allow</option><option value="deny">deny</option></select></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Max budget cents (0 = unlimited)", "预算上限（0 不限）")}<input className={selectClass} type="number" min={0} value={policyBudgetCents} disabled={busy} onChange={(e) => setPolicyBudgetCents(Number(e.target.value))} /></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Max rate per minute", "每分钟调用上限")}<input className={selectClass} type="number" min={0} value={policyRate} disabled={busy} onChange={(e) => setPolicyRate(Number(e.target.value))} /></label>
+            <div className="flex items-end"><Button size="sm" type="submit" disabled={busy || !policyID.trim()}>{busy ? l("Saving…", "保存中…") : l("Upsert tenant policy", "保存租户策略")}</Button></div>
+          </form>}
+        </div>
+
+        <div className="space-y-2 border-t pt-3">
+          <h4 className="text-xs font-medium">{l("Organizational learning proposals", "组织学习提案")}</h4>
+          {proposals.length === 0 ? <p className="text-xs text-muted-foreground">{l("No organizational learning proposals recorded.", "当前工作区尚无组织学习提案。")}</p> : <div className="space-y-2">{proposals.map((prop) => <div key={prop.id} className="space-y-2 rounded-md border p-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-medium">{prop.id}</span>
+                <Badge variant="outline">{prop.kind}</Badge>
+                <Badge variant={prop.status === "approved" ? "default" : prop.status === "rejected" ? "destructive" : "secondary"}>{prop.status}</Badge>
+                <span className="font-mono text-[10px] text-muted-foreground">{prop.project_id} · {prop.advisory_code}</span>
+              </div>
+              <span className="text-[10px] text-muted-foreground">v{prop.version}</span>
+            </div>
+            <p className="break-words text-xs">{prop.summary}</p>
+            <p className="text-[10px] text-muted-foreground">{l("Target", "目标")}: <span className="font-mono">{prop.target_id}</span> · {prop.statistics_version}</p>
+            {isOwner && activeWorkspace && prop.status === "pending" && <div className="flex flex-wrap items-center gap-2 pt-1">
+              <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " flex-1"} value={decisionReasons[prop.id] ?? ""} maxLength={300} disabled={busy} onChange={(e) => setDecisionReasons((prev) => ({...prev, [prop.id]: e.target.value}))} placeholder={l("Owner rationale", "所有者审批理由")} />
+              <Button size="sm" type="button" disabled={busy} onClick={() => void decide(prop, true)}>{l("Approve", "批准")}</Button>
+              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void decide(prop, false)}>{l("Reject", "拒绝")}</Button>
+            </div>}
+          </div>)}</div>}
+          {activeWorkspace && projects.length > 0 && <form className="grid gap-2 rounded-md border bg-muted/20 p-3 sm:grid-cols-2" onSubmit={createProposal}>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Proposal ID", "提案 ID")}<input className={selectClass} value={proposalID} maxLength={100} disabled={busy} onChange={(e) => setProposalID(e.target.value)} placeholder="prop-cap-1" /></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Project", "关联项目")}<select className={selectClass} value={proposalProject} disabled={busy} onChange={(e) => setProposalProject(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Advisory code", "统计建议码")}<input className={selectClass} value={advisoryCode} maxLength={100} disabled={busy} onChange={(e) => setAdvisoryCode(e.target.value)} /></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target policy ID", "目标策略 ID")}<input className={selectClass} value={targetID} maxLength={100} disabled={busy} onChange={(e) => setTargetID(e.target.value)} placeholder="cap-create" /></label>
+            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground sm:col-span-2">{l("Summary", "提案摘要")}<input className={selectClass} value={summary} maxLength={300} disabled={busy} onChange={(e) => setSummary(e.target.value)} placeholder={l("Recommend tighter task budget cap based on rework rate", "依据返工率建议收紧任务预算上限")} /></label>
+            <div className="sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !proposalID.trim() || !targetID.trim() || !summary.trim()}>{busy ? l("Submitting…", "提交中…") : l("Propose policy update", "提交组织学习提案")}</Button></div>
+          </form>}
+        </div>
+      </>}
+    </CardContent>
+  </Card>;
+}
+
 function NotificationPanel({organization, workspace, selectedProject, onSelect, activityRevision, active, l}: {
   organization: string; workspace: Workspace; selectedProject: string; onSelect: (id: string) => void; activityRevision: number; active: boolean; l: Labels;
 }) {
@@ -2374,6 +2588,7 @@ function OrganizationWorkbench({organization, currentActorID, secretStoreAvailab
       }} /></div></details>}
       {workspace && <TokenPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} owner={workspace.role === "owner"} currentActorID={currentActorID} l={l} />}
       {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} l={l} />}
+      {workspace && <WorkspaceGovernancePanel key={`gov:${organization}:${workspace.id}`} organization={organization} workspace={workspace} projects={workspaceProjects} isOwner={workspace.role === "owner"} l={l} />}
       {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} visible={section === "settings"} onOpenTask={(pointer) => openDeliveryTask(workspace.id, pointer)} l={l} />}
     </section>
     <section id={`${navID}-notifications`} hidden={section !== "notifications"} aria-label={l("Notifications", "通知与提醒")}>

@@ -17,7 +17,7 @@
 
 package commandcenter
 
-const currentSchemaVersion = 32
+const currentSchemaVersion = 34
 
 // Separate, namespaced tables avoid colliding with OpenAgent's existing
 // educational Task model. The schema is SQLite-specific for this milestone.
@@ -682,4 +682,61 @@ CREATE TABLE IF NOT EXISTS cc_tenant_policy (
   PRIMARY KEY(tenant_id,id)
 );
 CREATE INDEX IF NOT EXISTS cc_tenant_policy_lookup ON cc_tenant_policy(tenant_id,workspace_id,action,active,priority);
+`
+
+// Version thirty-three adds workspace-scoped organizational learning proposals
+// linked to objective capability statistics and explicit owner approval.
+const orgProposalSchema = `
+CREATE TABLE IF NOT EXISTS cc_org_proposal (
+  tenant_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('role_update','tenant_policy')),
+  project_id TEXT NOT NULL,
+  advisory_code TEXT NOT NULL,
+  statistics_version TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  proposed_by TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  decision_reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(tenant_id, workspace_id, id),
+  FOREIGN KEY(tenant_id, workspace_id) REFERENCES cc_workspace(tenant_id, id),
+  FOREIGN KEY(tenant_id, project_id) REFERENCES cc_project(tenant_id, id)
+);
+CREATE INDEX IF NOT EXISTS cc_org_proposal_lookup ON cc_org_proposal(tenant_id, workspace_id, status, created_at);
+`
+
+// Version thirty-four adds human-maintained, non-authoritative organizational
+// planning. Composite foreign keys prevent assignments across workspaces.
+// These tables are deliberately separate from effective agent role bindings.
+const teamMatrixSchema = `
+CREATE UNIQUE INDEX IF NOT EXISTS cc_agent_identity_workspace_binding ON cc_agent_identity(tenant_id,id,workspace_id);
+CREATE TABLE IF NOT EXISTS cc_team (
+  tenant_id TEXT NOT NULL, workspace_id TEXT NOT NULL, id TEXT NOT NULL,
+  name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(tenant_id,workspace_id,id),
+  FOREIGN KEY(tenant_id,workspace_id) REFERENCES cc_workspace(tenant_id,id)
+);
+CREATE TABLE IF NOT EXISTS cc_team_assignment (
+  tenant_id TEXT NOT NULL, workspace_id TEXT NOT NULL, team_id TEXT NOT NULL,
+  project_id TEXT NOT NULL, agent_id TEXT NOT NULL, role_id TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(tenant_id,workspace_id,team_id,project_id,agent_id),
+  FOREIGN KEY(tenant_id,workspace_id,team_id) REFERENCES cc_team(tenant_id,workspace_id,id),
+  FOREIGN KEY(tenant_id,project_id,workspace_id) REFERENCES cc_project_workspace(tenant_id,project_id,workspace_id),
+  FOREIGN KEY(tenant_id,agent_id,workspace_id) REFERENCES cc_agent_identity(tenant_id,id,workspace_id),
+  FOREIGN KEY(tenant_id,workspace_id,role_id) REFERENCES cc_role(tenant_id,workspace_id,id)
+);
 `

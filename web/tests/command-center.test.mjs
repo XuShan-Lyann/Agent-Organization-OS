@@ -3,8 +3,31 @@ import test from "node:test";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "../src/lib/command-center.ts";
 import {demoMessages, demoProject, demoSnapshot, demoWorkspace} from "../src/lib/command-center-demo.ts";
 import * as Backend from "../src/backend/CommandCenterBackend.ts";
+import {runtimeDependencyEditBase} from "../src/lib/command-center-runtime-dependencies.ts";
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
+
+test("runtime dependency editing uses an exact unassigned current graph version", () => {
+  const project = {...demoProject, id: "fixture-project", state: "active"};
+  const task = {...demoSnapshot.graph.tasks[0], id: "task", project_id: project.id, state: "ready", version: 3, claimant: undefined, assigned_claimant: undefined, control_owner: undefined};
+  const edge = {task_id: task.id, depends_on: "prerequisite", condition: "on_any_terminal"};
+  const graph = {tasks: [task], dependencies: [edge]};
+  const base = runtimeDependencyEditBase(project, task, graph);
+  assert.deepEqual(base.gates, [{depends_on: "prerequisite", condition: "on_any_terminal"}]);
+  assert.equal(runtimeDependencyEditBase(project, task, {...graph, tasks: [{...task, version: 2}]}), undefined);
+  assert.equal(runtimeDependencyEditBase(project, {...task, assigned_claimant: "fixture-agent"}, graph), undefined);
+  assert.equal(runtimeDependencyEditBase(project, {...task, control_owner: "owner"}, graph), undefined);
+  assert.equal(runtimeDependencyEditBase(project, {...task, state: "claimed"}, graph), undefined);
+  assert.equal(runtimeDependencyEditBase({...project, state: "paused"}, task, graph), undefined);
+  assert.equal(runtimeDependencyEditBase(project, task, undefined), undefined);
+  assert.equal(runtimeDependencyEditBase(project, task, {tasks: [], dependencies: [edge]}), undefined);
+  assert.equal(runtimeDependencyEditBase(project, task, {...graph, tasks: [{...task, project_id: "other"}]}), undefined);
+  // Refreshes containing the same authoritative version and edges keep edits
+  // bound to that snapshot, while a new version or edge set invalidates them.
+  assert.equal(runtimeDependencyEditBase(project, task, {...graph, tasks: [{...task}]}).key, base.key);
+  const next = {...task, version: 4};
+  assert.notEqual(runtimeDependencyEditBase(project, next, {tasks: [next], dependencies: []}).key, base.key);
+});
 
 test("demo DAG retains prerequisite layers and exact metrics", () => {
   const {layers, unresolved} = dependencyLayers(demoSnapshot.graph);
@@ -1723,4 +1746,67 @@ test("updateTaskDependencies validates version, gates, idempotency key, and resp
   await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 2, [{depends_on: "task-a", condition: "on_any_terminal"}], "key-deps-1"), (error) => error.code === "invalid_response");
   mode = "bad-state";
   await assert.rejects(Backend.updateTaskDependencies("org-one", "proj-a", "task-b", 2, [{depends_on: "task-a", condition: "on_any_terminal"}], "key-deps-1"), (error) => error.code === "invalid_response");
+});
+
+test("tenantPolicies, upsertTenantPolicy, orgProposals, createOrgProposal, and decideOrgProposal validate scope, version, and response contracts", async (t) => {
+  const samplePolicy = {
+    tenant_id: "org-one", id: "pol-1", workspace_id: "default",
+    action: "task.create", effect: "allow", max_budget_cents: 100, max_rate_per_minute: 10,
+    allowed_adapter_kinds: ["local"], priority: 100, active: true, version: 1, updated_at: 1000,
+  };
+  const sampleProposal = {
+    tenant_id: "org-one", workspace_id: "default", id: "prop-1", kind: "tenant_policy",
+    project_id: "demo", advisory_code: "high_rework_rate", statistics_version: "openagent.capability-stats/v1",
+    target_id: "pol-1", summary: "Cap budget at 100", policy: samplePolicy, evidence_refs: ["stats:demo"],
+    status: "pending", version: 1, proposed_by: "owner", created_at: 1000,
+  };
+  let mode = "ok";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    if (path.endsWith("/workspaces/default/policies") && options.method === "GET") {
+      return json(mode === "bad-list" ? null : [samplePolicy]);
+    }
+    if (path.endsWith("/workspaces/default/policies") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-pol-1");
+      return json(mode === "bad-pol" ? {...samplePolicy, id: "other"} : samplePolicy);
+    }
+    if (path.endsWith("/workspaces/default/proposals") && options.method === "GET") {
+      return json([sampleProposal]);
+    }
+    if (path.endsWith("/workspaces/default/proposals") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-prop-1");
+      return json(sampleProposal);
+    }
+    if (path.endsWith("/workspaces/default/proposals/prop-1/decide") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-dec-1");
+      return json(mode === "bad-decide" ? {...sampleProposal, status: "pending", version: 1} : {...sampleProposal, status: "approved", version: 2, decided_by: "owner", decided_at: 1005});
+    }
+    return json({});
+  });
+
+  const policies = await Backend.tenantPolicies("org-one", "default");
+  assert.equal(policies.length, 1);
+  const upserted = await Backend.upsertTenantPolicy("org-one", "default", {
+    id: "pol-1", workspace_id: "default", action: "task.create", effect: "allow", max_budget_cents: 100,
+  }, "key-pol-1");
+  assert.equal(upserted.version, 1);
+  const proposals = await Backend.orgProposals("org-one", "default");
+  assert.equal(proposals[0].status, "pending");
+  const created = await Backend.createOrgProposal("org-one", "default", {
+    id: "prop-1", kind: "tenant_policy", project_id: "demo", advisory_code: "high_rework_rate",
+    statistics_version: "openagent.capability-stats/v1", target_id: "pol-1", summary: "Cap budget at 100",
+    policy: {id: "pol-1", workspace_id: "default", action: "task.create", effect: "allow", max_budget_cents: 100},
+  }, "key-prop-1");
+  assert.equal(created.id, "prop-1");
+  const decided = await Backend.decideOrgProposal("org-one", "default", "prop-1", 1, true, "owner approved", "key-dec-1");
+  assert.equal(decided.status, "approved");
+
+  mode = "bad-list";
+  await assert.rejects(Backend.tenantPolicies("org-one", "default"), (error) => error.code === "invalid_response");
+  mode = "bad-pol";
+  await assert.rejects(Backend.upsertTenantPolicy("org-one", "default", {
+    id: "pol-1", workspace_id: "default", action: "task.create", effect: "allow",
+  }, "key-pol-1"), (error) => error.code === "invalid_response");
+  mode = "bad-decide";
+  await assert.rejects(Backend.decideOrgProposal("org-one", "default", "prop-1", 1, true, "owner approved", "key-dec-1"), (error) => error.code === "invalid_response");
 });

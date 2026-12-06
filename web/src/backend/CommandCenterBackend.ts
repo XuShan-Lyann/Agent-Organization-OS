@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1525,4 +1525,89 @@ export function openEventStream(organization: string, project: string, after: nu
     handlers.onClose?.({code: event.code, reason: event.reason, clean: event.wasClean});
   };
   return () => stop(1000, "client closed");
+}
+
+const policyEffects = new Set(["allow", "deny"]);
+const policyActions = new Set(["task.create", "execution.start", "webhook.deliver", "artifact.publish"]);
+const proposalKinds = new Set(["role_update", "tenant_policy"]);
+const proposalStatuses = new Set(["pending", "approved", "rejected"]);
+
+function checkedTenantPolicy(value: TenantPolicy, expectedWorkspace?: string, expectedID?: string): TenantPolicy {
+  if (!value || typeof value.id !== "string" || !value.id || typeof value.tenant_id !== "string" || !value.tenant_id ||
+    typeof value.workspace_id !== "string" || (expectedWorkspace !== undefined && value.workspace_id !== "" && value.workspace_id !== expectedWorkspace) ||
+    (expectedID !== undefined && value.id !== expectedID) ||
+    !policyActions.has(value.action) || !policyEffects.has(value.effect) ||
+    !Number.isSafeInteger(value.max_budget_cents) || value.max_budget_cents < 0 ||
+    !Number.isSafeInteger(value.max_rate_per_minute) || value.max_rate_per_minute < 0 ||
+    !Number.isSafeInteger(value.priority) || value.priority < 1 ||
+    typeof value.active !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 1 ||
+    !Number.isSafeInteger(value.updated_at) || value.updated_at < 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(value.id);
+  return value;
+}
+
+function checkedOrgProposal(value: OrgProposal, workspace: string, expectedID?: string): OrgProposal {
+  if (!value || value.workspace_id !== workspace || typeof value.id !== "string" || !value.id ||
+    (expectedID !== undefined && value.id !== expectedID) ||
+    !proposalKinds.has(value.kind) || !proposalStatuses.has(value.status) ||
+    typeof value.project_id !== "string" || !value.project_id ||
+    typeof value.advisory_code !== "string" || !value.advisory_code ||
+    typeof value.statistics_version !== "string" || !value.statistics_version ||
+    typeof value.target_id !== "string" || !value.target_id ||
+    typeof value.summary !== "string" || !value.summary.trim() ||
+    !Number.isSafeInteger(value.version) || value.version < 1 ||
+    !Number.isSafeInteger(value.created_at) || value.created_at <= 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(value.id);
+  return value;
+}
+
+export async function tenantPolicies(organization: string, workspace: string, signal?: AbortSignal): Promise<TenantPolicy[]> {
+  const result = await request<TenantPolicy[]>(`${workspacePath(workspace)}/policies`, organization, signal);
+  return checkedArray(result).map((policy) => checkedTenantPolicy(policy, workspace));
+}
+
+export async function upsertTenantPolicy(organization: string, workspace: string, policy: NewTenantPolicy, idempotencyKey: string): Promise<TenantPolicy> {
+  if (!policy || !policy.id) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(policy.id);
+  const result = await request<TenantPolicy>(`${workspacePath(workspace)}/policies`, organization, undefined, {...policy, workspace_id: workspace}, idempotencyKey);
+  return checkedTenantPolicy(result, workspace, policy.id);
+}
+
+export async function orgProposals(organization: string, workspace: string, signal?: AbortSignal): Promise<OrgProposal[]> {
+  const result = await request<OrgProposal[]>(`${workspacePath(workspace)}/proposals`, organization, signal);
+  return checkedArray(result).map((proposal) => checkedOrgProposal(proposal, workspace));
+}
+
+export async function createOrgProposal(organization: string, workspace: string, proposal: NewOrgProposal, idempotencyKey: string): Promise<OrgProposal> {
+  if (!proposal || !proposal.id) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(proposal.id);
+  const result = await request<OrgProposal>(`${workspacePath(workspace)}/proposals`, organization, undefined, proposal, idempotencyKey);
+  return checkedOrgProposal(result, workspace, proposal.id);
+}
+
+export async function decideOrgProposal(organization: string, workspace: string, proposalId: string, version: number, approve: boolean, reason: string, idempotencyKey: string): Promise<OrgProposal> {
+  if (!Number.isSafeInteger(version) || version < 1 || !reason.trim()) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  const result = await request<OrgProposal>(
+    `${workspacePath(workspace)}/proposals/${pathPart(proposalId)}/decide`,
+    organization,
+    undefined,
+    {version, approve, reason},
+    idempotencyKey,
+  );
+  const validated = checkedOrgProposal(result, workspace, proposalId);
+  const expectedStatus = approve ? "approved" : "rejected";
+  if (validated.status !== expectedStatus || validated.version <= version) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return validated;
 }

@@ -329,6 +329,63 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		}
 		return store.PurgeMCPCallArchive(r.Context(), p, key(r), r.PathValue("workspace"), in)
 	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/policies", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.ListTenantPolicies(r.Context(), p, r.PathValue("workspace"))
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/policies", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in NewTenantPolicy
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		ws := r.PathValue("workspace")
+		if strings.TrimSpace(in.WorkspaceID) == "" {
+			in.WorkspaceID = ws
+		} else if strings.TrimSpace(in.WorkspaceID) != ws {
+			return nil, ErrInvalid
+		}
+		return store.UpsertTenantPolicy(r.Context(), p, key(r), in)
+	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/proposals", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.OrgProposals(r.Context(), p, r.PathValue("workspace"))
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/proposals", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in NewOrgProposal
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.CreateOrgProposal(r.Context(), p, key(r), r.PathValue("workspace"), in)
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/proposals/{proposal}/decide", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in DecideOrgProposalInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DecideOrgProposal(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("proposal"), in)
+	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/team-matrix", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.TeamMatrix(r.Context(), p, r.PathValue("workspace"))
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/teams", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in NewTeam
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.CreateTeam(r.Context(), p, key(r), r.PathValue("workspace"), in)
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/teams/{team}", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in UpdateTeam
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.UpdateTeam(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("team"), in)
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/teams/{team}/assignments", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in SetTeamAssignmentInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.SetTeamAssignment(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("team"), in)
+	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/budget/events", a.route(func(r *http.Request, p Principal) (any, error) {
 		after, limit, err := page(r)
 		if err != nil {

@@ -125,6 +125,30 @@ func TestRuntimeTaskDependenciesRejectsCyclesUnsatisfiableAndInvalidStates(t *te
 	}
 }
 
+func TestRuntimeTaskDependenciesRejectsAssignedReadyTask(t *testing.T) {
+	s := setup(t)
+	prerequisite := create(t, s, "assigned-prerequisite")
+	task := create(t, s, "assigned-task")
+	assigned := mustTask(t)(s.ReassignTask(ctx, operator, "assign-before-edit", "demo", task.ID, ReassignRequest{
+		Version: task.Version, TargetActor: mock.ActorID, Reason: "Synthetic assignment",
+	}))
+	if assigned.State != Ready || assigned.AssignedClaimant != mock.ActorID || assigned.LeaseID != "" {
+		t.Fatalf("fixture doesn't exercise assigned, unclaimed ready state: %+v", assigned)
+	}
+	_, err := s.UpdateTaskDependencies(ctx, operator, "edit-assigned", "demo", task.ID, UpdateTaskDependenciesInput{
+		Version: assigned.Version, Dependencies: []string{prerequisite.ID},
+	})
+	requireError(t, err, ErrConflict)
+	current := mustTask(t)(s.GetTask(ctx, operator, "demo", task.ID))
+	if current.Version != assigned.Version || current.State != Ready || current.AssignedClaimant != mock.ActorID {
+		t.Fatalf("rejected edit changed task: %+v", current)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cc_dependency WHERE tenant_id=? AND project_id=? AND task_id=?`, operator.TenantID, "demo", task.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rejected edit left %d dependency edges; err=%v", count, err)
+	}
+}
+
 func TestRuntimeTaskDependenciesHostRoutesAndAuthorization(t *testing.T) {
 	found := false
 	for _, route := range HostRoutes() {

@@ -1230,3 +1230,72 @@ export interface RoleTemplateImportResult {
   imported_count: number;
   roles: AgentRole[];
 }
+
+export type TenantPolicyEffect = "allow" | "deny";
+export type TenantPolicyAction = "task.create" | "execution.start" | "webhook.deliver" | "artifact.publish";
+
+export interface TenantPolicy {
+  tenant_id: string;
+  id: string;
+  workspace_id: string;
+  action: TenantPolicyAction;
+  effect: TenantPolicyEffect;
+  max_budget_cents: number;
+  max_rate_per_minute: number;
+  allowed_adapter_kinds?: string[];
+  priority: number;
+  active: boolean;
+  version: number;
+  updated_by: string;
+  updated_at: number;
+}
+
+export interface NewTenantPolicy {
+  id: string;
+  workspace_id?: string;
+  action: TenantPolicyAction;
+  effect: TenantPolicyEffect;
+  max_budget_cents?: number;
+  max_rate_per_minute?: number;
+  allowed_adapter_kinds?: string[];
+  priority?: number;
+  active?: boolean;
+}
+
+export type OrgProposalKind = "role_update" | "tenant_policy";
+export type OrgProposalStatus = "pending" | "approved" | "rejected";
+
+export interface OrgProposal {
+  tenant_id: string;
+  workspace_id: string;
+  id: string;
+  kind: OrgProposalKind;
+  project_id: string;
+  advisory_code: string;
+  statistics_version: string;
+  target_id: string;
+  summary: string;
+  role_update?: UpdateAgentRole;
+  policy?: NewTenantPolicy;
+  evidence_refs: string[];
+  status: OrgProposalStatus;
+  version: number;
+  proposed_by: string;
+  decided_by?: string;
+  decision_reason?: string;
+  created_at: number;
+  decided_at?: number;
+}
+
+export interface NewOrgProposal {
+  id: string;
+  kind: OrgProposalKind;
+  project_id: string;
+  advisory_code: string;
+  statistics_version: string;
+  target_id: string;
+  summary: string;
+  role_update?: UpdateAgentRole;
+  policy?: NewTenantPolicy;
+  evidence_refs?: string[];
+}

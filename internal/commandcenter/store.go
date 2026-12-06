@@ -449,6 +449,26 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	if version < 33 {
+		for _, query := range strings.Split(orgProposalSchema, ";") {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			if _, err := tx.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
+	if version < 34 {
+		for _, query := range strings.Split(teamMatrixSchema, ";") {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			if _, err := tx.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
 	var violations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
 		return err

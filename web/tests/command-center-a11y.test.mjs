@@ -1065,3 +1065,16 @@ test("TaskIntervention exposes runtime dependency editor for ready and blocked t
   assert.match(section, /Runtime dependencies/, "TaskIntervention must label runtime dependency controls");
   assert.match(section, /task\.state === "ready" \|\| task\.state === "blocked"/, "Runtime dependency editor must target only ready or blocked tasks");
 });
+
+test("WorkspaceGovernancePanel exposes semantic headings, decorative icon, and owner-approved policy/proposal controls", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function WorkspaceGovernancePanel(");
+  const end = source.indexOf("function NotificationPanel(", start + 1);
+  assert.ok(start >= 0 && end > start, "missing WorkspaceGovernancePanel");
+  const panel = source.slice(start, end);
+  assert.match(panel, /<ShieldCheck\b[^>]*aria-hidden="true"/, "WorkspaceGovernancePanel decorative icon must be hidden");
+  assert.match(panel, /<p\b[^>]*role="status"\s+aria-live="polite"[^>]*>[^<]*Loading governance/, "WorkspaceGovernancePanel must announce loading state");
+  assert.match(panel, /Backend\.upsertTenantPolicy\(/, "WorkspaceGovernancePanel must support tenant policy upsert");
+  assert.match(panel, /Backend\.createOrgProposal\(/, "WorkspaceGovernancePanel must support org learning proposal creation");
+  assert.match(panel, /Backend\.decideOrgProposal\(/, "WorkspaceGovernancePanel must support explicit owner approval/rejection");
+});

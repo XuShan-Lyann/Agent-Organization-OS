@@ -201,6 +201,48 @@ func (s *Store) CreateRole(ctx context.Context, p Principal, key, workspace stri
 	})
 }
 
+func (s *Store) applyRoleUpdateTx(ctx context.Context, tx *sql.Tx, p Principal, workspace, roleID string, in UpdateAgentRole, name, objective, toolsJSON, ioJSON string) (AgentRole, []string, error) {
+	current, err := readAgentRole(ctx, tx, p.TenantID, workspace, roleID)
+	if err != nil {
+		return AgentRole{}, nil, err
+	}
+	if current.Version != in.Version {
+		return AgentRole{}, nil, ErrConflict
+	}
+	active := current.Active
+	if in.Active != nil {
+		active = *in.Active
+	}
+	now := s.now().Unix()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE cc_role SET name=?, objective=?, tools_allowlist=?, max_budget=?, io_contract_json=?, active=?, version=version+1, updated_at=? WHERE tenant_id=? AND workspace_id=? AND id=? AND version=?`,
+		name, objective, toolsJSON, in.MaxBudget, ioJSON, boolInt(active), now, p.TenantID, workspace, roleID, in.Version,
+	)
+	if err != nil {
+		return AgentRole{}, nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		return AgentRole{}, nil, ErrConflict
+	}
+	var executionIDs []string
+	if current.Active && !active {
+		ids, err := s.cancelWorkspaceExecutions(ctx, tx, p, workspace, "role_id", roleID, "cancelled by role deactivation")
+		if err != nil {
+			return AgentRole{}, nil, err
+		}
+		executionIDs = append(executionIDs, ids...)
+	}
+	updated, err := readAgentRole(ctx, tx, p.TenantID, workspace, roleID)
+	if err != nil {
+		return AgentRole{}, nil, err
+	}
+	if err := s.governanceEvent(ctx, tx, p, workspace, roleID, "role.updated", fmt.Sprintf("version=%d active=%t", updated.Version, updated.Active)); err != nil {
+		return AgentRole{}, nil, err
+	}
+	return updated, executionIDs, nil
+}
+
 // UpdateRole updates an existing workspace role with optimistic version checking.
 // Deactivating an active role cancels any running executions owned by agents
 // currently bound to that role and signals their runners after commit.
@@ -226,41 +268,12 @@ func (s *Store) UpdateRole(ctx context.Context, p Principal, key, workspace, rol
 		}
 		return requireWorkspaceActive(ctx, tx, p, workspace)
 	}, func(tx *sql.Tx) (AgentRole, error) {
-		current, err := readAgentRole(ctx, tx, p.TenantID, workspace, roleID)
+		role, ids, err := s.applyRoleUpdateTx(ctx, tx, p, workspace, roleID, in, name, objective, toolsJSON, ioJSON)
 		if err != nil {
 			return AgentRole{}, err
 		}
-		if current.Version != in.Version {
-			return AgentRole{}, ErrConflict
-		}
-		active := current.Active
-		if in.Active != nil {
-			active = *in.Active
-		}
-		now := s.now().Unix()
-		res, err := tx.ExecContext(ctx,
-			`UPDATE cc_role SET name=?, objective=?, tools_allowlist=?, max_budget=?, io_contract_json=?, active=?, version=version+1, updated_at=? WHERE tenant_id=? AND workspace_id=? AND id=? AND version=?`,
-			name, objective, toolsJSON, in.MaxBudget, ioJSON, boolInt(active), now, p.TenantID, workspace, roleID, in.Version,
-		)
-		if err != nil {
-			return AgentRole{}, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n != 1 {
-			return AgentRole{}, ErrConflict
-		}
-		if current.Active && !active {
-			ids, err := s.cancelWorkspaceExecutions(ctx, tx, p, workspace, "role_id", roleID, "cancelled by role deactivation")
-			if err != nil {
-				return AgentRole{}, err
-			}
-			executionIDs = append(executionIDs, ids...)
-		}
-		updated, err := readAgentRole(ctx, tx, p.TenantID, workspace, roleID)
-		if err != nil {
-			return AgentRole{}, err
-		}
-		return updated, s.governanceEvent(ctx, tx, p, workspace, roleID, "role.updated", fmt.Sprintf("version=%d active=%t", updated.Version, updated.Active))
+		executionIDs = append(executionIDs, ids...)
+		return role, nil
 	})
 	if err != nil {
 		return AgentRole{}, err

@@ -179,94 +179,55 @@ func normalizeTenantPolicyInput(in NewTenantPolicy) (NewTenantPolicy, string, er
 	return in, string(rawKinds), nil
 }
 
-func (s *Store) UpsertTenantPolicy(ctx context.Context, p Principal, key string, in NewTenantPolicy) (TenantPolicy, error) {
-	if err := authorize(p, Human); err != nil {
-		return TenantPolicy{}, err
-	}
-	normalized, rawKinds, err := normalizeTenantPolicyInput(in)
-	if err != nil {
-		return TenantPolicy{}, err
-	}
-	return mutate(ctx, s, p, key, "tenant.policy.upsert", normalized, func(tx *sql.Tx) error {
-		if normalized.WorkspaceID != "" {
-			if err := requireWorkspaceActive(ctx, tx, p, normalized.WorkspaceID); err != nil {
-				return err
-			}
-			var isOrgOwner bool
-			if err := tx.QueryRowContext(ctx, `SELECT owner_id=? FROM cc_organization WHERE id=?`, p.ActorID, p.TenantID).Scan(&isOrgOwner); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if isOrgOwner {
-				return nil
-			}
-			var role WorkspaceRole
-			err := tx.QueryRowContext(ctx, `SELECT role FROM cc_workspace_member WHERE tenant_id=? AND workspace_id=? AND actor_id=?`, p.TenantID, normalized.WorkspaceID, p.ActorID).Scan(&role)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrDenied
-			}
-			if err != nil {
-				return err
-			}
-			if role != RoleOwner {
-				return ErrDenied
-			}
+func authorizeTenantPolicyWriteTx(ctx context.Context, tx *sql.Tx, p Principal, workspaceID string) error {
+	if workspaceID != "" {
+		if err := requireWorkspaceActive(ctx, tx, p, workspaceID); err != nil {
+			return err
+		}
+		var isOrgOwner bool
+		if err := tx.QueryRowContext(ctx, `SELECT owner_id=? FROM cc_organization WHERE id=?`, p.ActorID, p.TenantID).Scan(&isOrgOwner); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if isOrgOwner {
 			return nil
 		}
-		var orgID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM cc_organization WHERE id=? AND owner_id=?`, p.TenantID, p.ActorID).Scan(&orgID)
+		var role WorkspaceRole
+		err := tx.QueryRowContext(ctx, `SELECT role FROM cc_workspace_member WHERE tenant_id=? AND workspace_id=? AND actor_id=?`, p.TenantID, workspaceID, p.ActorID).Scan(&role)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrDenied
 		}
-		return err
-	}, func(tx *sql.Tx) (TenantPolicy, error) {
-		now := s.now().Unix()
-		activeInt := 0
-		if *normalized.Active {
-			activeInt = 1
-		}
-		var curVersion int64
-		err := tx.QueryRowContext(ctx, `SELECT version FROM cc_tenant_policy WHERE tenant_id=? AND id=?`, p.TenantID, normalized.ID).Scan(&curVersion)
-		if errors.Is(err, sql.ErrNoRows) {
-			if normalized.Version != 0 && normalized.Version != 1 {
-				return TenantPolicy{}, ErrConflict
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO cc_tenant_policy(tenant_id,id,workspace_id,action,effect,max_budget_cents,max_rate_per_minute,allowed_adapter_kinds,priority,active,version,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-				p.TenantID, normalized.ID, normalized.WorkspaceID, normalized.Action, normalized.Effect,
-				normalized.MaxBudgetCents, normalized.MaxRatePerMinute, rawKinds, normalized.Priority, activeInt, p.ActorID, now,
-			); err != nil {
-				return TenantPolicy{}, err
-			}
-			return TenantPolicy{
-				TenantID:            p.TenantID,
-				ID:                  normalized.ID,
-				WorkspaceID:         normalized.WorkspaceID,
-				Action:              normalized.Action,
-				Effect:              normalized.Effect,
-				MaxBudgetCents:      normalized.MaxBudgetCents,
-				MaxRatePerMinute:    normalized.MaxRatePerMinute,
-				AllowedAdapterKinds: normalized.AllowedAdapterKinds,
-				Priority:            normalized.Priority,
-				Active:              *normalized.Active,
-				Version:             1,
-				UpdatedBy:           p.ActorID,
-				UpdatedAt:           now,
-			}, nil
-		}
 		if err != nil {
-			return TenantPolicy{}, err
+			return err
 		}
-		if normalized.Version != curVersion {
+		if role != RoleOwner {
+			return ErrDenied
+		}
+		return nil
+	}
+	var orgID string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM cc_organization WHERE id=? AND owner_id=?`, p.TenantID, p.ActorID).Scan(&orgID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDenied
+	}
+	return err
+}
+
+func upsertTenantPolicyTx(ctx context.Context, tx *sql.Tx, now int64, p Principal, normalized NewTenantPolicy, rawKinds string) (TenantPolicy, error) {
+	activeInt := 0
+	if *normalized.Active {
+		activeInt = 1
+	}
+	var curVersion int64
+	err := tx.QueryRowContext(ctx, `SELECT version FROM cc_tenant_policy WHERE tenant_id=? AND id=?`, p.TenantID, normalized.ID).Scan(&curVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		if normalized.Version != 0 && normalized.Version != 1 {
 			return TenantPolicy{}, ErrConflict
 		}
-		nextVersion := curVersion + 1
 		if _, err := tx.ExecContext(
 			ctx,
-			`UPDATE cc_tenant_policy SET workspace_id=?,action=?,effect=?,max_budget_cents=?,max_rate_per_minute=?,allowed_adapter_kinds=?,priority=?,active=?,version=?,updated_by=?,updated_at=? WHERE tenant_id=? AND id=? AND version=?`,
-			normalized.WorkspaceID, normalized.Action, normalized.Effect,
-			normalized.MaxBudgetCents, normalized.MaxRatePerMinute, rawKinds, normalized.Priority, activeInt, nextVersion, p.ActorID, now,
-			p.TenantID, normalized.ID, curVersion,
+			`INSERT INTO cc_tenant_policy(tenant_id,id,workspace_id,action,effect,max_budget_cents,max_rate_per_minute,allowed_adapter_kinds,priority,active,version,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+			p.TenantID, normalized.ID, normalized.WorkspaceID, normalized.Action, normalized.Effect,
+			normalized.MaxBudgetCents, normalized.MaxRatePerMinute, rawKinds, normalized.Priority, activeInt, p.ActorID, now,
 		); err != nil {
 			return TenantPolicy{}, err
 		}
@@ -281,10 +242,56 @@ func (s *Store) UpsertTenantPolicy(ctx context.Context, p Principal, key string,
 			AllowedAdapterKinds: normalized.AllowedAdapterKinds,
 			Priority:            normalized.Priority,
 			Active:              *normalized.Active,
-			Version:             nextVersion,
+			Version:             1,
 			UpdatedBy:           p.ActorID,
 			UpdatedAt:           now,
 		}, nil
+	}
+	if err != nil {
+		return TenantPolicy{}, err
+	}
+	if normalized.Version != curVersion {
+		return TenantPolicy{}, ErrConflict
+	}
+	nextVersion := curVersion + 1
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE cc_tenant_policy SET workspace_id=?,action=?,effect=?,max_budget_cents=?,max_rate_per_minute=?,allowed_adapter_kinds=?,priority=?,active=?,version=?,updated_by=?,updated_at=? WHERE tenant_id=? AND id=? AND version=?`,
+		normalized.WorkspaceID, normalized.Action, normalized.Effect,
+		normalized.MaxBudgetCents, normalized.MaxRatePerMinute, rawKinds, normalized.Priority, activeInt, nextVersion, p.ActorID, now,
+		p.TenantID, normalized.ID, curVersion,
+	); err != nil {
+		return TenantPolicy{}, err
+	}
+	return TenantPolicy{
+		TenantID:            p.TenantID,
+		ID:                  normalized.ID,
+		WorkspaceID:         normalized.WorkspaceID,
+		Action:              normalized.Action,
+		Effect:              normalized.Effect,
+		MaxBudgetCents:      normalized.MaxBudgetCents,
+		MaxRatePerMinute:    normalized.MaxRatePerMinute,
+		AllowedAdapterKinds: normalized.AllowedAdapterKinds,
+		Priority:            normalized.Priority,
+		Active:              *normalized.Active,
+		Version:             nextVersion,
+		UpdatedBy:           p.ActorID,
+		UpdatedAt:           now,
+	}, nil
+}
+
+func (s *Store) UpsertTenantPolicy(ctx context.Context, p Principal, key string, in NewTenantPolicy) (TenantPolicy, error) {
+	if err := authorize(p, Human); err != nil {
+		return TenantPolicy{}, err
+	}
+	normalized, rawKinds, err := normalizeTenantPolicyInput(in)
+	if err != nil {
+		return TenantPolicy{}, err
+	}
+	return mutate(ctx, s, p, key, "tenant.policy.upsert", normalized, func(tx *sql.Tx) error {
+		return authorizeTenantPolicyWriteTx(ctx, tx, p, normalized.WorkspaceID)
+	}, func(tx *sql.Tx) (TenantPolicy, error) {
+		return upsertTenantPolicyTx(ctx, tx, s.now().Unix(), p, normalized, rawKinds)
 	})
 }
 
