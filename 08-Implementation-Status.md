@@ -94,7 +94,7 @@
 | 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
 | 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
 | 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
-| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 真实渲染矩阵、独立 CI 与无跳过结果校验见 §3.21。目标分支 `a329f7d4` 的 390/768/1280 三视口均通过且与 Build/SDK 同 SHA（§3.47–3.48）；本机导航失败属于此前独立环境记录。后续候选复验、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 的三视口真实渲染矩阵与无跳过结果校验见 §3.21。后续已发布 `af3dd4a0` 三视口 PASS（§3.58）；本地新增紧凑布局任务焦点往返（§3.59）与待办打开任务代次/失败回退/不可用提示及全宽度焦点定向（六项命名测试，Web 122/122 PASS，§3.60），全仓 Go 构建/vet/`-tags skipCi` 测试通过，三视口测试同步加入对应键盘断言（含 `?staleAttention=1` 合成不可用指针），新候选仍待远程同 SHA 渲染复验。后续候选复验、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
 
 ## 3. 五个争议点的核验结果
 
@@ -603,6 +603,25 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **文档对账（代码在 `af3dd4a0` 已合入、此前文档未登记）**：schema 现为 **v32**。v31 `cc_subscription_admission`（并发订阅准入与结算账本）；v32 `cc_shared_rate_quota`（跨副本共享速率窗口，MCP 令牌限流已改用）与 `cc_tenant_policy`（`evaluateTenantPolicyTx` 在 `task.create`、`adapter.register`、`execution.start` 评估 deny、预算上限、适配器类型白名单与每分钟速率）；草稿任务 `EditDraftTask`/`PublishDraftTask`（发布时才预留预算、重算 DAG，`HostRoutes()` 已含 `draft/edit`、`publish`）；`UpdateTaskDependencies`（仅 REST，未进 `HostRoutes()`）；OS 用户/容器/SSH 隔离配置校验与不支持平台 fail-closed（`TestOSIsolationValidationRejectsRootAndWeakContainerConfig`、`TestOSIsolationFailsClosedOnUnsupportedPlatformOrUnconfiguredContainer`，不等于真实低权限宿主验收）。FR-025/FR-045/FR-054 三行已据此改写，仍保持“进行中”。
 - **需用户确认的范围提示**：`AGENTS.md` §7 将“原生桌面端、移动端壳”列为暂不做，但 `clients/desktop`、`clients/mobile`、`clients/shared` 的 TypeScript 骨架已随 `af3dd4a0` 提交。其为零依赖骨架（各 2 个单测 + `tsc`），不是原生应用；是否保留须由用户决定。租户策略的管理面（REST/Web）与 `UpdateTaskDependencies` 的 Web 入口未设计，不擅自新增。
 - **仍开放**：两份远程 ZIP 的原字节未经授权下载复算；实体设备/屏幕阅读器、低权限 OS/CLI/SSH 隔离、外部 OTLP/Connector、正式发包。
+
+## 3.58 af3dd4a0 真实 runner 日志独立复核与可重复投影工具（2026-12-06）
+
+- **远程事实**：只读比较确认目标 `main` 与完整 SHA `af3dd4a0049a258825510bf1a516771d9d7a26beab3d61d39d9e8b5319a9bc8b` 一致，§3.57 的四个 push run 仍为 `completed/success`。分别读取真实 Build Job `145708461167` 与 browser Job `145708461127`，对脱敏结构事件运行三个原有验收器，Linux race **28/28 必需测试、437 总 PASS、1 个有规定原因的 Windows-only SKIP**，归档跨进程集成 **4/4**、Chromium **390/768/1280** 均独立复算通过；依赖审计 Job `145708461101` 的 checkout、补偿控制、许可矩阵、扫描、allowlist 与上传步骤均 success。见 `docs/testing.md` §3.49。
+- **完成（本地只读工具）**：`web/scripts/project-command-center-runner-log.mjs` 依据当前两个 job 的单一 race / 有序 integration+browser Go JSON 流契约，拒绝中断、截断、重复、错包、额外流及构建失败，投影只保留 `Action`/`Package`/`Test` 和既定 Windows-only skip 原因，不保留任意 `Output`。三类投影必须再运行既有验收器；不从日志推断 runner 真实性或 ZIP 字节，不访问网络、不新增依赖，不改变 CI 工作流、schema、API 或九条治理不变量。
+- **测试证据**：新增五个 `runner log projection ...` 命名测试，补齐两个 browser job 流分离/复用验收器、race skip 原因白名单、损坏/重复/错包拒绝、缺失/跳过负控和 CLI 非零退出无部分输出；专项 **34/34 PASS**，Web 全套 **114/114 PASS**，`typecheck`/`lint` 及 Node 语法检查退出 0；Go 的 `ccrace-evidence`/`ccrelease-evidence` 两包 PASS，实际 race 投影去掉规定 skip 原因后验收器退出 1。工具以 `ad892c43` 之后的本地工作树为当前范围，远程候选仍是 `af3dd4a0`。
+- **仍开放**：已取得 artifact 下载引用，但两份 ZIP 的本机传输再次抛出 `HttpRequestException`，无原始字节且未运行真实归档的统一离线命令；§3.57 的 `metadata_consistent:true`、`artifact_contents_verified:false` 界限不变。新工具尚待提交/推送及新的同 SHA CI；实体设备/辅助技术、低权限 OS/CLI/SSH、外部 OTLP/Connector、正式发包及原生壳范围决策仍开放。
+
+## 3.59 紧凑布局任务详情键盘焦点往返（2026-12-06）
+
+- **完成（Web 展示层）**：`Dashboard` 的任务卡在 1280px 以下仅登记一次焦点请求，React 完成当前选中任务标题和详情区 `aria-describedby` 提交后再移动焦点；同一任务重复打开也有效。返回按钮以实际可见且未禁用的选中卡为落点，筛选导致该卡不可见时回退至带可访问名称的任务依赖图区域，不改变筛选或选中任务。1280px 及以上保留卡片焦点，沿用减少动态效果偏好与原滚动规则。只改变 UI 焦点/ARIA，不改变 API、权限、schema、任务状态机、执行或九条治理不变量。
+- **测试证据**：新增 `Compact task navigation exposes the current detail title and a named task-list focus fallback`、`Task-list return focus prefers the visible selected card and falls back when the card is filtered out`，修改前按预期 FAIL、修改后 PASS；Web 全量 **116/116 PASS**（无 FAIL/SKIP），typecheck/lint 与临时目录生产 Vite build 退出 0。原 `TestCommandCenterResponsivePanelsInBrowser` 的 390/768/1280 子场景增加 Enter/Tab 焦点、focusin 时的实际标题、同一卡片往返、筛选落点与宽屏不抢焦断言，原必需视口和证据解析器保持不变。
+- **未验证**：本机实跑 `TestCommandCenterResponsivePanelsInBrowser` 成功构建/预检夹具并启动独立 Chromium 会话，但 390px 导航超时、768px 导航取消、1280px 视口初始化取消，三者均未到达 DOM 断言（`docs/testing.md` §3.50）。新候选真实渲染同 SHA CI、实体设备和辅助技术仍需验证，原始 ZIP 校验与其他发布门禁不变。
+
+## 3.60 待办打开任务跨面板跳转与全宽度焦点定向（2026-12-06）
+
+- **完成（Web 展示层与交互状态管理）**：新增 `web/src/lib/command-center-attention-navigation.ts`（`createProjectTaskViewLoads`、`reconcileProjectTaskSelection`、`attentionTaskFocusTarget`、`consumeAttentionTaskFocus`），并在 `web/src/pages/CommandCenterPage.tsx`（`LiveProject`、`Dashboard`）接入待办面板打开任务的代次化图读取与延迟实时刷新合流：等待新快照确认目标任务存在后切换至 Tasks 分区并在全宽度把一次性焦点移至详情区（`aria-describedby` 指向该任务标题）；待办指向失效或被淘汰时清空选中任务、不触发目标任务私有记录请求，把焦点移至带 `role="status"`/`aria-live="polite"` 提示绑定 `aria-describedby` 的任务图区域，并拒绝以旧快照或首条任务替代。旧代次快照、详情/消息读结果不得覆盖新代次，合并延后的实时刷新在目标快照接受后只补一次；初次未选择才默认首项，已明确无选中或选中项不再存在时不自动选别的任务。待办按钮的可访问名称包含任务标题。不新增业务写面、API 或数据库字段，不修改九条治理不变量。
+- **测试证据**：`web/tests/command-center-a11y.test.mjs` 新增 5 项命名测试（`Attention task selection waits for the current snapshot and never substitutes another task`、`Attention navigation cancels superseded or rejected reads and coalesces live invalidation`、`Attention focus is one-shot, generation-bound and targets only the requested task`、`Unavailable attention destination names the task graph and renders no unrelated task details`、`LiveProject opens attention through a new graph read before requesting task-specific records`）以及 `Opt-in attention fixture exposes an unavailable pointer without inventing a task record` 夹具测试，共 6 项；Web 全套 **122/122 PASS**（`8255.42ms`）、`typecheck`/`lint`、隔离临时输出的生产 Vite build（`23.48s`）、`gofmt`、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（`internal/commandcenter` `224.942s`、`routers` `3.495s`、`sdk/adapter` `6.822s`、`tools/ccrelease-evidence` `0.780s` 等全包 PASS）、`TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers`（4/4 场景 `5.391s`）与 `git diff --check` 均退出 0；`internal/commandcenter/browsertest/responsive_test.go`（配合 `web/tests/command-center-responsive-fixture.ts` / `.tsx` 可选 `?staleAttention=1` 夹具参数）已加入 390/768/1280 键盘打开待办任务与不可用指针断言（`docs/testing.md` §3.51）。
+- **未验证**：Windows 本机浏览器在前轮已于导航/视口初始化阶段超时取消，本轮未再次运行真实浏览器或取得新增 DOM 断言证据；待提交并推送至 `agent-organization-os/main` 由四流同 SHA CI 完成 Linux 三视口真实 Chromium 验收、Linux `-race`、SDK 一致性与依赖审计。原始 ZIP、真实设备/辅助技术及隔离门禁仍开放。
 
 ## 4. 本次发现的文档冲突与处理
 

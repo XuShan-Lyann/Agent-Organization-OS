@@ -13,6 +13,8 @@ import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention,
 import type {ConflictDiagnosticReport, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
+import {attentionTaskFocusTarget, consumeAttentionTaskFocus, createProjectTaskViewLoads, reconcileProjectTaskSelection} from "@/lib/command-center-attention-navigation";
+import type {AttentionTaskNavigation} from "@/lib/command-center-attention-navigation";
 
 type Labels = (english: string, chinese: string) => string;
 const selectClass = "h-11 min-w-0 max-w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm";
@@ -41,6 +43,11 @@ function scrollToWorkbenchSection(element: HTMLElement | null) {
   if (!element) {return;}
   element.focus({preventScroll: true});
   element.scrollIntoView({block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+}
+
+export function taskGraphReturnTarget(graph: HTMLElement | null): HTMLElement | null {
+  const card = graph?.querySelector<HTMLButtonElement>("button[data-task-card][aria-pressed=\"true\"]");
+  return card && !card.disabled && card.getClientRects().length > 0 ? card : graph;
 }
 
 function statusText(state: TaskState, l: Labels) {
@@ -467,20 +474,43 @@ function AgentRoleControl({organization, workspace, agent, roles, onDone, l}: {
   </div>;
 }
 
-function Dashboard({project, workspace, snapshot, selected, onSelect, history, historyError, facts, factsError, recoveryEvidence, recoveryError, controls, connectionControls, taskControls, agentRuntimeControls, agentRoleControls, messagesPanel, taskForm, governancePanel, webhooksPanel, replayPanel, observabilityPanel, attentionPanel, lifecyclePanel, l}: {
+export function Dashboard({project, workspace, snapshot, selected, onSelect, history, historyError, facts, factsError, recoveryEvidence, recoveryError, controls, connectionControls, taskControls, agentRuntimeControls, agentRoleControls, messagesPanel, taskForm, governancePanel, webhooksPanel, replayPanel, observabilityPanel, attentionPanel, attentionNavigation, onAttentionNavigationHandled, lifecyclePanel, l}: {
   project: Project; workspace: Workspace; snapshot: ProjectSnapshot; selected: string; onSelect: (id: string) => void;
-  history?: Deliverables; historyError?: unknown; facts?: TaskFactModel; factsError?: unknown; recoveryEvidence?: RecoveryEvidencePoint; recoveryError?: unknown; controls?: React.ReactNode; connectionControls?: React.ReactNode; taskControls?: (task: Task) => React.ReactNode; agentRuntimeControls?: (agent: AgentIdentity) => React.ReactNode; agentRoleControls?: (agent: AgentIdentity) => React.ReactNode; messagesPanel?: React.ReactNode; taskForm?: React.ReactNode; governancePanel?: React.ReactNode; webhooksPanel?: React.ReactNode; replayPanel?: React.ReactNode; observabilityPanel?: React.ReactNode; attentionPanel?: React.ReactNode; lifecyclePanel?: React.ReactNode; l: Labels;
+  history?: Deliverables; historyError?: unknown; facts?: TaskFactModel; factsError?: unknown; recoveryEvidence?: RecoveryEvidencePoint; recoveryError?: unknown; controls?: React.ReactNode; connectionControls?: React.ReactNode; taskControls?: (task: Task) => React.ReactNode; agentRuntimeControls?: (agent: AgentIdentity) => React.ReactNode; agentRoleControls?: (agent: AgentIdentity) => React.ReactNode; messagesPanel?: React.ReactNode; taskForm?: React.ReactNode; governancePanel?: React.ReactNode; webhooksPanel?: React.ReactNode; replayPanel?: React.ReactNode; observabilityPanel?: React.ReactNode; attentionPanel?: React.ReactNode; attentionNavigation?: AttentionTaskNavigation; onAttentionNavigationHandled?: (revision: number) => void; lifecyclePanel?: React.ReactNode; l: Labels;
 }) {
   const [section, setSection] = React.useState<"attention" | "tasks" | "activity" | "messages" | "replay" | "observability" | "overview">("tasks");
   const [query, setQuery] = React.useState("");
   const [stateFilter, setStateFilter] = React.useState<TaskStateFilter>("all");
+  const [focusDetailFor, setFocusDetailFor] = React.useState<string>();
   const navID = React.useId();
+  const taskDetailTitleID = `${navID}-task-detail-title`;
+  const attentionNoticeID = `${navID}-attention-unavailable`;
   const detailRef = React.useRef<HTMLDivElement>(null);
   const graphRef = React.useRef<HTMLDivElement>(null);
+  const handledAttentionRevision = React.useRef<number | undefined>(undefined);
   const {graph, budget, agents, events} = snapshot;
   const stats = summarizeTasks(graph.tasks);
   const {layers, unresolved} = dependencyLayers(graph);
-  const activeTask = graph.tasks.find((task) => task.id === selected);
+  const selectedTask = graph.tasks.find((task) => task.id === selected);
+  const attentionUnavailable = attentionNavigation !== undefined && (attentionNavigation.status !== "found" || selectedTask?.id !== attentionNavigation.taskID);
+  const activeTask = attentionUnavailable ? undefined : selectedTask;
+  const activeTaskID = activeTask?.id;
+  const attentionFocus = attentionTaskFocusTarget(attentionNavigation, activeTaskID);
+  React.useLayoutEffect(() => {
+    if (!attentionNavigation || !attentionFocus || handledAttentionRevision.current === attentionNavigation.revision) {return;}
+    if (section !== "tasks") {setSection("tasks"); return;}
+    handledAttentionRevision.current = attentionNavigation.revision;
+    scrollToWorkbenchSection(attentionFocus === "detail" ? detailRef.current : graphRef.current);
+    onAttentionNavigationHandled?.(attentionNavigation.revision);
+  }, [attentionNavigation, attentionFocus, onAttentionNavigationHandled, section]);
+  // Wait for the selected title and its accessible description to be
+  // committed before moving focus. Requests are one-shot, including when
+  // the user reopens the already-selected card.
+  React.useLayoutEffect(() => {
+    if (focusDetailFor === undefined) {return;}
+    if (section === "tasks" && activeTaskID === focusDetailFor) {scrollToWorkbenchSection(detailRef.current);}
+    setFocusDetailFor(undefined);
+  }, [focusDetailFor, section, activeTaskID]);
   const taskNames = new Map(graph.tasks.map((task) => [task.id, task.title]));
   const matching = new Set(graph.tasks.filter((task) => taskMatchesFilter(task, query, stateFilter)).map((task) => task.id));
   const visibleLayers = layers.map((layer, index) => ({index, tasks: layer.filter((task) => matching.has(task.id))})).filter((layer) => layer.tasks.length > 0);
@@ -492,7 +522,7 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
     {label: l("Awaiting review", "待验收"), value: stats.waiting, icon: ShieldCheck},
   ];
   const taskCard = (task: Task) => (
-    <button key={task.id} type="button" onClick={() => {onSelect(task.id); if (window.matchMedia("(max-width: 1279px)").matches) {scrollToWorkbenchSection(detailRef.current);}}} aria-pressed={selected === task.id} className={`w-full min-w-0 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected === task.id ? "border-primary bg-muted/60" : "bg-card hover:bg-muted/40"}`}>
+    <button key={task.id} type="button" data-task-card={task.id} onClick={() => {if (window.matchMedia("(max-width: 1279px)").matches) {setFocusDetailFor(task.id);} onSelect(task.id);}} aria-pressed={activeTaskID === task.id} className={`w-full min-w-0 scroll-mt-4 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${activeTaskID === task.id ? "border-primary bg-muted/60" : "bg-card hover:bg-muted/40"}`}>
       <div className="flex flex-wrap items-center justify-between gap-2"><span className="break-all font-mono text-[11px] text-muted-foreground">{task.id}</span><Status state={task.state} l={l} /></div>
       <div className="my-2 break-words text-sm font-semibold leading-snug">{task.title}</div>
       <p className="line-clamp-2 break-words text-xs text-muted-foreground">{task.objective}</p>
@@ -512,9 +542,10 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
     <section id={`${navID}-tasks`} hidden={section !== "tasks"} aria-label={l("Tasks", "任务")}>
       {taskForm && <div className="mb-4 min-w-0">{taskForm}</div>}
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(280px,320px)]">
-        <div ref={graphRef} tabIndex={-1} className="min-w-0 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <div ref={graphRef} tabIndex={-1} role="region" aria-label={l("Task dependency graph", "任务依赖图")} aria-describedby={attentionUnavailable ? attentionNoticeID : undefined} className="min-w-0 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <Card className="min-w-0"><CardHeader className="pb-3"><CardTitle className="flex flex-wrap items-center gap-2 text-sm"><GitBranch aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />{l("Task dependency graph", "任务依赖图")}<span className="ml-auto text-xs font-normal text-muted-foreground">{stats.blocked} {l("blocked", "个阻塞")}</span></CardTitle></CardHeader>
             <CardContent className="min-w-0 px-3 sm:px-6">
+              {attentionUnavailable && <p id={attentionNoticeID} role="status" aria-live="polite" className="mb-3 rounded-md border border-amber-500/40 p-2 text-xs text-muted-foreground">{l("The requested task is unavailable in the refreshed records. Choose a task from the list.", "请求的待办任务在刷新后的记录中不可用，请从列表选择任务。")}</p>}
               <div className="mb-3 grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(110px,auto)]">
                 <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Search tasks", "搜索任务")}<input className={selectClass} value={query} maxLength={200} onChange={(event) => setQuery(event.target.value)} placeholder={l("Title, ID or objective", "标题、编号或目标")} /></label>
                 <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Task status", "任务状态")}<select className={selectClass} value={stateFilter} onChange={(event) => setStateFilter(event.target.value as TaskStateFilter)}><option value="all">{l("All statuses", "全部状态")}</option>{(["draft", "blocked", "ready", "claimed", "running", "awaiting_review", "completed", "rejected", "failed_retryable", "failed_terminal", "cancel_requested", "handoff", "cancelled"] as TaskState[]).map((state) => <option key={state} value={state}>{statusText(state, l)}</option>)}</select></label>
@@ -526,9 +557,9 @@ function Dashboard({project, workspace, snapshot, selected, onSelect, history, h
             </CardContent>
           </Card>
         </div>
-        <div ref={detailRef} tabIndex={-1} role="region" aria-label={l("Task details", "任务详情")} className="min-w-0 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <Card className="min-w-0"><CardHeader className="pb-3"><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-sm">{l("Task details", "任务详情")}</CardTitle><Button size="sm" variant="outline" className="xl:hidden" onClick={() => scrollToWorkbenchSection(graphRef.current)}>{l("Back to tasks", "返回任务列表")}</Button></div></CardHeader><CardContent className="px-3 sm:px-6">
-            {activeTask ? <div className="min-w-0 space-y-4"><div><Status state={activeTask.state} l={l} /><h3 className="mt-2 break-words text-sm font-semibold">{activeTask.title}</h3><p className="mt-1 break-words text-xs text-muted-foreground">{activeTask.objective}</p>{!matching.has(activeTask.id) && <p className="mt-2 text-xs text-muted-foreground">{l("Selected task is outside the current filter.", "当前选中任务不在筛选结果中。")}</p>}</div><div className="text-xs"><p className="font-medium">{l("Acceptance", "验收标准")}</p><p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{activeTask.acceptance}</p></div>
+        <div ref={detailRef} tabIndex={-1} role="region" aria-label={l("Task details", "任务详情")} aria-describedby={activeTask ? taskDetailTitleID : undefined} className="min-w-0 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Card className="min-w-0"><CardHeader className="pb-3"><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-sm">{l("Task details", "任务详情")}</CardTitle><Button size="sm" variant="outline" className="xl:hidden" onClick={() => scrollToWorkbenchSection(taskGraphReturnTarget(graphRef.current))}>{l("Back to tasks", "返回任务列表")}</Button></div></CardHeader><CardContent className="px-3 sm:px-6">
+            {activeTask ? <div className="min-w-0 space-y-4"><div><Status state={activeTask.state} l={l} /><h3 id={taskDetailTitleID} className="mt-2 break-words text-sm font-semibold">{activeTask.title}</h3><p className="mt-1 break-words text-xs text-muted-foreground">{activeTask.objective}</p>{!matching.has(activeTask.id) && <p className="mt-2 text-xs text-muted-foreground">{l("Selected task is outside the current filter.", "当前选中任务不在筛选结果中。")}</p>}</div><div className="text-xs"><p className="font-medium">{l("Acceptance", "验收标准")}</p><p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{activeTask.acceptance}</p></div>
               {activeTask.verifier && <div className="rounded-md border p-2.5 text-xs"><p className="font-medium">{l("Independent verifier", "独立验收器")}</p><div className="mt-1 space-y-1 text-[11px] text-muted-foreground">{activeTask.verifier.require_artifact_content && <p>{l("Requires uploaded verified artifact content", "需上传并校验成果内容")}{activeTask.verifier.min_artifact_bytes ? ` (≥ ${formatNumber(activeTask.verifier.min_artifact_bytes)} ${l("bytes", "字节")})` : ""}</p>}{activeTask.verifier.required_evidence_terms && activeTask.verifier.required_evidence_terms.length > 0 && <p className="break-words">{l("Required evidence terms", "必需证据词条")}：{activeTask.verifier.required_evidence_terms.join(", ")}</p>}{activeTask.verifier.adapter_check && <p className="break-all font-mono">{activeTask.verifier.adapter_check.adapter_id}: {activeTask.verifier.adapter_check.argv.join(" ")}</p>}</div></div>}
               <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/60 p-3 text-xs"><span className="text-muted-foreground">{l("Task version", "任务版本")}</span><span className="break-all text-right font-mono">{activeTask.version}</span><span className="text-muted-foreground">{l("Usage / budget", "累计消耗 / 预算")}</span><span className="break-all text-right font-mono">{activeTask.usage} / {activeTask.budget}</span>{activeTask.max_attempts !== undefined && <><span className="text-muted-foreground">{l("Attempts", "尝试次数")}</span><span className="break-all text-right font-mono">{activeTask.attempt_no ?? 0} / {activeTask.max_attempts}{activeTask.idempotent ? ` · ${l("idempotent", "幂等")}` : ""}</span></>}{activeTask.assigned_claimant && <><span className="text-muted-foreground">{l("Assigned to", "指定认领者")}</span><span className="break-all text-right font-mono">{activeTask.assigned_claimant}</span></>}{activeTask.failure_reason && <><span className="text-muted-foreground">{l("Last failure", "失败原因")}</span><span className="break-words text-right text-destructive">{activeTask.failure_reason}</span></>}{activeTask.quota_deferred && <><span className="text-muted-foreground">{l("Quota deferral", "配额延迟退回")}</span><span className="break-all text-right font-mono">{l("Retry exemption pending", "待豁免重试")}{activeTask.deferred_until ? ` · ${l("Cooldown until", "冷却至")} ${new Date(activeTask.deferred_until * 1000).toLocaleString()}` : ""}</span></>}</div>
               {taskControls?.(activeTask)}
@@ -844,7 +875,7 @@ function AttentionPanel({organization, project, onSelect, l}: {organization: str
           <p className="mt-2 break-words text-xs text-muted-foreground">{attentionReasonLabels[item.reason] ? l(...attentionReasonLabels[item.reason]) : item.reason}{item.claimant && ` · ${item.claimant}`}</p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {item.actions.length === 0 ? <span className="text-[11px] text-muted-foreground">{l("No direct action; open the task for context.", "无需直接操作，打开任务查看上下文。")}</span> : item.actions.map((action) => <span key={action} className="rounded border px-1.5 py-0.5 text-[11px] text-muted-foreground">{attentionActionLabels[action] ? l(...attentionActionLabels[action]) : action}</span>)}
-            <Button size="sm" variant="outline" className="ml-auto" onClick={() => onSelect(item.task_id)}>{l("Open task", "打开任务")}</Button>
+            <Button size="sm" variant="outline" className="ml-auto" aria-label={l(`Open task: ${item.title}`, `打开任务：${item.title}`)} onClick={() => onSelect(item.task_id)}>{l("Open task", "打开任务")}</Button>
           </div>
         </div>)}</div>}
       </>}
@@ -1194,11 +1225,15 @@ function ObservabilityPanel({organization, project, l}: {organization: string; p
 }
 
 function LiveProject({organization, workspace, project, secretStoreAvailable, onMessageActivity, onLifecycleChange, l}: {organization: string; workspace: Workspace; project: Project; secretStoreAvailable?: boolean; onMessageActivity: () => void; onLifecycleChange: () => void; l: Labels}) {
-  const [revision, refresh] = React.useState(0);
+  const [viewLoads] = React.useState(createProjectTaskViewLoads);
+  const [reload, setReload] = React.useState(() => viewLoads.current());
+  const revision = reload.revision;
   const [snapshot, setSnapshot] = React.useState<ProjectSnapshot | null>(null);
   const [workspaceRoles, setWorkspaceRoles] = React.useState<AgentRole[]>([]);
   const [error, setError] = React.useState<unknown>(null);
-  const [selected, setSelected] = React.useState("");
+  const [taskSelection, setSelected] = React.useState<string>();
+  const selected = taskSelection ?? "";
+  const [attentionNavigation, setAttentionNavigation] = React.useState<AttentionTaskNavigation>();
   const [history, setHistory] = React.useState<{taskID: string; data: Deliverables}>();
   const [historyError, setHistoryError] = React.useState<{taskID: string; reason: unknown}>();
   const [facts, setFacts] = React.useState<{taskID: string; data: TaskFactModel}>();
@@ -1226,25 +1261,50 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   const messageCursorRef = React.useRef(0);
   const messageEpoch = React.useRef(0);
   const reloadScheduler = React.useRef<ReturnType<typeof createCoalescedRefresh> | undefined>(undefined);
+  const refresh = React.useCallback(() => {
+    const request = viewLoads.begin();
+    setAttentionNavigation(undefined);
+    setReload(request);
+  }, [viewLoads]);
+  const openAttentionTask = React.useCallback((id: string) => {
+    const request = viewLoads.begin(id);
+    setAttentionNavigation(undefined);
+    // Do not request task-specific records for an unconfirmed pointer or
+    // leave the previous task's controls available during the read.
+    setSelected("");
+    setSnapshot(null);
+    setReload(request);
+  }, [viewLoads]);
+  const selectTask = React.useCallback((id: string) => {
+    setAttentionNavigation(undefined);
+    setSelected(id);
+  }, []);
+  const handleAttentionNavigation = React.useCallback((revision: number) => {
+    setAttentionNavigation((previous) => consumeAttentionTaskFocus(previous, revision));
+  }, []);
   const clearIfDenied = React.useCallback((reason: unknown) => {
     if (reason instanceof Backend.CommandCenterError && (reason.status === 401 || reason.status === 403 || reason.code === "host_denied")) {
+      viewLoads.invalidateRead();
+      setAttentionNavigation(undefined);
       reloadScheduler.current?.stop();
       messageEpoch.current += 1; messageCursorRef.current = 0;
       setMessages([]); setReadState(undefined); setHistory(undefined); setFacts(undefined); setRecoveryEvidence(undefined); setSnapshot(null);
       setLive(false); setLiveStatus("closed"); setError(reason);
     }
-  }, []);
+  }, [viewLoads]);
   const acceptReadState = React.useCallback((next: MessageReadState) => {
     setReadState((previous) => !previous || next.version > previous.version || (next.version === previous.version && next.latest_sequence >= previous.latest_sequence) ? next : previous);
   }, []);
   const loadReadState = React.useCallback(async (signal?: AbortSignal) => {
+    const request = viewLoads.current();
+    if (!viewLoads.isCurrent(request)) {return;}
     try {
       const next = await Backend.messageReadState(organization, project.id, undefined, signal);
-      if (!signal?.aborted) {acceptReadState(next); setReadError(null);}
+      if (!signal?.aborted && viewLoads.isCurrent(request)) {acceptReadState(next); setReadError(null);}
     } catch (reason) {
-      if (!signal?.aborted) {setReadError(reason); clearIfDenied(reason);}
+      if (!signal?.aborted && viewLoads.isCurrent(request)) {setReadError(reason); clearIfDenied(reason);}
     }
-  }, [organization, project.id, acceptReadState, clearIfDenied]);
+  }, [organization, project.id, viewLoads, acceptReadState, clearIfDenied]);
   const resetMessagePages = React.useCallback(() => {
     messageEpoch.current += 1; messageCursorRef.current = 0; setMessages([]);
   }, []);
@@ -1252,67 +1312,88 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
     // Advance only from ordered pages, never from a send response. A new message
     // could have been appended after other, not-yet-loaded messages.
     const epoch = messageEpoch.current;
+    const request = viewLoads.current();
+    if (!viewLoads.isCurrent(request)) {return;}
     try {
       const incoming = await Backend.messages(organization, project.id, messageCursorRef.current, undefined, signal);
-      if (signal?.aborted || epoch !== messageEpoch.current) {return;}
+      if (signal?.aborted || epoch !== messageEpoch.current || !viewLoads.isCurrent(request)) {return;}
       if (incoming.length > 0) {messageCursorRef.current = Math.max(messageCursorRef.current, ...incoming.map((message) => message.sequence));}
       setMessages((previous) => mergeMessages(previous, incoming));
       setMessageError(null);
     } catch (reason) {
-      if (!signal?.aborted && epoch === messageEpoch.current) {setMessageError(reason); clearIfDenied(reason);}
+      if (!signal?.aborted && epoch === messageEpoch.current && viewLoads.isCurrent(request)) {setMessageError(reason); clearIfDenied(reason);}
     }
-    if (!signal?.aborted && epoch === messageEpoch.current) {await loadReadState(signal);}
-  }, [organization, project.id, loadReadState, clearIfDenied]);
+    if (!signal?.aborted && epoch === messageEpoch.current && viewLoads.isCurrent(request)) {await loadReadState(signal);}
+  }, [organization, project.id, viewLoads, loadReadState, clearIfDenied]);
   // Events are invalidations for the human record view. A single-flight read
   // reconciles authoritative data without starving on a busy project.
-  const refreshLive = React.useCallback(() => reloadScheduler.current?.request(), []);
+  const refreshLive = React.useCallback(() => {
+    if (!viewLoads.deferLiveRefresh()) {reloadScheduler.current?.request();}
+  }, [viewLoads]);
   React.useEffect(() => {
     const scheduler = createCoalescedRefresh(async (signal) => {
+      if (viewLoads.deferLiveRefresh(reload)) {return;}
       const snapshotRead = Backend.snapshot(organization, project, signal).then((data) => {
-        if (signal.aborted) {return;}
+        if (signal.aborted || !viewLoads.isCurrent(reload)) {return;}
         setSnapshot((previous) => previous ? {...data, events: mergeEvents(previous.events, data.events)} : data);
         setHistoryCursor((previous) => Math.max(previous, eventCursor(data.events)));
-        setSelected((previous) => data.graph.tasks.some((task) => task.id === previous) ? previous : data.graph.tasks[0]?.id || "");
-      }).catch((reason) => {if (!signal.aborted) {setLiveError(reason); clearIfDenied(reason);}});
+        setSelected((previous) => reconcileProjectTaskSelection(data.graph.tasks, previous));
+      }).catch((reason) => {if (!signal.aborted && viewLoads.isCurrent(reload)) {setLiveError(reason); clearIfDenied(reason);}});
       await Promise.all([snapshotRead, loadMessagePage(signal)]);
-    }, 400, (reason) => {setLiveError(reason); clearIfDenied(reason);});
+    }, 400, (reason) => {if (viewLoads.isCurrent(reload)) {setLiveError(reason); clearIfDenied(reason);}});
     reloadScheduler.current = scheduler;
     return () => {scheduler.stop(); if (reloadScheduler.current === scheduler) {reloadScheduler.current = undefined;}};
-  }, [organization, project, revision, clearIfDenied, loadMessagePage]);
+  }, [organization, project, reload, viewLoads, clearIfDenied, loadMessagePage]);
   React.useEffect(() => {
+    if (!viewLoads.isCurrent(reload)) {return;}
     const controller = new AbortController();
+    setAttentionNavigation(undefined);
     setSnapshot(null); setError(null); setBatch(undefined); setSubscription(undefined); setSubscriptionError(null); setMessageError(null);
     resetMessagePages();
     void loadMessagePage(controller.signal);
     Backend.snapshot(organization, project, controller.signal).then((data) => {
       if (controller.signal.aborted) {return;}
+      const accepted = viewLoads.acceptSnapshot(reload, data.graph.tasks);
+      if (!accepted) {return;}
       const cursor = eventCursor(data.events);
       setHistoryCursor((previous) => Math.max(previous, cursor));
       cursorRef.current = Math.max(cursorRef.current, cursor);
       setSnapshot((previous) => previous ? {...data, events: mergeEvents(previous.events, data.events)} : data);
       setMore(data.events.length >= 50);
-      setSelected((previous) => data.graph.tasks.some((task) => task.id === previous) ? previous : data.graph.tasks[0]?.id || "");
-    }).catch((reason) => {if (!controller.signal.aborted) {setError(reason);}});
+      if (accepted.navigation) {
+        setSelected(accepted.navigation.status === "found" ? accepted.navigation.taskID : "");
+        setAttentionNavigation(accepted.navigation);
+      } else {
+        setSelected((previous) => reconcileProjectTaskSelection(data.graph.tasks, previous));
+      }
+      if (accepted.followupLiveRefresh) {reloadScheduler.current?.request();}
+    }).catch((reason) => {
+      if (!controller.signal.aborted && viewLoads.isCurrent(reload)) {
+        viewLoads.invalidateRead(reload);
+        setError(reason);
+      }
+    });
     Backend.subscriptions(organization, project.id, controller.signal).then((items) => {
-      if (!controller.signal.aborted) {setSubscription(items.find((item) => item.id === "workbench"));}
-    }).catch((reason) => {if (!controller.signal.aborted) {setSubscriptionError(reason); clearIfDenied(reason);}});
+      if (!controller.signal.aborted && viewLoads.isCurrent(reload)) {setSubscription(items.find((item) => item.id === "workbench"));}
+    }).catch((reason) => {if (!controller.signal.aborted && viewLoads.isCurrent(reload)) {setSubscriptionError(reason); clearIfDenied(reason);}});
     Backend.roles(organization, workspace.id, controller.signal).then((items) => {
-      if (!controller.signal.aborted) {setWorkspaceRoles(items);}
-    }).catch((reason) => {if (!controller.signal.aborted) {clearIfDenied(reason);}});
+      if (!controller.signal.aborted && viewLoads.isCurrent(reload)) {setWorkspaceRoles(items);}
+    }).catch((reason) => {if (!controller.signal.aborted && viewLoads.isCurrent(reload)) {clearIfDenied(reason);}});
     return () => controller.abort();
-  }, [organization, workspace.id, project, revision, clearIfDenied, loadMessagePage, resetMessagePages]);
+  }, [organization, workspace.id, project, reload, viewLoads, clearIfDenied, loadMessagePage, resetMessagePages]);
   React.useEffect(() => {
     const controller = new AbortController();
     setHistory(undefined); setHistoryError(undefined);
     setFacts(undefined); setFactsError(undefined);
     setRecoveryEvidence(undefined); setRecoveryError(undefined);
-    if (selected) {
-      Backend.deliverables(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setHistory({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setHistoryError({taskID: selected, reason}); clearIfDenied(reason);}});
-      Backend.taskFacts(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setFacts({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setFactsError({taskID: selected, reason}); clearIfDenied(reason);}});
-      Backend.taskRecoveryEvidence(organization, project.id, selected, controller.signal).then((data) => {if (!controller.signal.aborted) {setRecoveryEvidence({taskID: selected, data});}}).catch((reason) => {if (!controller.signal.aborted) {setRecoveryError({taskID: selected, reason}); clearIfDenied(reason);}});
+    const acceptRead = () => !controller.signal.aborted && viewLoads.isCurrent(reload);
+    if (selected && acceptRead() && !viewLoads.isAwaitingAttention(reload)) {
+      Backend.deliverables(organization, project.id, selected, controller.signal).then((data) => {if (acceptRead()) {setHistory({taskID: selected, data});}}).catch((reason) => {if (acceptRead()) {setHistoryError({taskID: selected, reason}); clearIfDenied(reason);}});
+      Backend.taskFacts(organization, project.id, selected, controller.signal).then((data) => {if (acceptRead()) {setFacts({taskID: selected, data});}}).catch((reason) => {if (acceptRead()) {setFactsError({taskID: selected, reason}); clearIfDenied(reason);}});
+      Backend.taskRecoveryEvidence(organization, project.id, selected, controller.signal).then((data) => {if (acceptRead()) {setRecoveryEvidence({taskID: selected, data});}}).catch((reason) => {if (acceptRead()) {setRecoveryError({taskID: selected, reason}); clearIfDenied(reason);}});
     }
     return () => controller.abort();
-  }, [organization, project.id, selected, revision, clearIfDenied]);
+  }, [organization, project.id, selected, reload, viewLoads, clearIfDenied]);
   React.useEffect(() => {
     if (!live) {return;}
     let stopped = false;
@@ -1446,17 +1527,17 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
       readBusyRef.current = false; setReadBusy(false);
     }
   };
-  if (error) {return <ErrorNotice error={error} l={l} retry={() => refresh((value) => value + 1)} />;}
-  if (!snapshot) {return <div className="py-12 text-center text-sm text-muted-foreground">{l("Loading project records…", "正在加载项目记录…")}</div>;}
+  if (error) {return <ErrorNotice error={error} l={l} retry={refresh} />;}
+  if (!snapshot) {return <div role="status" aria-live="polite" className="py-12 text-center text-sm text-muted-foreground">{viewLoads.isAwaitingAttention(reload) ? l("Opening task from attention…", "正在从待办打开任务…") : l("Loading project records…", "正在加载项目记录…")}</div>;}
   const connectionControls = <div className="min-w-0 space-y-2">
-    <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant={live ? "default" : "outline"} onClick={() => {setLiveError(null); setLive(!live);}}><Radio className={`h-3.5 w-3.5 ${live ? "animate-pulse" : ""}`} />{live ? l("Stop live updates", "停止实时更新") : l("Live updates", "实时更新")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => refresh((value) => value + 1)}><RefreshCw className="h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
+    <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant={live ? "default" : "outline"} onClick={() => {setLiveError(null); setLive(!live);}}><Radio className={`h-3.5 w-3.5 ${live ? "animate-pulse" : ""}`} />{live ? l("Stop live updates", "停止实时更新") : l("Live updates", "实时更新")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}><RefreshCw className="h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
     <p role="status" className="break-words text-xs text-muted-foreground">{!live ? l("Manual refresh mode", "手动刷新模式") : liveStatus === "open" ? l(`Streaming, resume after #${cursorRef.current}`, `实时更新中，游标 #${cursorRef.current}`) : liveStatus === "retrying" ? l("Reconnecting from the last event id…", "正在从最后事件续传…") : liveStatus === "connecting" ? l("Opening stream…", "正在建立事件流…") : l("Stream closed", "事件流已关闭")}</p>
     {Boolean(liveError) && <ErrorNotice error={liveError} l={l} retry={() => {setLiveError(null); setLive(true);}} />}
   </div>;
   const controls = <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={busy || !more} onClick={loadMore}>{l("More history", "更多历史")}</Button>{subscription ? <><Button size="sm" variant="outline" disabled={busy} onClick={poll}>{l("Read subscription", "读取订阅")}</Button><Button size="sm" disabled={busy || !batch?.events.length} onClick={acknowledge}>{l("Acknowledge", "确认已读")}</Button></> : <Button size="sm" variant="outline" disabled={busy} onClick={enable}>{l("Enable saved cursor", "启用持久游标")}</Button>}</div>
     {subscription && <p className="text-xs text-muted-foreground">{l("Acknowledged", "已确认")} #{subscription.cursor} · {l("Delivered", "已投递")} #{subscription.delivered_through}{batch && ` · ${batch.events.length} ${l("unacknowledged events", "条未确认事件")}`}</p>}
-    {Boolean(subscriptionError) && <ErrorNotice error={subscriptionError} l={l} retry={() => refresh((value) => value + 1)} />}
+    {Boolean(subscriptionError) && <ErrorNotice error={subscriptionError} l={l} retry={() => refresh()} />}
   </div>;
   const containerActive = (workspace.state ?? "active") === "active" && (project.state ?? "active") === "active";
   const containerOpen = workspace.state !== "archived" && workspace.state !== "cancelled" && project.state !== "archived" && project.state !== "cancelled";
@@ -1475,7 +1556,7 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   </div>;
   const taskForm = canAdmitNewWork && <TaskRecordForm snapshot={snapshot} l={l} onFailure={clearIfDenied} submit={async (value, key) => {
     const task = await Backend.createTaskRecord(organization, project.id, value, key);
-    setSelected(task.id); refresh((version) => version + 1);
+    setSelected(task.id); refresh();
   }} />;
   const governancePanel = workspace.role === "owner" && <MessageGovernancePanel organization={organization} project={project} activityRevision={governanceRevision} onRedact={redactMessage} l={l} />;
   const lifecyclePanel = <LifecycleControls title={l("Project lifecycle", "项目生命周期")} description={l("Pause blocks new work while letting active tasks finish. Archive and cancel are terminal.", "暂停会阻止新工作准入并保留在途任务收尾；归档与取消均为终态。")} state={project.state} version={project.version} canManage={canManage && workspace.state !== "archived" && workspace.state !== "cancelled"} onTransition={async (action, version, key) => {
@@ -1484,8 +1565,8 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   }} l={l} />;
   const webhooksPanel = <WebhookPanel organization={organization} project={project} canManage={canAdmitNewWork} secretStoreAvailable={secretStoreAvailable} activityRevision={revision} l={l} />;
   const replayPanel = <ReplayPanel organization={organization} project={project} tasks={snapshot.graph.tasks} l={l} />;
-  const attentionPanel = <AttentionPanel organization={organization} project={project} onSelect={(id) => {setSelected(id); refresh((value) => value + 1);}} l={l} />;
-  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={setSelected} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} recoveryEvidence={recoveryEvidence?.taskID === selected ? recoveryEvidence.data : undefined} recoveryError={recoveryError?.taskID === selected ? recoveryError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<div className="space-y-4"><ObservabilityPanel organization={organization} project={project} l={l} /><CapabilityDiagnosticsPanel organization={organization} project={project} l={l} /></div>} attentionPanel={attentionPanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh((value) => value + 1)} l={l} /> : undefined} taskControls={(task) => <TaskIntervention key={task.id} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh((value) => value + 1)} disabled={!canWriteExisting} l={l} />} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
+  const attentionPanel = <AttentionPanel organization={organization} project={project} onSelect={openAttentionTask} l={l} />;
+  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={selectTask} attentionNavigation={attentionNavigation?.revision === revision ? attentionNavigation : undefined} onAttentionNavigationHandled={handleAttentionNavigation} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} recoveryEvidence={recoveryEvidence?.taskID === selected ? recoveryEvidence.data : undefined} recoveryError={recoveryError?.taskID === selected ? recoveryError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<div className="space-y-4"><ObservabilityPanel organization={organization} project={project} l={l} /><CapabilityDiagnosticsPanel organization={organization} project={project} l={l} /></div>} attentionPanel={attentionPanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh()} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh()} l={l} /> : undefined} taskControls={(task) => <TaskIntervention key={task.id} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh()} disabled={!canWriteExisting} l={l} />} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
 }
 
 function CapabilityDiagnosticsPanel({organization, project, l}: {organization: string; project: Project; l: Labels}) {

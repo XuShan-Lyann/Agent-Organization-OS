@@ -5,6 +5,33 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-06
+
+### Added / Changed
+
+- Added generation-bound Attention -> Task keyboard navigation (`web/src/lib/command-center-attention-navigation.ts`),
+  re-reading the project graph before switching to Tasks across all widths,
+  focusing only the requested task details on match or the named task graph
+  with an accessible live notice without issuing task detail fetches when the
+  pointer is missing/stale, and extended the `?staleAttention=1` responsive
+  fixture and 390/768/1280 browser matrix checks (Web tests 122/122 PASS;
+  browser test compiled and fixture built, rendered acceptance pending;
+  `docs/testing.md` §3.51).
+- Fixed compact task-card keyboard navigation: focus moves to the committed
+  selected detail title, Back to tasks restores the visible selected card
+  or falls back to the named dependency graph, and wide layouts preserve
+  card focus. Two new accessibility regressions pass (116/116 Web tests);
+  the required three-viewport browser test now includes the keyboard round
+  trip, with local navigation blocked before DOM checks (`docs/testing.md` §3.50).
+- Added an offline, redacting runner-log projector for the existing race,
+  archive-integration and browser validators. It rejects interrupted,
+  duplicate, incomplete and unexpected package streams without treating
+  projected job logs as original ZIPs. Independently rechecked the actual
+  `af3dd4a0` runner events (28/28 required race tests, 437 total passes, one
+  documented skip, four integration scenarios and three rendered viewports).
+  34/34 release-evidence and 114/114 Web tests passed locally; original ZIP
+  transfer remains open (`docs/testing.md` §3.49).
+
 ## Unreleased — 2026-12-05
 
 ### Added / Changed

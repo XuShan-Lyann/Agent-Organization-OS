@@ -24,7 +24,19 @@ The test builds just this fixture in a temporary directory, serves it on a
 loopback-only test server, and uses the existing chromedp dependency with an
 independent temporary browser profile. It checks the 390/768/1280 CSS-pixel
 viewports, task layer orientation, page overflow, mobile control sizing, and
-keyboard focus/pressed state. In connected synthetic mode it requires actual
+keyboard focus/pressed state. The synthetic task-card keyboard round trip
+requires Enter to select the requested task and, below 1280 px, focus its
+detail region only after the selected title is committed. Tab reaches Back
+to tasks, which returns focus to the same visible selected card. Reopening
+that card works without a selection change; filtering it out instead returns
+focus to the named task-graph region and preserves the search. At 1280 px,
+selection leaves focus on the card. The same matrix also activates the
+Attention panel's named Open task buttons with Enter at every width: a fresh
+graph read must select and focus Editorial review; a pointer absent from the
+graph must instead focus the named graph with an unavailable notice, no
+selected card and no task-specific request for the missing ID. The latter is
+provided only when the fixture URL opts in to `?preview=1&staleAttention=1`.
+In connected synthetic mode the test requires actual
 attention, replay, metrics/trace and device delivery records to be rendered.
 It switches between a populated fixture phone and an empty fixture tablet
 and back, checking the pressed device button, current pointer content,
@@ -84,7 +96,8 @@ assistive technology tests.
 | 1280 px / desktop | Task graph and task details appear side by side; the graph scrolls within its own panel if needed. |
 | Search | Search `handover` and verify that the record remains in layer 3, rather than being relabeled layer 1. |
 | Status filter | Filter `Completed`, then switch sections and back. The selected task and filter should remain unchanged. |
-| Compact task detail | At phone width, selecting a task moves focus and scrolls to Task details; Back to tasks returns to the list. |
+| Compact task detail | Below 1280 px, focus a card and press Enter. Task details receives focus after the selected title is rendered; its accessible description names that title. Tab to Back to tasks and press Enter: focus returns to the same visible selected card, including when reopened. If a filter removes that card, Back to tasks focuses the named task graph without changing the filter. At 1280 px, task selection keeps focus on the card. |
+| Attention opens tasks | In connected synthetic mode, use Needs me, focus Open task for Editorial review and press Enter. The fresh graph opens that exact task, with its detail title described on focus at every width. To exercise the unavailable pointer, open the fixture directly with `?preview=1&staleAttention=1`; Open task for Unavailable fixture task must focus the named graph and announce the unavailable result, leave every card unselected, and not request details for the missing ID. |
 | Project sections | Tasks, Messages, Activity and Overview show one section at a time; hidden sections preserve their local component state. With **Connect records**, Needs me, Replay and Observability contain the synthetic review, history and OTLP records. |
 | Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. Open project from the notification list returns to the project section, including the currently selected project. |
 | Devices | Settings initially renders `Fixture phone` and the `Editorial review` pointer. Select `Fixture tablet`: its loading state must not display the phone's content; on success the zero-count/empty result appears and acknowledgement is disabled. Select the phone again to restore its pointer and available acknowledgement. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |

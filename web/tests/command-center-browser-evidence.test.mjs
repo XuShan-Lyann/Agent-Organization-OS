@@ -159,6 +159,97 @@ test("release integration evidence CLI requires all four scenarios on stdin", ()
   assert.equal(run(log([integrationEvent("start"), integrationEvent("pass")])).status, 1);
 });
 
+// GitHub's decoded job log adds a timestamp to every emitted JSON line.
+// The browser job contains two separate, mandatory Go test streams.
+const racePkg = "github.com/the-open-agent/openagent/internal/commandcenter";
+const runnerTime = "2026-12-06T01:02:03.1234567Z";
+const runnerLine = (value) => `${runnerTime} ${typeof value === "string" ? value : JSON.stringify(value)}`;
+const runnerLog = (values) => values.map(runnerLine).join("\r\n") + "\r\n";
+const loadRunnerProjector = async () => (await import("../scripts/project-command-center-runner-log.mjs")).projectRunnerLog;
+const browserJobLog = (integration = successfulIntegrationEvents(), browser = successfulEvents()) => runnerLog([
+  "##[group]Run release integration", ...integration, "Release evidence integration: synthetic summary",
+  "##[group]Run browser acceptance", ...browser, "Browser acceptance: synthetic summary",
+]);
+
+test("runner log projection separates the two browser job streams and reuses their unchanged validators", async () => {
+  const project = await loadRunnerProjector();
+  const verifyIntegration = await loadIntegrationVerifier();
+  const integration = successfulIntegrationEvents().map((e) => ({...e, Time: runnerTime, Output: "SYNTHETIC_CREDENTIAL"}));
+  const browser = successfulEvents().map((e) => ({...e, Time: runnerTime, Output: "SYNTHETIC_CREDENTIAL"}));
+  const raw = browserJobLog([{Action: "build-output", ImportPath: "example.invalid/dependency", Output: "SYNTHETIC_CREDENTIAL"}, ...integration], browser);
+  const integrationProjection = project(raw, "release-integration");
+  const browserProjection = project(raw, "browser");
+  assert.deepEqual(verifyIntegration(integrationProjection).scenarios, releaseIntegrationScenarios);
+  assert.deepEqual(verifyBrowserEvidence(browserProjection).viewports, sizes);
+  assert.equal(integrationProjection, log(successfulIntegrationEvents()));
+  assert.equal(browserProjection, log(successfulEvents()));
+  assert.doesNotMatch(integrationProjection + browserProjection, /SYNTHETIC_CREDENTIAL|"Output"|"Time"/);
+});
+
+test("runner log projection retains only the canonical race skip explanation, not opaque output", async () => {
+  const project = await loadRunnerProjector();
+  const name = "TestLocalAdapterMemoryQuotaTerminatesRealProcess";
+  const reason = "memory quota attachment is deterministic on Windows only; other platforms reject the declaration at registration";
+  const values = [
+    {Action: "start", Package: racePkg},
+    {Action: "run", Package: racePkg, Test: name},
+    {Action: "output", Package: racePkg, Test: name, Output: `private synthetic value: ${reason} another synthetic value`},
+    {Action: "skip", Package: racePkg, Test: name},
+    {Action: "output", Package: racePkg, Output: "SYNTHETIC_CREDENTIAL"},
+    {Action: "pass", Package: racePkg},
+  ];
+  const expected = values.map(({Action, Package, Test}) => ({Action, Package, ...(Test ? {Test} : {})}));
+  expected[2].Output = reason;
+  assert.equal(project(runnerLog(values), "race"), log(expected));
+  const unexplained = values.map((e) => e.Action === "output" ? {...e, Output: "unrelated"} : e);
+  assert.doesNotMatch(project(runnerLog(unexplained), "race"), /"Output"/);
+});
+
+test("runner log projection rejects malformed, interrupted, repeated, reordered or foreign Go streams", async () => {
+  const project = await loadRunnerProjector();
+  const integration = successfulIntegrationEvents();
+  const browser = successfulEvents();
+  const damaged = [
+    browserJobLog(integration, [browser[0], '{"Action":"run",', ...browser.slice(1)]),
+    browserJobLog(integration, [browser[0], "unstructured interruption", ...browser.slice(1)]),
+    browserJobLog(integration, browser.slice(0, -1)),
+    browserJobLog(integration, [...browser, ...browser]),
+    browserJobLog(browser, integration),
+    browserJobLog([], browser),
+    browserJobLog(integration, [...browser, {Action: "fail", Package: pkg}]),
+    browserJobLog(integration, [...browser, {Action: "start", Package: "example.invalid/unrelated"}]),
+    browserJobLog([{Action: "build-fail", ImportPath: releaseIntegrationPkg}, ...integration], browser),
+    browserJobLog(integration, [{Action: "start", Package: pkg, Test: 123}, ...browser.slice(1)]),
+    browserJobLog(integration, browser) + '{"Action":"pass","Package":"' + pkg + '"}\n',
+  ];
+  for (const input of damaged) {
+    assert.throws(() => project(input, "browser"), /runner log/i);
+  }
+  assert.throws(() => project(browserJobLog(), "unknown"), /runner log/i);
+  assert.throws(() => project("", "race"), /runner log/i);
+});
+
+test("runner log projection never converts a missing or skipped result into acceptance", async () => {
+  const project = await loadRunnerProjector();
+  const verifyIntegration = await loadIntegrationVerifier();
+  const browser = successfulEvents().filter((e) => e.Test !== `${parent}/768px`);
+  assert.throws(() => verifyBrowserEvidence(project(browserJobLog(successfulIntegrationEvents(), browser), "browser")), /768px/);
+  const integration = successfulIntegrationEvents().map((e) => e.Test === `${releaseIntegrationParent}/incomplete_metadata` && e.Action === "pass" ? {...e, Action: "skip"} : e);
+  assert.throws(() => verifyIntegration(project(browserJobLog(integration), "release-integration")), /skip/);
+});
+
+test("runner log projection CLI emits only JSONL and no partial output on failure", () => {
+  const script = fileURLToPath(new URL("../scripts/project-command-center-runner-log.mjs", import.meta.url));
+  const run = (input) => spawnSync(process.execPath, [script, "browser", "-"], {input, encoding: "utf8", timeout: 5000});
+  const accepted = run(browserJobLog());
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, log(successfulEvents()));
+  const rejected = run(browserJobLog(successfulIntegrationEvents(), successfulEvents().slice(0, -1)));
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /runner log/i);
+});
+
 for (const file of ["sdk-conformance.yml", "command-center-browser.yml"]) {
   test(`${file} validates every candidate push and PR without path filters`, () => {
     const triggers = readCIWorkflow(file).match(/^on:\n([\s\S]*?)(?=^[\w-]+:)/m)?.[1];

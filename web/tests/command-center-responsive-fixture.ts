@@ -20,6 +20,12 @@ const attention: Attention = {
   counts: {approval: 1, takeover: 0, alert: 0, total: 1},
   items: [{id: "fixture-review", kind: "approval", reason: "awaiting_review", task_id: "review", title: "Editorial review", state: "awaiting_review", version: 8, actions: [], updated_at: generatedAt}],
 };
+// Simulate a previously observed attention pointer that is absent from the
+// fresh task graph. Only the opt-in navigation fixture exposes this row.
+const attentionWithStalePointer: Attention = {
+  ...attention, counts: {approval: 2, takeover: 0, alert: 0, total: 2},
+  items: [...attention.items, {id: "fixture-unavailable", kind: "approval", reason: "awaiting_review", task_id: "unavailable-fixture-task", title: "Unavailable fixture task", state: "awaiting_review", version: 1, actions: [], updated_at: generatedAt}],
+};
 const deliveries: DeviceDeliveries = {
   workspace_id: demoWorkspace.id, device_id: device.id, generated_at: generatedAt, side_effects: false, truncated: false, counts: attention.counts,
   items: attention.items.map((item) => ({...item, id: `${item.kind}:${demoProject.id}:${item.task_id}:${item.version}`, project_id: demoProject.id, path: `/command-center?project=${demoProject.id}&task=${item.task_id}`})),
@@ -100,7 +106,7 @@ function fixtureReplay(query: URLSearchParams): Replay {
   return replay;
 }
 
-export function createReadOnlyFixtureFetch(origin: string): typeof fetch {
+export function createReadOnlyFixtureFetch(origin: string, options: {staleAttention?: boolean} = {}): typeof fetch {
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -121,7 +127,7 @@ export function createReadOnlyFixtureFetch(origin: string): typeof fetch {
     if (path === `${workspacePath}/devices/${tablet.id}/deliveries`) {return response(emptyTabletDeliveries);}
     if (path === `${workspacePath}/notifications`) {return response({workspace_id: demoWorkspace.id, items: [{project_id: demoProject.id, project_name: demoProject.name, mode: "all", version: 0, updated_at: 0, unread_count: demoMessages.length, notification_count: demoMessages.length}]});}
     const after = Number(url.searchParams.get("after") ?? 0);
-    if (path === `${projectPath}/attention`) {return response(attention);}
+    if (path === `${projectPath}/attention`) {return response(options.staleAttention ? attentionWithStalePointer : attention);}
     if (path === `${projectPath}/replay`) {return response(fixtureReplay(url.searchParams));}
     if (path === `${projectPath}/metrics`) {return response(metrics);}
     if (path === `${projectPath}/traces`) {return response({...traces, after});}

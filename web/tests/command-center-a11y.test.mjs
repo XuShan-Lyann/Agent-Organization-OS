@@ -69,6 +69,178 @@ test("CommandCenterPage renders valid landmarks, heading hierarchy, ARIA tabs, a
   assert.match(html, /<svg[^>]*aria-hidden="true"/);
 });
 
+test("Compact task navigation exposes the current detail title and a named task-list focus fallback", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {default: Page} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const html = renderToStaticMarkup(React.createElement(Page));
+    const regions = collectMatches(html, /<div\b([^>]*)>/g).map((match) => match[1]);
+    const graph = regions.find((attrs) => attrs.includes('role="region"') && attrs.includes('aria-label="Task dependency graph"'));
+    assert.ok(graph, "the fallback list region needs an accessible name");
+    assert.match(graph, /\btabindex="-1"/);
+    const detail = regions.find((attrs) => attrs.includes('role="region"') && attrs.includes('aria-label="Task details"'));
+    assert.ok(detail);
+    assert.match(detail, /\btabindex="-1"/);
+    const description = detail.match(/\baria-describedby="([^"]+)"/)?.[1];
+    assert.ok(description, "focus must announce the selected task title");
+    const heading = collectMatches(html, /<h3\b([^>]*)>([^<]*)<\/h3>/g).find((match) => match[1].includes(`id="${description}"`));
+    assert.equal(heading?.[2], "Editorial review");
+    const cards = collectMatches(html, /<button\b([^>]*)>/g).map((match) => match[1]).filter((attrs) => attrs.includes('data-task-card="'));
+    assert.equal(cards.length, 5);
+    const selected = cards.filter((attrs) => attrs.includes('aria-pressed="true"'));
+    assert.equal(selected.length, 1);
+    assert.match(selected[0], /\bdata-task-card="review"/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Task-list return focus prefers the visible selected card and falls back when the card is filtered out", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {taskGraphReturnTarget} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const visible = {disabled: false, getClientRects: () => [{height: 64}]};
+    const hidden = {disabled: false, getClientRects: () => []};
+    const disabled = {...visible, disabled: true};
+    const graphFor = (card) => ({querySelector: (selector) => {
+      assert.equal(selector, 'button[data-task-card][aria-pressed="true"]');
+      return card;
+    }});
+    assert.equal(taskGraphReturnTarget(graphFor(visible)), visible);
+    for (const card of [null, hidden, disabled]) {
+      const graph = graphFor(card);
+      assert.equal(taskGraphReturnTarget(graph), graph);
+    }
+    assert.equal(taskGraphReturnTarget(null), null);
+  } finally {
+    await server.close();
+  }
+});
+
+const loadAttentionNavigation = () => import("../src/lib/command-center-attention-navigation.ts");
+const navigationTasks = [{id: "outline"}, {id: "review"}];
+
+test("Attention task selection waits for the current snapshot and never substitutes another task", async () => {
+  const {createProjectTaskViewLoads, reconcileProjectTaskSelection} = await loadAttentionNavigation();
+  const loads = createProjectTaskViewLoads();
+  const initial = loads.current();
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, undefined), "outline");
+  assert.equal(reconcileProjectTaskSelection([], undefined), undefined);
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, "review"), "review");
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, "gone"), "");
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, ""), "", "an explicit no-selection survives subsequent reads");
+  const request = loads.begin("review");
+  assert.equal(loads.isAwaitingAttention(request), true);
+  assert.equal(loads.acceptSnapshot(initial, navigationTasks), undefined);
+  assert.equal(loads.deferLiveRefresh(initial), true, "a superseded read must not publish or defer work for the new generation");
+  assert.equal(loads.deferLiveRefresh(request), true);
+  assert.deepEqual(loads.acceptSnapshot(request, navigationTasks), {
+    navigation: {revision: request.revision, taskID: "review", status: "found", focusPending: true}, followupLiveRefresh: true,
+  });
+  assert.equal(loads.isAwaitingAttention(request), false);
+  assert.equal(loads.deferLiveRefresh(request), false);
+  assert.deepEqual(loads.acceptSnapshot(request, navigationTasks), {navigation: undefined, followupLiveRefresh: false}, "the same request cannot navigate twice");
+  const missing = loads.begin("unavailable-fixture-task");
+  assert.deepEqual(loads.acceptSnapshot(missing, navigationTasks), {
+    navigation: {revision: missing.revision, taskID: "unavailable-fixture-task", status: "missing", focusPending: true}, followupLiveRefresh: false,
+  });
+  assert.equal(reconcileProjectTaskSelection(navigationTasks, ""), "");
+});
+
+test("Attention navigation cancels superseded or rejected reads and coalesces live invalidation", async () => {
+  const {createProjectTaskViewLoads} = await loadAttentionNavigation();
+  const loads = createProjectTaskViewLoads();
+  const abandoned = loads.begin("review");
+  assert.equal(loads.deferLiveRefresh(), true);
+  assert.equal(loads.deferLiveRefresh(), true);
+  const latest = loads.begin("outline");
+  loads.invalidateRead(abandoned);
+  assert.equal(loads.isCurrent(latest), true);
+  assert.equal(loads.acceptSnapshot(abandoned, navigationTasks), undefined);
+  assert.equal(loads.deferLiveRefresh(), true);
+  assert.equal(loads.acceptSnapshot(latest, navigationTasks).followupLiveRefresh, true);
+  assert.equal(loads.acceptSnapshot(latest, navigationTasks).followupLiveRefresh, false);
+  const rejected = loads.begin("review");
+  loads.deferLiveRefresh(rejected);
+  loads.invalidateRead(rejected);
+  assert.equal(loads.isCurrent(rejected), false);
+  assert.equal(loads.acceptSnapshot(rejected, navigationTasks), undefined);
+  assert.equal(loads.deferLiveRefresh(rejected), true);
+  const retry = loads.begin();
+  assert.deepEqual(loads.acceptSnapshot(retry, navigationTasks), {navigation: undefined, followupLiveRefresh: false});
+  assert.equal(loads.isAwaitingAttention(retry), false);
+  const reopened = loads.begin("review");
+  assert.equal(loads.deferLiveRefresh(rejected), true);
+  assert.equal(loads.acceptSnapshot(reopened, navigationTasks).followupLiveRefresh, false, "a stale scheduler must not create a follow-up for the new request");
+});
+
+test("Attention focus is one-shot, generation-bound and targets only the requested task", async () => {
+  const {attentionTaskFocusTarget, consumeAttentionTaskFocus} = await loadAttentionNavigation();
+  const route = {revision: 4, taskID: "review", status: "found", focusPending: true};
+  assert.equal(attentionTaskFocusTarget(route, "review"), "detail");
+  assert.equal(attentionTaskFocusTarget(route, "outline"), "graph");
+  assert.equal(attentionTaskFocusTarget(route, undefined), "graph");
+  const missing = {...route, status: "missing"};
+  assert.equal(attentionTaskFocusTarget(missing, "review"), "graph");
+  assert.equal(consumeAttentionTaskFocus(route, 3), route);
+  const consumed = consumeAttentionTaskFocus(route, 4);
+  assert.deepEqual(consumed, {...route, focusPending: false});
+  assert.equal(attentionTaskFocusTarget(consumed, "review"), undefined);
+  assert.equal(attentionTaskFocusTarget({...route, revision: 5}, "review"), "detail", "a new click may reopen the same ID");
+  assert.equal(attentionTaskFocusTarget(undefined, "review"), undefined);
+});
+
+test("Unavailable attention destination names the task graph and renders no unrelated task details", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {Dashboard} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const {demoProject, demoWorkspace, demoSnapshot} = await server.ssrLoadModule("/src/lib/command-center-demo.ts");
+    const props = {project: demoProject, workspace: demoWorkspace, snapshot: demoSnapshot, onSelect: () => {}, l: (english) => english};
+    const route = {revision: 1, taskID: "unavailable-fixture-task", status: "missing", focusPending: false};
+    const html = renderToStaticMarkup(React.createElement(Dashboard, {...props, selected: "", attentionNavigation: route}));
+    const regions = collectMatches(html, /<div\b([^>]*)>/g).map((match) => match[1]);
+    const graph = regions.find((attrs) => attrs.includes('role="region"') && attrs.includes('aria-label="Task dependency graph"'));
+    const detail = regions.find((attrs) => attrs.includes('role="region"') && attrs.includes('aria-label="Task details"'));
+    const description = graph?.match(/\baria-describedby="([^"]+)"/)?.[1];
+    assert.ok(description);
+    const notice = collectMatches(html, /<p\b([^>]*)>([^<]*)<\/p>/g).find((match) => match[1].includes(`id="${description}"`));
+    assert.ok(notice);
+    assert.match(notice[1], /role="status"/);
+    assert.match(notice[1], /aria-live="polite"/);
+    assert.match(notice[2], /requested task is unavailable/i);
+    assert.doesNotMatch(detail, /aria-describedby/);
+    assert.match(html, /Select a task to inspect its records/);
+    const cards = collectMatches(html, /<button\b([^>]*)>/g).map((match) => match[1]).filter((attrs) => attrs.includes('data-task-card="'));
+    assert.equal(cards.length, 5);
+    assert.ok(cards.every((attrs) => attrs.includes('aria-pressed="false"')));
+    const found = renderToStaticMarkup(React.createElement(Dashboard, {...props, selected: "review", attentionNavigation: {...route, taskID: "review", status: "found"}}));
+    assert.doesNotMatch(found, /requested task is unavailable/i);
+    assert.match(found, /data-task-card="review"[^>]*aria-pressed="true"/);
+    const mismatched = renderToStaticMarkup(React.createElement(Dashboard, {...props, selected: "outline", attentionNavigation: {...route, taskID: "review", status: "found"}}));
+    assert.match(mismatched, /requested task is unavailable/i);
+    assert.doesNotMatch(mismatched, /data-task-card="[^"]+"[^>]*aria-pressed="true"/);
+    assert.match(mismatched, /Select a task to inspect its records/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("LiveProject opens attention through a new graph read before requesting task-specific records", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const live = source.slice(source.indexOf("function LiveProject("), source.indexOf("function CapabilityDiagnosticsPanel("));
+  const opener = live.slice(live.indexOf("const openAttentionTask ="), live.indexOf("const selectTask ="));
+  assert.match(opener, /viewLoads\.begin\(id\)/);
+  assert.match(opener, /setSelected\(""\)/);
+  assert.match(opener, /setSnapshot\(null\)/);
+  assert.doesNotMatch(opener, /setSelected\(id\)/);
+  assert.match(live, /<AttentionPanel[^>]*onSelect=\{openAttentionTask\}/);
+  assert.match(live, /const accepted = viewLoads\.acceptSnapshot\(reload, data\.graph\.tasks\);\s*if \(!accepted\) \{return;\}/);
+  assert.match(live, /setSelected\(accepted\.navigation\.status === "found" \? accepted\.navigation\.taskID : ""\)/);
+  assert.match(live, /if \(selected && acceptRead\(\) && !viewLoads\.isAwaitingAttention\(reload\)\) \{\s*Backend\.deliverables/);
+  assert.match(live, /if \(viewLoads\.deferLiveRefresh\(reload\)\) \{return;\}/);
+  assert.match(live, /if \(accepted\.followupLiveRefresh\) \{reloadScheduler\.current\?\.request\(\);\}/);
+});
+
 test("CommandCenterPage source preserves keyboard navigation, live status, and responsive touch guards", () => {
   const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
   for (const keyName of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
@@ -457,6 +629,29 @@ test("responsive fixture serves populated Phase 5 records through the real clien
     assert.equal((await fetch("https://outside.invalid/api/command-center/v1/projects")).status, 403);
     assert.equal((await fetch("/api/command-center/v1/unimplemented")).status, 404);
     assert.equal((await Backend.snapshot(org, project)).graph.tasks.length, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await server.close();
+  }
+});
+
+test("Opt-in attention fixture exposes an unavailable pointer without inventing a task record", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const originalFetch = globalThis.fetch;
+  try {
+    const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
+    const Backend = await server.ssrLoadModule("/src/backend/CommandCenterBackend.ts");
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid");
+    const org = "sample-org";
+    const [project] = await Backend.projects(org);
+    assert.equal((await Backend.attention(org, project.id)).items.length, 1);
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid", {staleAttention: true});
+    const feed = await Backend.attention(org, project.id);
+    assert.equal(feed.counts.total, 2);
+    assert.ok(feed.items.some((item) => item.task_id === "unavailable-fixture-task"));
+    assert.ok(!(await Backend.snapshot(org, project)).graph.tasks.some((item) => item.id === "unavailable-fixture-task"));
+    assert.equal(feed.side_effects, false);
+    assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
   } finally {
     globalThis.fetch = originalFetch;
     await server.close();

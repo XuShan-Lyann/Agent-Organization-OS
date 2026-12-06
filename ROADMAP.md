@@ -6,7 +6,7 @@ does not replace evidence in tests or the Command Center README. Per-requirement
 status and test evidence live in
 [`08-Implementation-Status.md`](08-Implementation-Status.md).
 
-## Status at 2026-12-04
+## Status at 2026-12-06
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -17,14 +17,14 @@ status and test evidence live in
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
 | 5 | Three surfaces and observability | Protocol/API complete — replay, OTLP, metrics, attention, delivery, remote connector; native shells and real-device rendering remain release gates |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
-| 7 | Agent Organization OS | Early read-only foundations A/C and D capability statistics landed 2026-12-03; the full phase, comparative benchmark, write surfaces and dynamic organization remain gated |
+| 7 | Agent Organization OS | Read-only diagnostics A/B/C/D and a synthetic quality-gate comparison landed; the full phase, live-provider evaluation, write surfaces and dynamic organization remain gated |
 
 “Done” means the stated protocol and automated tests exist. It does not mean a
 production deployment, a native client or a model-quality claim.
 
-## Development direction (updated 2026-12-03)
+## Development direction (updated 2026-12-06)
 
-The existing Command Center (now schema v30) is the governance foundation for
+The existing Command Center (now schema v32) is the governance foundation for
 the longer-term Agent Organization OS. Development proceeds on two disciplined
 tracks without overriding any of the 32 original ADRs, the nine non-negotiable
 invariants, or the open Phase 5–6 release gates:
@@ -46,11 +46,17 @@ invariants, or the open Phase 5–6 release gates:
      The browser workflow's existing mandatory evidence-parser step now also
      requires all four archive CLI integration subcases (named run/pass
      results, not a possibly empty or skipped Go success).
-     Subsequent candidates still require their own remote acceptance
-     (`docs/testing.md` §3.42–§3.46). Current uncommitted-candidate Web,
-     SDK, offline packages, loopback and evidence checks passed locally;
-     full Go tests/build are still open due to the host's Go cache write
-     permission failure, not a verified green candidate.
+     The full local regression was completed (§3.47), and target-main
+     `af3dd4a0` passed all four workflows using the updated audit and browser
+     gates (§3.48). Its actual runner-log evidence was independently checked
+     on 2026-12-06: 28/28 required race tests, 437 total test passes, all four
+     archive-integration scenarios, and all three rendered viewports.
+     The offline `project-command-center-runner-log.mjs` helper provides
+     redacted, ordered JSONL projections for the unchanged validators
+     (34/34 focused evidence tests, 114/114 Web tests; §3.49).
+     Original ZIP-byte verification still requires a successful download;
+     runner projections do not replace the archive gate. Every new candidate
+     still requires its own remote acceptance.
    - Establish independent OS user/container isolation, human login recovery,
      and locked-version compatibility before enabling real CLI credentials or
      production SSH hosts.
@@ -74,7 +80,9 @@ invariants, or the open Phase 5–6 release gates:
     explicit incomparable-version diagnostic instead of a false clean result.
     Synthetic and real temporary Git worktree tests pass (see
     `08-Implementation-Status.md` §3.31–3.33 and `docs/testing.md` §3.21–3.23).
-     No live data acquisition, API, task-graph mutation or merge-safety claim.
+     No live Git-data acquisition, task-graph mutation or merge-safety claim.
+     The diagnostics are exposed through the existing authenticated read-only
+     HTTP/MCP surfaces (§3.45 and §3.49 of `08-Implementation-Status.md`).
    - **Increment B (Landed 2026-12-05, read-only)**:
      `internal/commandcenter/recovery_evidence.go` provides a non-authoritative
      comparison of portable before/after objective-evidence points. The user
@@ -82,9 +90,10 @@ invariants, or the open Phase 5–6 release gates:
      `deferred_until`/`failed_retryable` budget path, persist objective
      references only (no context or file snapshots), and keep the existing
      human single-writer take-control lease without automatic execution
-     inheritance. No schema or write surface; MockHarness interruption
-     injection, API and cross-Harness runtime evaluation remain unimplemented
-     (see `08-Implementation-Status.md` §3.42 and `docs/testing.md` §3.33).
+     inheritance. No schema or write surface; MockHarness interruption and
+     authenticated read-only API/Web coverage landed, while real cross-Harness
+     runtime evaluation remains open (see `08-Implementation-Status.md`
+     §3.42 and §3.45, `docs/testing.md` §3.33 and §3.36).
    - **Increment D (Read-only stats & synthetic benchmark landed 2026-12-03)**:
      `Store.ProjectCapabilityStats` (`capability_stats.go`,
      `capability_evidence.go`) reports persisted task, artifact, verifier,
@@ -174,8 +183,21 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    The target-main `a329f7d4` browser run `47333365076` passed the extended
    three-viewport test on the same SHA as Build and SDK. Actual runner
    events were independently rechecked by the browser evidence parser
-   (`docs/testing.md` §3.39). Subsequent candidates, physical devices and
-   screen readers still require acceptance).
+   (`docs/testing.md` §3.39), with the later `af3dd4a0` evidence independently
+   rechecked in §3.49. The compact task navigation now moves focus only after
+   the selected detail title is committed, restores the same visible card
+   on Back to tasks (named graph fallback if filtered), and preserves desktop
+   focus. Two new named accessibility regressions and the full 116-test Web
+   suite passed; the existing three-viewport browser test includes the
+   keyboard round trip. The local Chromium session still failed before DOM
+   assertions during navigation/viewport initialization (§3.50). Attention
+   pointers now require a fresh generation-bound graph read, focus only the
+   requested detail at every width, and fall back to the named graph with
+   no substitute selected task or target-detail fetch if the pointer is absent.
+   Six new regressions and 122/122 Web tests passed; the extended Chromium
+   test compiles and the opt-in stale-pointer fixture builds (§3.51), but no
+   new rendered-browser result is claimed. Fresh candidate CI, physical
+   devices and screen readers remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
@@ -191,8 +213,8 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    push and PR path filters, retaining `main`/`master` push scope, all PRs,
    weekly scans and manual dispatch; its scan steps and read-only permissions
    are unchanged. Build's target-branch/tag filters and upstream-only release
-   jobs are unchanged (see `docs/testing.md` §3.35 and §3.43). Remote execution
-   of the new trigger configuration has not yet been verified.
+   jobs are unchanged (see `docs/testing.md` §3.35 and §3.43). The new
+   configuration ran successfully on target-main `af3dd4a0` (§3.48).
    On the fork's `main` commit `4e104a28f38c…`, the SDK and browser
    workflows failed before testing at checkout, while Build did not trigger
    with its `master`-only push filter. The local fix pins the ten ordinary
@@ -224,7 +246,7 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    backend and Go-Linter; SDK conformance `47291310698` and dependency
    audit `47291310691` also succeeded at that revision (§3.34).
    Browser run `47283958098` succeeded at the earlier `92771bb5` SHA.
-   Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent candidates `fdbe443c` (`FR-014` role template export/import + metadata check) and `d7af78d6` (MCP/SDK/`ccctl` read-only diagnostics + live conformance parity; `Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`, `metadata_consistent: true`; `docs/testing.md` §3.41) likewise achieved **all four workflows green on the same SHA**. Post-`d7af78d6` local additions (`--artifacts-dir` archive SHA-256 verification, full `ccctl` MCP read parity, schema v31 subscription admission ledger, and tightened recovery-evidence envelopes) pass local Go, Web, SDK, and conformance runs and await a fresh remote CI run after push.
+   Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent candidates `fdbe443c` (`FR-014` role template export/import + metadata check) and `d7af78d6` (MCP/SDK/`ccctl` read-only diagnostics + live conformance parity; `Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`, `metadata_consistent: true`; `docs/testing.md` §3.41) likewise achieved **all four workflows green on the same SHA**. The later candidate `af3dd4a0` (including schema v31–v32 and exact-archive verification tooling) also passed all four (§3.48), with the actual race, integration and browser runner events subsequently rechecked (§3.49). The new local projection helper and any further changes require fresh candidate CI; original ZIP bytes, physical devices and external runtime acceptance remain open.
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).
@@ -256,9 +278,10 @@ See [`internal/commandcenter/README.md`](internal/commandcenter/README.md) for
 implemented contracts and [`docs/phase-5-compatibility-report.md`](docs/phase-5-compatibility-report.md)
 for the conditional compatibility result.
 
-## Verification snapshot at 2026-12-05
+## Verification snapshot at 2026-12-06
 
-- **Latest target-main candidate**: `af3dd4a0` passed all four workflows on the same SHA (`Build` `47531169053`, `sdk-conformance` `47531168983`, `Command Center browser acceptance` `47531169013`, `dependency-audit` `47531169063`; v2 metadata consistent, archive bytes not verified; `docs/testing.md` §3.48). Entries below describe earlier candidates.
+- **Local compact task & attention navigation (`docs/testing.md` §3.50–§3.51)**: Compact task-card focus round-trip plus generation-bound Attention -> Task navigation (graph re-read, one-shot detail focus, and zero-substitute unavailable fallback) pass **122/122** Web tests, `typecheck`/`lint`, isolated production Vite build, `gofmt`, `go build ./...`, `go vet ./...`, `-unsafeptr` vet, full `-tags skipCi` Go package tests, and the four-scenario archive integration test. `TestCommandCenterResponsivePanelsInBrowser` extends the 390/768/1280 Chromium assertions (with opt-in `?staleAttention=1` fixture coverage) and awaits remote four-workflow CI verification once pushed; earlier local Edge execution failed before DOM assertions. This is not yet rendered or remote candidate evidence.
+- **Latest target-main candidate**: `af3dd4a0` passed all four workflows on the same SHA (`Build` `47531169053`, `sdk-conformance` `47531168983`, `Command Center browser acceptance` `47531169013`, `dependency-audit` `47531169063`; v2 metadata consistent, archive bytes not verified; `docs/testing.md` §3.48). On 2026-12-06 the remote branch was still at this SHA, and actual job-log projections passed all three existing validators (28/28 required race, 437 total passes, one documented platform skip, four archive-integration scenarios and three viewports; §3.49). The two original ZIP transfers still failed. The local projection helper passes 34/34 focused and 114/114 Web tests; it is not yet a new remote candidate. Entries below describe earlier snapshots.
 - **Target-main release gates (`docs/testing.md` §3.34–§3.46)**:
   Candidate `d7af78d6` passed all four remote workflows on `agent-organization-os/main` (`Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`; `metadata_consistent: true`, `artifact_contents_verified: false`), following `a329f7d4` and `fdbe443c`. Post-`d7af78d6` local additions (`--artifacts-dir` archive SHA-256 verification, full `ccctl` MCP read parity, schema v31 subscription admission ledger, role-template pagination, and recovery-evidence envelope alignment) pass Go (`internal/commandcenter` `107.660s`, `routers` `11.233s`, `sdk/conformance/runner` `0.942s`), Web (`101/101 PASS`, typecheck/lint), TypeScript SDK (`24/24 PASS`, `test:package` `1/1 PASS`), Python SDK (`37/37 OK`), and `go run ./sdk/conformance/runner` (`typescript_steps:8`, `python_steps:8`, `idempotent:true`) and await remote rerun once pushed; physical devices, screen readers, low-privilege OS/CLI/SSH isolation, external Connector/OTLP, and formal package publication remain open.
   The historical v1 verifier matched three runs, nine required jobs and

@@ -58,7 +58,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(output)))
 	defer server.Close()
-	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1"
+	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1"
 	client := &http.Client{Timeout: 3 * time.Second}
 	response, err := client.Get(fixtureURL)
 	if err != nil {
@@ -141,6 +141,45 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			} else {
 				check(`getComputedStyle(document.querySelector('[data-testid="task-layers"]')).flexDirection === 'row'`)
 			}
+			// A compact keyboard round trip must focus the newly rendered task,
+			// then return to the same card. A filtered-away card has a named
+			// list-region fallback. Wide layouts keep the keyboard on the card.
+			const researchCard = `button[data-task-card="research"]`
+			const taskGraph = `[role="region"][aria-label="Task dependency graph"]`
+			const taskDetail = `[role="region"][aria-label="Task details"]`
+			run(chromedp.WaitVisible(researchCard, chromedp.ByQuery))
+			var focusProbeInstalled bool
+			run(chromedp.Evaluate(`(() => {
+				window.fixtureTaskFocusDescription = "";
+				document.addEventListener("focusin", event => {
+					if (event.target.matches?.('[role="region"][aria-label="Task details"]')) {
+						window.fixtureTaskFocusDescription = document.getElementById(event.target.getAttribute('aria-describedby'))?.textContent || "";
+					}
+				});
+				return true;
+			})()`, &focusProbeInstalled))
+			check(`document.querySelector('` + researchCard + `').getAttribute('aria-pressed') === 'false'`)
+			run(chromedp.Focus(researchCard, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.querySelector('` + researchCard + `')?.getAttribute('aria-pressed') === 'true' && document.querySelector('` + taskDetail + ` h3')?.textContent === 'Summarize supporting notes'`)
+			if width < 1280 {
+				wait(`document.activeElement === document.querySelector('` + taskDetail + `')`)
+				check(`window.fixtureTaskFocusDescription === 'Summarize supporting notes'`)
+				run(chromedp.KeyEvent(kb.Tab))
+				wait(`document.activeElement?.textContent.trim() === 'Back to tasks'`)
+				run(chromedp.KeyEvent(kb.Enter))
+				wait(`document.activeElement === document.querySelector('` + researchCard + `') && document.activeElement.getAttribute('aria-pressed') === 'true'`)
+				// Reopening the already-selected card must work without depending
+				// on a changed selected task ID.
+				run(chromedp.KeyEvent(kb.Enter))
+				wait(`document.activeElement === document.querySelector('` + taskDetail + `')`)
+				run(chromedp.SendKeys(`input[placeholder="Title, ID or objective"]`, "editorial", chromedp.ByQuery))
+				wait(`!document.querySelector('` + researchCard + `') && document.querySelector('` + taskDetail + ` h3')?.textContent === 'Summarize supporting notes'`)
+				run(chromedp.Focus(`//div[@role='region' and @aria-label='Task details']//button[normalize-space(.)='Back to tasks']`, chromedp.BySearch), chromedp.KeyEvent(kb.Enter))
+				wait(`document.activeElement === document.querySelector('` + taskGraph + `')`)
+				check(`document.querySelector('input[placeholder="Title, ID or objective"]').value === 'editorial'`)
+			} else {
+				check(`document.activeElement === document.querySelector('` + researchCard + `') && window.fixtureTaskFocusDescription === ''`)
+			}
 			// Validate keyboard focus, pressed state and the controlled section.
 			const tasks = `nav[aria-label="Project sections"] button[aria-controls$="-tasks"]`
 			run(chromedp.Focus(tasks, chromedp.ByQuery), chromedp.KeyEvent(kb.Home))
@@ -152,6 +191,34 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			wait(`document.activeElement?.textContent === 'Tasks' && document.activeElement.getAttribute('aria-pressed') === 'true'`)
 			run(chromedp.KeyEvent(kb.ArrowLeft))
 			wait(`document.activeElement?.textContent === 'Needs me' && document.activeElement.getAttribute('aria-pressed') === 'true'`)
+			// Attention navigation must read a fresh graph once more, focus the
+			// exact task at every width, and never open a substitute for a stale
+			// pointer. The fixture opt-in exposes a pointer absent from its graph.
+			var attentionProbeInstalled bool
+			run(chromedp.Evaluate(`(() => {
+				const originalFetch = window.fetch;
+				window.fixtureAttentionGraphReads = 0;
+				window.fixtureUnavailableDetailReads = 0;
+				window.fetch = (input, init) => {
+					const path = new URL(input instanceof Request ? input.url : String(input), location.origin).pathname;
+					if (path.endsWith('/projects/sample-project/graph')) window.fixtureAttentionGraphReads++;
+					if (path.includes('/tasks/unavailable-fixture-task/')) window.fixtureUnavailableDetailReads++;
+					return originalFetch(input, init);
+				};
+				return true;
+			})()`, &attentionProbeInstalled))
+			const openReview = `section[id$="-attention"] button[aria-label="Open task: Editorial review"]`
+			run(chromedp.WaitVisible(openReview, chromedp.ByQuery), chromedp.Focus(openReview, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + taskDetail + `') && document.querySelector('button[data-task-card="review"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('` + taskDetail + ` h3')?.textContent === 'Editorial review'`)
+			check(`window.fixtureTaskFocusDescription === 'Editorial review' && window.fixtureAttentionGraphReads >= 1`)
+			check(`!document.querySelector('section[id$="-tasks"]').hidden && document.querySelector('section[id$="-attention"]').hidden`)
+			run(chromedp.Focus(tasks, chromedp.ByQuery), chromedp.KeyEvent(kb.Home))
+			const openUnavailable = `section[id$="-attention"] button[aria-label="Open task: Unavailable fixture task"]`
+			run(chromedp.WaitVisible(openUnavailable, chromedp.ByQuery), chromedp.Focus(openUnavailable, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + taskGraph + `') && document.querySelector('` + taskGraph + `').innerText.includes('The requested task is unavailable') && !document.querySelector('button[data-task-card][aria-pressed="true"]')`)
+			check(`document.querySelector('` + taskDetail + `').innerText.includes('Select a task to inspect its records.') && !document.querySelector('` + taskDetail + `').hasAttribute('aria-describedby')`)
+			check(`window.fixtureAttentionGraphReads >= 2 && window.fixtureUnavailableDetailReads === 0`)
+			checkLayout()
 			// These sections are hydrated through the production REST client and
 			// must render populated synthetic content, not just empty cards.
 			for _, panel := range []struct{ suffix, content string }{{"replay", "Reconstructed task states"}, {"observability", "fixture.execution"}} {

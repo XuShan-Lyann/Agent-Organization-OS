@@ -826,6 +826,44 @@ node web/scripts/check-command-center-release-integration-evidence.mjs release-i
 
 - **边界**：只证明元数据一致；ZIP 原字节未下载，`tools/ccrelease-evidence` 的统一离线验收未对这两份真实归档运行；Linux `-race` 的 28 项必需测试由 Build job 内的 `ccrace-evidence` 步骤判定，本机未独立复算其 JSONL。实体设备/辅助技术、低权限 OS/CLI/SSH、外部 OTLP/Connector、正式发包仍开放。
 
+## 3.49 当前 af3dd4a0 真实 runner 事件复算与日志投影工具（2026-12-06）
+
+- **实现与边界**：`web/scripts/project-command-center-runner-log.mjs` 是无网络、零依赖的日志预处理工具。输入是授权取得的 GitHub 解码 job 日志（每行带 runner 时间戳）；`race` 要求一个完整的 commandcenter 包流，`release-integration`/`browser` 都要求当前 browser job 存在按顺序完整的归档集成和真实浏览器两段包流。识别到的 Go 流内部不得有非事件打断，拒绝错误包、重复/缺失/截断流、构建失败、包失败/跳过；忽略无证据作用的构建输出与两段流之间的普通 job 输出。只投影结构字段和既定平台 skip 原因，禁止原始 `Output` 及时间戳进入投影。它只生成 JSONL，不生成发布成功报告；所有投影必须继续通过原有验收器，原始 ZIP 与 manifest 门禁不变。文件及 stdin 输入均支持，输出失败时不产生部分 JSONL。
+- **可重复运行**（从仓库根目录，`build-job.log`、`browser-job.log` 为授权取得的解码日志；仅使用测试数据为合成内容的 job）：
+
+```powershell
+node web/scripts/project-command-center-runner-log.mjs race build-job.log > race.projected.jsonl
+node web/scripts/project-command-center-runner-log.mjs release-integration browser-job.log > integration.projected.jsonl
+node web/scripts/project-command-center-runner-log.mjs browser browser-job.log > browser.projected.jsonl
+go run ./tools/ccrace-evidence race.projected.jsonl
+node web/scripts/check-command-center-release-integration-evidence.mjs integration.projected.jsonl
+node web/scripts/check-command-center-browser-evidence.mjs browser.projected.jsonl
+```
+
+- **本次实测**：远程 `main` 与 §3.48 的完整 SHA 一致，四流 Job/必要步骤均 success；取实际 Build Job `145708461167` 和 browser Job `145708461127` 的解码日志，在内存中提取全部可识别时间戳 Go 结构事件，普通输出换成脱敏占位、任意 `Output` 除规定 skip 原因外删除，将这样保留流边界的中间表示交给新工具。三段分别有 1,757、24、36 条 JSONL 事件，三个既有验收器均退出 0：race 28/28 必需、437 总测试 PASS、1 个有原因的 `TestLocalAdapterMemoryQuotaTerminatesRealProcess` SKIP；归档集成 `complete`、`race_missing_test`、`browser_missing_viewport`、`incomplete_metadata` 4/4；浏览器父测试及 390/768/1280 三视口 PASS。依赖审计 Job `145708461101` 包括 checkout 在内的六个必要步骤成功记录再核对通过（不代表零漏洞）。
+- **本机脱敏投影摘要**（这些摘要不是 ZIP 摘要）：race `7999047b176b8adc9e16ec53dcf42cb6978d916295e4354976cb6f162ad9ccba`（260,276 字节），归档集成 `87767e3fb7146b9fd3848aad30e5fcb403eec748c34e9fc90086a973047b6852`（3,952 字节），browser `1ba5137f406041eae0b3dc01811df7ab8ef1180a598a16a7483ecd8d8bef4108`（5,521 字节）。本地 `.tmp-cc-release-af3dd4a0-*.jsonl` 均属 gitignore 临时投影，不保存原始 job 输出。
+- **测试**：实现前新增五项测试全部 FAIL（新模块未实现）；实现后 `node --test web/tests/command-center-browser-evidence.test.mjs` **34/34 PASS**（1.617s），`npm.cmd --prefix web run test:command-center` **114/114 PASS**（14.379s），均无 FAIL/SKIP；`npm.cmd --prefix web run typecheck`、`lint`、`node --check web/scripts/project-command-center-runner-log.mjs` 退出 0。`go test ./tools/ccrace-evidence ./tools/ccrelease-evidence -count=1 -timeout 5m` 两包 PASS（1.408s / 7.608s）；从实际 race 投影移除规定 skip 原因后，原验收器明确拒绝该平台跳过（退出 1）。旧解析器、工作流断言、业务代码与 schema 未修改。
+- **仍未验证**：artifact 元数据中的两份 ZIP 仍未过期，下载引用已返回，但本机传输两次仍为 `HttpRequestException`；没有重新计算原始 ZIP SHA-256，不能将 `artifact_contents_verified` 置 true 或宣称 `tools/ccrelease-evidence` 对真实归档通过。本轮只是 `af3dd4a0` runner 日志复算与本地工具回归，新候选远程 CI、实体设备/辅助技术、低权限 OS/CLI/SSH 与外部 Connector/OTLP 等发布门禁仍开放。
+
+## 3.50 紧凑任务详情焦点往返及三视口回归（2026-12-06）
+
+- **实现**：任务卡激活与详情焦点从同步点击回调改为一次性、选中任务 ID 对应的布局提交后焦点请求；窄屏只有实际选中标题完成渲染才聚焦详情区，该区 `aria-describedby` 指向当前任务标题。`taskGraphReturnTarget` 在本任务图中查找可见选中卡，过滤、缺失或禁用时返回具名任务图区域。宽屏不主动移动焦点；不改变筛选、数据读取、业务 API、数据库与治理约束。
+- **测试先行**：在 `web/` 执行 `node --test --test-name-pattern 'Compact task navigation|Task-list return focus' tests/command-center-a11y.test.mjs`，原有实现因缺少具名图区域/回退函数按预期两项失败；实现后两项都通过，涵盖详情标题描述关系、选中卡唯一性，以及可见、过滤缺失、隐藏、禁用和空图回退。最终 `npm.cmd --prefix web run test:command-center` **116/116 PASS**（6.657s，无 FAIL/SKIP），`npm.cmd --prefix web run typecheck`、`lint` 退出 0；用 Vite 的实际生产配置构建到新临时目录，生成 `index.html` 成功（未替换现有 `web/build`，仅有原 i18n chunk 警告）。
+- **真实浏览器测试扩展**：保留 `TestCommandCenterResponsivePanelsInBrowser` 及三个现有子测试名称、原布局/面板/导航断言与解析器清单；在 synthetic viewer 工作台使用 Enter 激活 `research` 卡，在 focusin 事件检查已提交的新标题，紧凑布局用 Tab/Enter 返回该卡、重开同一卡片，再通过真实键盘在搜索框输入 `editorial`，确认筛选后的返回焦点落到具名图区域且筛选仍在；1280px 要求选择后焦点仍在卡片。不新增依赖或修改 CI gate。
+
+```powershell
+go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v -timeout 5m
+```
+
+- **本地实际 Chromium 结果（FAIL，不是逻辑断言结果）**：Go `go1.27.4 windows/amd64`、Node `v24.20.0`、Edge `158.0.4370.61`。临时 fixture 构建、HTTP 预检、独立浏览器初始化成功；390px 在 `page.Navigate` 报 `context deadline exceeded`（35.01s），768px 导航报 `context canceled`（30.30s），1280px 在 `EmulateViewport` 报 `context canceled`（0.00s）；整包退出 1（77.588s）。三场景均未进入实际 React DOM / 新增键盘断言，不将失败归因于新的焦点行为，也不将历史 `af3dd4a0` 绿灯作为本轮证明。未修改超时、跳过规则或验收清单。新候选远程 CI、真实设备/屏幕阅读器及原始 ZIP、隔离和外部部署门禁仍开放。
+
+## 3.51 待办打开任务代次跳转与三视口交互扩充（2026-12-06）
+
+- **实现与夹具**：新增 `web/src/lib/command-center-attention-navigation.ts`，由 `LiveProject.openAttentionTask` 通过 `viewLoads.begin(id)` 清空旧选中与快照、暂停并发实时失效重读并重新拉取项目图，待命中当前代次且目标任务仍在图中再提交选中状态、`Dashboard` 在 `Tasks` 分区 commit 后执行一次性焦点定向；若待办已消失则不请求任务私有详情并在任务依赖图区通过 `aria-describedby` 与 `role="status"` 提示“请求的任务在刷新后记录中不可用”。旧代次快照/详情/消息读取结果拒绝覆盖，实时失效合并到当前快照接受后的补读；已明确无选中状态保持，不由后续快照误选其他任务。`web/tests/command-center-responsive-fixture.ts` / `.tsx` 新增 opt-in `?staleAttention=1` 夹具，在保持原有无参数只读夹具不变的同时暴露一条 absent 指针供浏览器验证不乱跳。
+- **测试先行与本轮实测**：实现前运行 5 项专项（模块/组件未实现、opt-in 缺失）均 FAIL；实现后专项 5/5 PASS（6.356s），再补充 `LiveProject opens attention through a new graph read before requesting task-specific records` 源码接线回归，最终 `npm.cmd --prefix web run test:command-center` **122/122 PASS**（`8255.42ms`，0 FAIL、0 SKIP，共新增六项），`npm.cmd --prefix web run typecheck`、`lint` 与隔离临时输出的生产 Vite build（3029 模块，`23.48s`）退出 0。
+- **Go 全仓与安全静态检查**：`gofmt -l internal/commandcenter tools sdk` 无差异；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 与 `git diff --check` 退出 0；全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1` 全包 PASS（`internal/commandcenter` `224.942s`、`routers` `3.495s`、`sdk/adapter` `6.822s`、`sdk/conformance/runner` `0.897s`、`benchmark` `6.077s`、`tools/ccrace-evidence` `0.590s`、`tools/ccrelease-evidence` `0.780s`），`TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers` 四场景（`complete`、`race_missing_test`、`browser_missing_viewport`、`incomplete_metadata`）实测 PASS（`5.391s`）。
+- **待远程三视口 CI 验证**：`internal/commandcenter/browsertest/responsive_test.go` 在 390/768/1280 三视口保留既有检查的同时新增 `Needs me` 回车打开 `Editorial review` 校验图读取计数与详情标题焦点、打开 `Unavailable fixture task` 校验零私有详情请求、无误选任务及任务图回退焦点。因 §3.50 已记录本机 CDP 导航/视口初始化失败，本轮没有重复启动本机浏览器，不宣称新 DOM 断言通过；准备提交并推送触发远程四流 CI 复验，原始 ZIP 字节和真实设备/辅助技术等门禁不变。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

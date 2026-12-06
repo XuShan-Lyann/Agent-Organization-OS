@@ -97,6 +97,10 @@ Local Runner | SSH Connector | Remote Connector
 
 2026-12-05 待提交候选回归：同一工作区快照已在重跑后补齐 `go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 与全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（含 `policy_engine.go`/`policy_quota_test.go` `gofmt -w` 后 `internal/commandcenter` `132.799s`、`routers` `11.933s`、`tools/ccrelease-evidence` 四场景跨进程集成等全包 PASS），同步完成 Web `109/109`、`clients/desktop` `2/2`、`clients/mobile` `2/2`、TS SDK `24/24`、Python `37/37` 与 `8+8` 协议回环复验（`08-Implementation-Status.md` §3.56、`docs/testing.md` §3.47）。准备按工作流 `[upstream-touch]` 单独提交并推送远程验收四流 CI；`gofumpt`（CI `Go-Linter` 覆盖）、Linux `-race`、真实浏览器与外部隔离门禁待远程闭环。
 
+2026-12-06 发布门禁复核（当前 schema v32）：目标 `agent-organization-os/main` 仍为 `af3dd4a0`，四流同 SHA success（`08-Implementation-Status.md` §3.57）；本轮以真实 job 日志脱敏结构事件复算 **28/28 必需 race、437 总 PASS、1 个规定的 Windows-only SKIP、4/4 归档合成集成场景、390/768/1280 三视口 PASS**，依赖审计必要步骤均 success。新增 `web/scripts/project-command-center-runner-log.mjs` 只读日志投影工具，复用既有三解析器，专项 34/34、Web 114/114 PASS，未改变业务 API、schema、治理不变量或 CI 门禁。原始 ZIP 本机传输仍失败，不能置 `artifact_contents_verified:true`；新工具待提交与同 SHA 远程复验，实体设备/隔离/外部部署等门禁仍开放（`08-Implementation-Status.md` §3.58、`docs/testing.md` §3.49）。
+
+2026-12-06 Web/PWA 无障碍收口增量：紧凑布局任务卡在选中详情标题完成 React 提交后再聚焦，返回任务列表优先聚焦原选中可见卡片、筛掉时回退至具名任务图；宽屏不抢焦（`08-Implementation-Status.md` §3.59、`docs/testing.md` §3.50）。随后新增 `web/src/lib/command-center-attention-navigation.ts`，使待办面板打开任务经过当前代次图重新读取后再定向至目标详情或具名任务图不可用提示（禁止用旧/首条任务替代或发出无效详情请求），旧代次不覆盖新代次并合流实时补读，配合 `?staleAttention=1` 扩充 390/768/1280 浏览器键盘校验；新增六项命名测试，Web 全套 **122/122 PASS**、typecheck/lint、隔离生产 Vite build 与全仓 Go 构建/vet/`-tags skipCi` 测试及归档集成四场景回归全部通过（`08-Implementation-Status.md` §3.60、`docs/testing.md` §3.51）。无治理/API/schema 变化，本轮未重启前次导航失败的本机浏览器，真实新增 DOM 断言须待新候选同 SHA 远程 CI；真实设备/辅助技术、原始 ZIP 与实体隔离门禁仍开放。
+
 开发方向（2026-12-03 更新，双轨推进，详见 `ROADMAP.md` 与 `07-Roadmap.md`）：
 1. **主线一（P0）**：优先关闭 `ROADMAP.md` 近端发布门禁（目标分支同一候选 SHA 的 GitHub Actions CI + Linux `-race` + Python wheel + 真实 Chromium 渲染矩阵；低权限 OS/容器 CLI 与 SSH 隔离；外部 Connector/OTLP；发包与原生端范围决策）。
 2. **主线二（创新复用只读演进，基于 `docs/innovation-reuse-study.md`）**：
