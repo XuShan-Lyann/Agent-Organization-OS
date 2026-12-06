@@ -1012,3 +1012,45 @@ test("Governance and notification panels hide decorative icons and announce load
   const notifEnd = source.indexOf("export function ProjectWorkspaceRegion", notifStart + 1);
   assert.match(source.slice(notifStart, notifEnd), /<RefreshCw\b[^>]*aria-hidden="true"/, "NotificationPanel: RefreshCw icon must have aria-hidden=\"true\"");
 });
+
+test("TokenPanel binds MCP audit results and JSON exports to the loaded filter with polite loading announcements", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {tokenAuditViewForQuery} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    assert.equal(typeof tokenAuditViewForQuery, "function", "missing tokenAuditViewForQuery");
+    const filterA = {tool: "task.create", outcome: "ok", limit: 50};
+    const keyA = JSON.stringify(["org-a", "ws-a", filterA.tool, filterA.outcome, filterA.limit]);
+    const keyB = JSON.stringify(["org-a", "ws-a", "task.review", "ok", 50]);
+    const callsA = [{sequence: 1, tool: "task.create", outcome: "ok", created_at: 100}];
+    assert.deepEqual(tokenAuditViewForQuery(keyA, false), {status: "idle"});
+    assert.deepEqual(tokenAuditViewForQuery(keyA, true), {status: "loading"});
+    const settledA = {queryKey: keyA, filter: filterA, status: "success", data: callsA};
+    assert.deepEqual(tokenAuditViewForQuery(keyA, false, settledA), settledA);
+    assert.deepEqual(tokenAuditViewForQuery(keyB, false, settledA), {status: "idle"}, "changing the filter must not display or export stale audit rows");
+    const errA = {queryKey: keyA, filter: filterA, status: "error", error: new Error("audit failed")};
+    assert.deepEqual(tokenAuditViewForQuery(keyA, false, errA), errA);
+    assert.deepEqual(tokenAuditViewForQuery(keyB, false, errA), {status: "idle"});
+  } finally {
+    await server.close();
+  }
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function TokenPanel(");
+  const end = source.indexOf("function WorkspaceRolesPanel(", start + 1);
+  assert.ok(start >= 0 && end > start, "missing TokenPanel");
+  const panel = source.slice(start, end);
+  assert.match(panel, /auditController\.current\?\.abort\(\)/, "TokenPanel must abort superseded or unmounted MCP audit fetches");
+  assert.match(panel, /Backend\.mcpCalls\(organization,\s*workspace\.id,\s*filterSnapshot,\s*controller\.signal\)/, "TokenPanel must pass AbortSignal and a frozen filter snapshot to Backend.mcpCalls");
+  assert.match(panel, /filter:\s*auditResult\.filter,\s*calls:\s*auditResult\.data/, "TokenPanel exportAudit must export the filter that produced the settled rows");
+  assert.match(panel, /<p\b[^>]*role="status"\s+aria-live="polite"[^>]*>[^<]*Loading MCP audit/, "TokenPanel must announce MCP audit loading politely");
+});
+
+test("CapabilityDiagnosticsPanel cancels in-flight conflict checks on unmount or scope change and announces progress", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function CapabilityDiagnosticsPanel(");
+  const end = source.indexOf("const webhookActionLabels", start + 1);
+  assert.ok(start >= 0 && end > start, "missing CapabilityDiagnosticsPanel");
+  const panel = source.slice(start, end);
+  assert.match(panel, /conflictController\.current\?\.abort\(\)/, "CapabilityDiagnosticsPanel must abort in-flight conflict checks on re-run or cleanup");
+  assert.match(panel, /Backend\.diagnoseProjectConflicts\(organization,\s*project\.id,\s*\{snapshots:\s*\[\]\},\s*controller\.signal\)/, "CapabilityDiagnosticsPanel must pass AbortSignal to diagnoseProjectConflicts");
+  assert.match(panel, /<p\b[^>]*role="status"\s+aria-live="polite"[^>]*>[^<]*Checking conflicts/, "CapabilityDiagnosticsPanel must announce conflict checking via polite live region");
+});

@@ -1,6 +1,6 @@
 # Command Center cross-screen browser checks
 
-The responsive fixture imports the production `CommandCenterPage` component. It displays synthetic data only, including a simulated read-only viewer session. Every fetch is handled locally by the fixture; mutations and runtime WebSockets are blocked. The page is development-only and is not included in `web/build`.
+The responsive fixture imports the production `CommandCenterPage` component and, in `?preview=1&appShell=1` mode, its production application shell. It displays synthetic data only, including a simulated read-only viewer session. Every fetch is handled locally by the fixture; mutations and runtime WebSockets are blocked. The page is development-only and is not included in `web/build`.
 
 From `web/` in PowerShell:
 
@@ -24,7 +24,19 @@ The test builds just this fixture in a temporary directory, serves it on a
 loopback-only test server, and uses the existing chromedp dependency with an
 independent temporary browser profile. It checks the 390/768/1280 CSS-pixel
 viewports, task layer orientation, page overflow, mobile control sizing, and
-keyboard focus/pressed state. The synthetic task-card keyboard round trip
+keyboard focus/pressed state. At each width the `appShell=1` automated
+scenario first exercises the production application shell with a synthetic
+single-use install offer. Enter invokes it once; the same focusable button
+and described live region remain through pending and dismissed states,
+including a second Enter that cannot re-invoke it. Synthetic device offline
+and online events update one live region but do not steal focus or claim
+server health. Tab and Enter reach the controlled install guide and Copy app
+link; synthetic clipboard failure leaves a labeled read-only fixed address
+that is selected on keyboard focus, and a subsequent synthetic success
+updates the same live copy region. The guide can then be closed, and the
+phone checks also require at least 44-pixel shell controls/address and
+16-pixel input text. Actual browser install, clipboard and sign-out are not
+invoked in the fixture. The synthetic task-card keyboard round trip
 requires Enter to select the requested task and, below 1280 px, focus its
 detail region only after the selected title is committed. Tab reaches Back
 to tasks, which returns focus to the same visible selected card. Reopening
@@ -110,6 +122,7 @@ assistive technology tests.
 | 390 px / phone | No page-wide horizontal overflow; task layers stack vertically; primary controls use comfortable tap targets. |
 | 768 px / tablet | Layer cards scroll horizontally inside their card; selectors and navigation remain reachable. |
 | 1280 px / desktop | Task graph and task details appear side by side; the graph scrolls within its own panel if needed. |
+| Installable app shell | With `?preview=1&appShell=1`, the shell presents a synthetic install offer. The automated check uses Enter to request it once and retains focus and announced pending/dismissed state. Install options is a named disclosure; Copy app link reports synthetic failure and success, and focusing the read-only address selects the fixed `/command-center/app` URL. Shell controls and the address field meet the phone touch-size check. Actual OS installation remains a separate manual check. |
 | Search | Search `handover` and verify that the record remains in layer 3, rather than being relabeled layer 1. |
 | Status filter | Filter `Completed`, then switch sections and back. The selected task and filter should remain unchanged. |
 | Compact task detail | Below 1280 px, focus a card and press Enter. Task details receives focus after the selected title is rendered; its accessible description names that title. Tab to Back to tasks and press Enter: focus returns to the same visible selected card, including when reopened. If a filter removes that card, Back to tasks focuses the named task graph without changing the filter. At 1280 px, task selection keeps focus on the card. |

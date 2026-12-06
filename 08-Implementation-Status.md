@@ -73,7 +73,7 @@
 | FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（13 个用例） | 16 个工具（14 只读 + 2 写）；写工具要求幂等键；每令牌 60 请求/分钟 |
 | FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`mcp_test.go: TestMCPReadOnlyDiagnosticsToolsAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20、§3.49 | `task.facts`/`capability_stats.get`/`recovery_evidence.get` 已同步暴露于 MCP、`ccctl` CLI 与双语言 SDK（fail-closed）；实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
 | FR-044 | 整个团队可作为复合 Agent 被外部调用 | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`TestA2ACreateTaskIsIdempotentAcrossActors` | — |
-| FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/`、设备面板查询/反馈及任务跳转回归（§3.46、§3.66） | Web 与跨设备投递指针已实现；设备与投递结果分离查询代次；Web/PWA 可从当前设备的投递指针打开精确任务，重读工作区/项目目录及任务图，不跟随 `path` 或自动确认；`clients/desktop`、`clients/mobile` 仅为零依赖 TypeScript 壳骨架（设备注册、指针轮询、确认、深链接净化；各 2 个单测 + `tsc`），不是可分发的原生应用，无 WebView 宿主/签名打包（`AGENTS.md` §7 仍列原生壳为暂不做，骨架范围待用户确认） |
+| FR-045 | Web、桌面、移动共享 API 与权限模型 | 进行中 | `delivery_test.go`、`web/`、设备面板查询/反馈及任务跳转回归（§3.46、§3.66）、PWA 壳无障碍回归（§3.67） | Web 与跨设备投递指针已实现；设备与投递结果分离查询代次；Web/PWA 可从当前设备的投递指针打开精确任务，重读工作区/项目目录及任务图，不跟随 `path` 或自动确认；安装壳稳定保留焦点并播报安装/复制/网络状态；`clients/desktop`、`clients/mobile` 仅为零依赖 TypeScript 壳骨架（设备注册、指针轮询、确认、深链接净化；各 2 个单测 + `tsc`），不是可分发的原生应用，无 WebView 宿主/签名打包（`AGENTS.md` §7 仍列原生壳为暂不做，骨架范围待用户确认） |
 
 ### 1.6 安全与治理
 
@@ -94,7 +94,7 @@
 | 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
 | 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
 | 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
-| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 的三视口真实渲染矩阵与无跳过结果校验见 §3.21。已发布 `af3dd4a0` 三视口 PASS（§3.58）；紧凑任务焦点及待办打开任务（§3.59–3.60）在 `45eed297` 已有源码与本地回归证据。工作区通知打开项目的精确目录匹配、代次与全宽度焦点（六项命名测试，Web 128/128 PASS，§3.61）；治理/通知面板装饰图标 `aria-hidden="true"` 与礼貌实时加载提示（一项命名回归，Web 129/129 PASS，§3.65）；新增设备投递打开任务的当前代次/范围、精确目录与任务图、可访问焦点委托及无替代/无写操作（七项命名回归，Web 136/136 PASS，§3.66）。新增三视口断言需在候选 CI 实际执行，屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 的三视口真实渲染矩阵与无跳过结果校验见 §3.21。已发布 `af3dd4a0` 三视口 PASS（§3.58）；紧凑任务焦点及待办打开任务（§3.59–3.60）在 `45eed297` 已有源码与本地回归证据。工作区通知打开项目的精确目录匹配、代次与全宽度焦点（六项命名测试，Web 128/128 PASS，§3.61）；治理/通知面板装饰图标 `aria-hidden="true"` 与礼貌实时加载提示（一项命名回归，Web 129/129 PASS，§3.65）；设备投递打开任务的当前代次/范围、精确目录与任务图、可访问焦点委托及无替代/无写操作（七项命名回归，Web 136/136 PASS，§3.66，提交 `8d74c9b1` 已取得含 `?staleDelivery=1` 三视口的同 SHA 四流远程全绿与 `v2` 元数据一致）；PWA 安装壳的单次操作焦点、持久 live regions、具名安装说明及 44px 地址输入（三项命名回归，Web 139/139 PASS，§3.67）；`TokenPanel` MCP 审计查询代次/导出一致性与 `CapabilityDiagnosticsPanel` 冲突检查取消/状态播报（两项命名回归，Web **141/141 PASS**，§3.68）。`?appShell=1` 与最新面板改动尚待新候选同 SHA 远程复验，屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
 
 ## 3. 五个争议点的核验结果
 
@@ -661,7 +661,23 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **完成（Web/PWA 只读导航，基于 `b3d42149`）**：`web/src/lib/command-center-device-navigation.ts` 的 `deliveryTaskPointerForView` 只接受当前已提交的设备查询代次、同工作区/设备、`side_effects:false` 与精确指针 ID，从结构化 `project_id`/`task_id` 提取目的地；不执行 `path` 或 `actions`。`DevicePanel` 在可见的成功读取中提供具名 Open task 按钮，切换设备、刷新、变更设备或确认时即时废弃旧打开代次。打开与显式确认完全独立，不触发审批、接管或其他写操作。
 - **范围、刷新与焦点**：复用 `createWorkspaceProjectLoads().beginDelivery` 原工作区/项目 ID 检查，重新读取双目录；找不到工作区/项目时明确空选中并聚焦具名项目区域。成功时只将经目录确认的 `taskID` 委托给新 `LiveProject` 的 `createProjectTaskViewLoads(initialTaskID)`，在当前任务图确认前不默认选任务、不读任务专属数据。找到精确任务后聚焦具名详情，找不到时聚焦任务图和不可用通知且不替换为首条任务。指针版本不替代最新任务状态/版本与现有平台授权。无 API/schema/治理不变量变更。
 - **实测证据**：先写七项回归并运行，旧代码 7/7 按预期 FAIL；实现后 `web/tests/command-center-a11y.test.mjs` 七项全部 PASS，`npm.cmd --prefix web run test:command-center` **136/136 PASS**（0 FAIL / 0 SKIP），typecheck、lint、隔离生产与响应式 Vite build、`go test -c ... ./internal/commandcenter/browsertest` 全部退出 0（测试名与命令见 `docs/testing.md` §3.57）。保留原 `?staleAttention=1`/`?staleNotification=1`，新增合成 `?staleDelivery=1`，扩充 `TestCommandCenterResponsivePanelsInBrowser` 全三视口的键盘打开、最新目录/任务图、不可用目标、零写入断言。
-- **未验证**：本次未重跑本机 Chromium DOM 断言或全仓 Go 回归，浏览器测试编译不是渲染通过；须在新候选同 SHA CI 中执行扩展矩阵。实体设备/辅助技术、原始 ZIP、低权限隔离、外部部署和原生端范围等门禁保持开放，FR-045 与可访问性仍为进行中。
+- **远程同 SHA 四流实测（提交 `8d74c9b1`）与仍未验证边界**：提交 `8d74c9b11834eb0ac9990b6c53bca959de62a677ff3ae0e98413e3375c0f4628` 推送至 `agent-organization-os/main` 后，GitHub REST 实测四流均为 `push` / attempt `1` / `completed | success`：`Build` `47623248277`（5 个必需 job 全成功，产物 `command-center-race-evidence` `15977105365` `33,585` 字节）、`sdk-conformance` `47623248156`、`Command Center browser acceptance` `47623248130`（`rendered-viewports` `145998876793` 完成含 `?staleDelivery=1` 的 390/768/1280 真实 Chromium 渲染验收，产物 `command-center-browser-evidence` `15976322914` `939` 字节）与 `dependency-audit` `47623248191`；[check-command-center-release-metadata.mjs](web/scripts/check-command-center-release-metadata.mjs) 返回 `openagent.release-metadata/v2`、`metadata_consistent: true`、`artifact_contents_verified: false`。实体设备/辅助技术、原始 ZIP、低权限隔离、外部部署和原生端范围等门禁保持开放，FR-045 与可访问性仍为进行中。
+
+## 3.67 PWA 安装壳的键盘焦点、状态播报与地址访问（2026-12-06）
+
+- **完成（Web/PWA 展示层，基于 `8d74c9b1`）**：将 `CommandCenterAppPage` 的安装壳提取到 `web/src/lib/command-center-app-shell.tsx`，继续使用现有宿主会话、固定 `commandCenterLaunchURL` 与单次 `commandCenterInstallPrompt`。已捕获的安装按钮在 prompting/accepted/dismissed/installed/failed 状态保持同一可聚焦控件，`aria-disabled`、处理函数和原控制器共同阻止重复请求，不主动抢焦；不可用或非安全上下文仍不给出可执行安装动作。安装、网络、复制使用持续存在的 `role="status" aria-live="polite" aria-atomic="true"` 区域，网络提示不宣称后端健康；安装说明以 `aria-controls` 绑定同一可隐藏区域，手动地址只读、聚焦可选中、手机高度 44px，装饰图标隐藏且保留工作台首个 `h1`。无新依赖、schema、业务 API、授权或治理写面变化。
+- **测试先行与本地证据**：新增 `web/tests/command-center-app.test.mjs` 三项具名 SSR/接线回归，实现前 3/3 按预期 FAIL；实现后 app 专项 9/9 与 Web 全套 **139/139 PASS**（0 FAIL / 0 SKIP，`49.274s`），typecheck、lint、隔离生产和响应式夹具 Vite build 与浏览器测试编译通过；宿主 `TestCommandCenterManifestStaticContentType`、`TestCommandCenterEmbeddedWebAppAssets` 两项及六个子场景均 PASS（`docs/testing.md` §3.58）。
+- **扩展浏览器矩阵与实际失败证据**：`?appShell=1` 复用正式安装壳与合成单次 offer、离线/在线、剪贴板失败/成功；保留三个旧指针旗标和所有既有断言，新增三视口键盘焦点、live region 同一节点、手动地址选中和手机触控尺寸。实跑 `TestCommandCenterResponsivePanelsInBrowser` 时，夹具构建、HTTP 预检、独立 Chromium 启动已完成，390px 在 `page.Navigate` 超时（35.01s），768px 同处取消（35.63s），1280px `EmulateViewport` 取消（0.00s）；包 `84.359s`、Go 退出 1，原证据解析器也退出 1（据实际 JSON 事件）。未进入新增 DOM 断言，不能据此声称渲染通过或判定逻辑断言失败；未修改验收超时、跳过规则或证据门禁。
+- **未验证**：新候选远端同 SHA 四流仍待验收，本机 GitHub CLI 查询因未登录明确失败；实际 OS 安装、实体设备、辅助技术、原始 ZIP、低权限隔离及外部运行时门禁均保持开放。FR-045 与可访问性仍为进行中。
+
+## 3.68 `TokenPanel` 审计查询绑定与 `CapabilityDiagnosticsPanel` 冲突检查取消/播报（2026-12-06）
+
+- **完成（Web 只读视图状态与无障碍一致性，基于 `8d74c9b1`）**：
+  - 在 `web/src/pages/CommandCenterPage.tsx` 新增并导出 `tokenAuditViewForQuery`：`TokenPanel` 将 MCP 审计结果绑定到当前 `(organization, workspace.id, tool, outcome, limit)` 查询键与请求时冻结的 `filterSnapshot`，修改筛选条件后立即退出旧结果/禁止导出失配 `{filter, calls}` JSON；同时为 `Backend.mcpCalls` 接入 `AbortController`（重查/切换工作区/卸载即中止）、独立 `auditView.status === "error"` 错误提示（不再覆盖令牌 CRUD 错误）以及 `<p role="status" aria-live="polite">Loading MCP audit…</p>` 播报。
+  - 为 `CapabilityDiagnosticsPanel` 的 `runConflictCheck` 接入 `AbortController`（传入 `Backend.diagnoseProjectConflicts(..., controller.signal)`，切换项目/组织或卸载时中止并重置冲突状态），并以 `<p role="status" aria-live="polite">` 播报 `Checking conflicts…` 与诊断结果摘要。
+  - 不改变任何 API、权限、schema 或九条治理不变量。
+- **测试先行与全链路校验**：在 `web/tests/command-center-a11y.test.mjs` 新增 `TokenPanel binds MCP audit results and JSON exports to the loaded filter with polite loading announcements` 与 `CapabilityDiagnosticsPanel cancels in-flight conflict checks on unmount or scope change and announces progress`；实现前运行 2/2 按预期 FAIL；实现后 `npm.cmd --prefix web run test:command-center` **141/141 PASS**（0 FAIL / 0 SKIP，`47.506s`，含 §3.67 三项 PWA 壳用例），`typecheck`、`lint`、隔离临时目录 Vite 生产与夹具构建、`go vet ./internal/commandcenter/browsertest`、`go test -c ... ./internal/commandcenter/browsertest`、`routers`/`embedsupport` 静态资源定向测试、`gofmt -l` 与 `git diff --check` 全部退出 0（`docs/testing.md` §3.59）。
+- **未验证**：本次与 §3.67 合入的新工作树尚待提交推送并取得新候选同 SHA 远程四流 CI 复验；本机未重跑全仓 Go `skipCi` / `-race` 与 Chromium DOM 渲染，实体设备/屏幕阅读器、原始 ZIP、低权限隔离与外部部署门禁仍开放。
 
 ## 4. 本次发现的文档冲突与处理
 

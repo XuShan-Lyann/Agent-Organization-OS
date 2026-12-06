@@ -9,6 +9,23 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Bound `TokenPanel` MCP audit views and JSON exports to the loaded query
+  generation/filter snapshot (`tokenAuditViewForQuery`, `AbortController`,
+  isolated audit errors, polite `Loading MCP audit…` status) and added
+  `AbortController` cancellation/scope reset plus polite status announcements
+  to `CapabilityDiagnosticsPanel` conflict checks (`docs/testing.md` §3.59;
+  two new regressions, **141/141** Web tests, typecheck/lint, isolated
+  production/fixture builds, `browsertest` compile/vet, and host asset tests
+  pass).
+- Retained a stable focusable PWA install action after its single browser
+  offer is consumed (`aria-disabled`, guarded handler); added persistent
+  installation/copy/device-network live regions, accessible guide disclosure
+  and a 44-pixel phone address field. Three new shell regressions bring the
+  app suite to 9 and Web suite to 139/139 PASS, with typecheck/lint and isolated
+  production/fixture builds. The expanded `?appShell=1` three-viewport
+  keyboard checks use synthetic browser/clipboard events; the local rendered
+  attempt failed at navigation/initialization before DOM assertions, so fresh
+  matching-SHA browser CI remains required (`docs/testing.md` §3.58).
 - Added read-only in-app Open task navigation for cross-device delivery
   pointers. Current device-read generations and structured IDs are matched
   through fresh workspace/project catalogs and the task graph; unavailable

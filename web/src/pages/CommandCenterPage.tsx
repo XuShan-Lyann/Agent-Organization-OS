@@ -1597,6 +1597,7 @@ function CapabilityDiagnosticsPanel({organization, project, l}: {organization: s
   const [conflictError, setConflictError] = React.useState<unknown>(null);
   const [checkingConflicts, setCheckingConflicts] = React.useState(false);
   const [revision, refresh] = React.useState(0);
+  const conflictController = React.useRef<AbortController | undefined>(undefined);
   React.useEffect(() => {
     const controller = new AbortController();
     setCapState({status: "loading"});
@@ -1607,17 +1608,32 @@ function CapabilityDiagnosticsPanel({organization, project, l}: {organization: s
     });
     return () => controller.abort();
   }, [organization, project.id, revision]);
+  React.useEffect(() => {
+    setConflictReport(undefined);
+    setConflictError(null);
+    setCheckingConflicts(false);
+    return () => {
+      conflictController.current?.abort();
+      conflictController.current = undefined;
+    };
+  }, [organization, project.id]);
   const runConflictCheck = async () => {
     if (checkingConflicts) {return;}
+    conflictController.current?.abort();
+    const controller = new AbortController();
+    conflictController.current = controller;
     setCheckingConflicts(true);
     setConflictError(null);
     try {
-      const report = await Backend.diagnoseProjectConflicts(organization, project.id, {snapshots: []});
-      setConflictReport(report);
+      const report = await Backend.diagnoseProjectConflicts(organization, project.id, {snapshots: []}, controller.signal);
+      if (!controller.signal.aborted && conflictController.current === controller) {setConflictReport(report);}
     } catch (reason) {
-      setConflictError(reason);
+      if (!controller.signal.aborted && conflictController.current === controller) {setConflictError(reason);}
     } finally {
-      setCheckingConflicts(false);
+      if (conflictController.current === controller) {
+        conflictController.current = undefined;
+        setCheckingConflicts(false);
+      }
     }
   };
   const report = capState.status === "success" ? capState.data : undefined;
@@ -1653,7 +1669,7 @@ function CapabilityDiagnosticsPanel({organization, project, l}: {organization: s
           <Button type="button" size="sm" variant="outline" disabled={checkingConflicts} onClick={() => void runConflictCheck()}>{checkingConflicts ? l("Checking…", "正在检查…") : l("Run diagnostic check", "运行只读检查")}</Button>
         </div>
         {conflictError ? <ErrorNotice error={conflictError} l={l} /> : null}
-        {conflictReport && <p className="text-xs text-muted-foreground">{conflictReport.clean ? l("Clean (no findings reported; non-authoritative).", "未发现冲突（仅作非权威只读参考）。") : `${conflictReport.findings.length} ${l("finding(s) reported.", "条冲突发现。")}`}</p>}
+        {checkingConflicts ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Checking conflicts…", "正在检查冲突…")}</p> : conflictReport && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{conflictReport.clean ? l("Clean (no findings reported; non-authoritative).", "未发现冲突（仅作非权威只读参考）。") : `${conflictReport.findings.length} ${l("finding(s) reported.", "条冲突发现。")}`}</p>}
       </div>
     </CardContent>
   </Card>;
@@ -1801,6 +1817,17 @@ function WebhookPanel({organization, project, canManage, secretStoreAvailable, a
   </Card>;
 }
 
+type TokenAuditSettledResult =
+  | {queryKey: string; filter: MCPCallFilter; status: "success"; data: MCPCall[]}
+  | {queryKey: string; filter: MCPCallFilter; status: "error"; error: unknown};
+
+type TokenAuditView = TokenAuditSettledResult | {status: "idle"} | {status: "loading"};
+
+export function tokenAuditViewForQuery(queryKey: string, loading: boolean, result?: TokenAuditSettledResult): TokenAuditView {
+  if (loading) {return {status: "loading"};}
+  return result?.queryKey === queryKey ? result : {status: "idle"};
+}
+
 function TokenPanel({organization, workspace, owner, currentActorID, l}: {organization: string; workspace: Workspace; owner: boolean; currentActorID?: string; l: Labels}) {
   const [tokens, setTokens] = React.useState<AccessToken[]>([]);
   const [name, setName] = React.useState("");
@@ -1816,14 +1843,49 @@ function TokenPanel({organization, workspace, owner, currentActorID, l}: {organi
   const [confirmAdminRotate, setConfirmAdminRotate] = React.useState(false);
   const [rotateDays, setRotateDays] = React.useState(30);
   const [rotateGrace, setRotateGrace] = React.useState(60);
-  const [calls, setCalls] = React.useState<MCPCall[]>([]);
   const [callFilter, setCallFilter] = React.useState<MCPCallFilter>({limit: 100});
-  const [auditLoaded, setAuditLoaded] = React.useState(false);
-  const loadAudit = React.useCallback((signal?: AbortSignal) => {
-    Backend.mcpCalls(organization, workspace.id, callFilter, signal).then((items) => {if (!signal?.aborted) {setCalls(items); setAuditLoaded(true); setError(null);}}).catch((reason) => {if (!signal?.aborted) {setError(reason);}});
+  const [auditResult, setAuditResult] = React.useState<TokenAuditSettledResult>();
+  const [auditLoading, setAuditLoading] = React.useState(false);
+  const auditController = React.useRef<AbortController | undefined>(undefined);
+  const auditQueryKey = JSON.stringify([organization, workspace.id, callFilter.tool ?? "", callFilter.outcome ?? "", callFilter.limit ?? 100]);
+  const auditView = tokenAuditViewForQuery(auditQueryKey, auditLoading, auditResult);
+  React.useEffect(() => {
+    setAuditResult(undefined);
+    setAuditLoading(false);
+    return () => {
+      auditController.current?.abort();
+      auditController.current = undefined;
+    };
+  }, [organization, workspace.id]);
+  const loadAudit = React.useCallback(() => {
+    auditController.current?.abort();
+    const controller = new AbortController();
+    auditController.current = controller;
+    const filterSnapshot: MCPCallFilter = {
+      ...(callFilter.tool ? {tool: callFilter.tool} : {}),
+      ...(callFilter.outcome ? {outcome: callFilter.outcome} : {}),
+      limit: callFilter.limit ?? 100,
+    };
+    const queryKey = JSON.stringify([organization, workspace.id, filterSnapshot.tool ?? "", filterSnapshot.outcome ?? "", filterSnapshot.limit]);
+    setAuditLoading(true);
+    Backend.mcpCalls(organization, workspace.id, filterSnapshot, controller.signal).then((items) => {
+      if (!controller.signal.aborted && auditController.current === controller) {
+        setAuditResult({queryKey, filter: filterSnapshot, status: "success", data: items});
+      }
+    }).catch((reason) => {
+      if (!controller.signal.aborted && auditController.current === controller) {
+        setAuditResult({queryKey, filter: filterSnapshot, status: "error", error: reason});
+      }
+    }).finally(() => {
+      if (auditController.current === controller) {
+        auditController.current = undefined;
+        setAuditLoading(false);
+      }
+    });
   }, [organization, workspace.id, callFilter]);
   const exportAudit = () => {
-    const blob = new Blob([JSON.stringify({filter: callFilter, calls}, null, 2)], {type: "application/json"});
+    if (auditLoading || auditResult?.status !== "success" || auditResult.queryKey !== auditQueryKey) {return;}
+    const blob = new Blob([JSON.stringify({filter: auditResult.filter, calls: auditResult.data}, null, 2)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
     const anchor = globalThis.document?.createElement("a");
     if (!anchor) {return;}
@@ -1934,11 +1996,12 @@ function TokenPanel({organization, workspace, owner, currentActorID, l}: {organi
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Tool", "工具")}<input className={`${selectClass} w-36`} value={callFilter.tool ?? ""} disabled={busy} onChange={(event) => setCallFilter((previous) => ({...previous, tool: event.target.value || undefined}))} placeholder="task.create" /></label>
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Outcome", "结果")}<select className={`${selectClass} w-28`} value={callFilter.outcome ?? ""} disabled={busy} onChange={(event) => setCallFilter((previous) => ({...previous, outcome: (event.target.value || undefined) as MCPCallFilter["outcome"]}))}><option value="">{l("All", "全部")}</option><option value="ok">ok</option><option value="error">error</option><option value="started">started</option></select></label>
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Rows", "条数")}<input className={`${selectClass} w-20`} type="number" min={1} max={500} value={callFilter.limit ?? 100} disabled={busy} onChange={(event) => setCallFilter((previous) => ({...previous, limit: Number(event.target.value)}))} /></label>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => loadAudit()}>{l("Load audit", "加载审计")}</Button>
-          <Button size="sm" variant="outline" disabled={busy || !auditLoaded} onClick={exportAudit}>{l("Export JSON", "导出 JSON")}</Button>
+          <Button size="sm" variant="outline" disabled={busy || auditLoading} onClick={() => loadAudit()}>{l("Load audit", "加载审计")}</Button>
+          <Button size="sm" variant="outline" disabled={busy || auditView.status !== "success"} onClick={exportAudit}>{l("Export JSON", "导出 JSON")}</Button>
         </div>
         <p className="text-[11px] text-muted-foreground">{l("Audit export contains metadata only; token secrets and message content are never included.", "审计导出仅含元数据，不包含令牌密钥或消息正文。")}</p>
-        {auditLoaded && (calls.length === 0 ? <p className="text-xs text-muted-foreground">{l("No matching MCP calls.", "没有匹配的 MCP 调用。")}</p> : <div className="max-h-48 space-y-1 overflow-auto">{calls.map((call) => <div key={call.sequence} className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-[11px]"><span className="font-mono text-muted-foreground">#{call.sequence}</span><span>{call.tool}</span><Badge variant="outline">{call.outcome}</Badge>{call.error_code && <span className="font-mono text-destructive">{call.error_code}</span>}<span className="ml-auto text-muted-foreground">{formatTime(call.created_at)}</span></div>)}</div>)}
+        {auditView.status === "error" && <ErrorNotice error={auditView.error} l={l} retry={() => loadAudit()} />}
+        {auditView.status === "loading" ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading MCP audit…", "正在加载 MCP 审计…")}</p> : auditView.status === "success" && (auditView.data.length === 0 ? <p className="text-xs text-muted-foreground">{l("No matching MCP calls.", "没有匹配的 MCP 调用。")}</p> : <div className="max-h-48 space-y-1 overflow-auto">{auditView.data.map((call) => <div key={call.sequence} className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-[11px]"><span className="font-mono text-muted-foreground">#{call.sequence}</span><span>{call.tool}</span><Badge variant="outline">{call.outcome}</Badge>{call.error_code && <span className="font-mono text-destructive">{call.error_code}</span>}<span className="ml-auto text-muted-foreground">{formatTime(call.created_at)}</span></div>)}</div>)}
       </div>}
     </CardContent>
   </Card>;

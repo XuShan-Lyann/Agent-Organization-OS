@@ -208,8 +208,30 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    region), and never follows the pointer URL or implicitly acknowledges or
    performs a task action. Seven new named regressions and 136/136 Web tests,
    typecheck/lint, isolated production/fixture builds and the expanded
-   three-viewport test compilation passed (§3.57). Actual new DOM assertions
-   still require candidate CI. Physical devices and screen readers remain open).
+   three-viewport test compilation passed (§3.57), and pushing `8d74c9b1`
+   to `agent-organization-os/main` verified all four same-SHA workflows
+   (`Build` `47623248277`, `sdk-conformance` `47623248156`, `Command Center
+   browser acceptance` `47623248130` including `?staleDelivery=1`, and
+   `dependency-audit` `47623248191`) with `openagent.release-metadata/v2`
+   `metadata_consistent: true` (`artifact_contents_verified: false`). The installable Web/PWA
+   shell now retains the keyboard-focusable single-offer action through pending
+   and settled states, announces installation/copy/device-network feedback in
+   persistent live regions, and exposes an accessible install guide and
+   44-pixel phone address field. Three new named tests (139/139 Web tests in
+   total), typecheck/lint and isolated production/fixture builds passed.
+   `TokenPanel` MCP audit reads/exports are now bound to the loaded filter
+   snapshot via `tokenAuditViewForQuery` with `AbortController` and polite
+   loading announcements, and `CapabilityDiagnosticsPanel` aborts in-flight
+   conflict checks on unmount or scope change with polite status announcements
+   (two new regressions, **141/141** Web tests, typecheck/lint, isolated
+   production/fixture builds, `browsertest` compile/vet, and host asset tests
+   pass; `docs/testing.md` §3.59).
+   The existing matrix now renders the production shell with `appShell=1`
+   and synthetic offer/clipboard/connectivity behavior. The local rendered
+   attempt again failed before DOM assertions during Chromium navigation or
+   viewport initialization, and the unchanged evidence parser rejected it
+   (§3.58). New rendered assertions still require matching candidate CI.
+   Actual OS installation, physical devices and screen readers remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).

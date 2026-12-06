@@ -533,6 +533,16 @@ The dedicated Command Center Web App entry (`/command-center/app`) uses the exis
 
 The Web App increment passed six dedicated frontend tests, TypeScript, ESLint and production build, the static manifest MIME test and the embedded asset/SPA-route test. The production build was checked for the dedicated chunk, manifest and both launcher icons. Installing from a real browser on a desktop or mobile operating system remains a manual acceptance step; this is not a native OS package.
 
+The application shell now exposes the existing install controller through a
+stable keyboard-focusable action and persistent installation, copy and network
+live regions. Consumed offers remain `aria-disabled` and cannot be invoked
+again; accessible install-guide disclosure and the 44-pixel read-only address
+field preserve manual link sharing. Three additional named shell regressions
+extend the dedicated client suite to nine tests, with no session, authorization,
+schema or API changes. The existing rendered three-viewport fixture also uses
+the production shell with synthetic browser and clipboard behavior; actual OS
+installation and assistive-technology acceptance remain separate release gates.
+
 An enabled local Beego host was started with isolated SQLite databases and a synthetic password account. A rendered browser smoke check verified the real session, the switch from demo mode to live records, personal organization creation, workspace/project/task record creation, the event timeline, the workspace budget reservation and the subscription poll/ack cycle. That check exposed a layout defect: custom footer HTML supplied an image with only a `height` attribute, which Tailwind's `img {height:auto}` stretched across the page and over the workbench. The footer image is now constrained with `#footer img {max-height:24px;width:auto}`; the rebuilt page was re-checked visually and the workbench content is no longer covered. The live-update toggle and the new message panel were not exercised in that browser run; their path, frame parsing, invalid-frame close behavior and real Beego upgrade/message routes are covered by the Node and Go tests. A second enabled-host run mounted an in-process harness fixture through the internal claim/start contract, leaving execution routes outside the host allowlist. The rendered browser then exercised request-cancel, force-cancel, take-control and release-control on two running tasks; each transition appeared in the workbench and produced versioned audit events. Temporary fixture helpers, the browser session and the host process were removed after the check.
 
 ## Phase 6: benchmark and ecosystem

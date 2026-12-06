@@ -8,6 +8,8 @@ import i18next from "i18next";
 import {initReactI18next} from "react-i18next";
 import "../src/index.css";
 import CommandCenterPage from "../src/pages/CommandCenterPage";
+import {CommandCenterAppShell} from "../src/lib/command-center-app-shell";
+import {commandCenterLaunchURL, createInstallPromptController} from "../src/lib/command-center-app";
 import {createReadOnlyFixtureFetch} from "./command-center-responsive-fixture";
 
 function installReadOnlyFixture() {
@@ -30,10 +32,42 @@ function PreviewFrame() {
   </main>;
 }
 
+// Exercise the production application shell without invoking the browser's
+// real installation, clipboard, connectivity or sign-out mechanisms.
+function FixtureAppShell({children}: {children: React.ReactNode}) {
+  const [fixture] = React.useState(() => {
+    const controller = createInstallPromptController();
+    let dismiss = () => {};
+    const userChoice = new Promise<{outcome: "dismissed"}>((resolve) => {dismiss = () => resolve({outcome: "dismissed"});});
+    controller.capture({preventDefault() {}, prompt: async () => {window.dispatchEvent(new Event("fixture-install-prompted"));}, userChoice});
+    return {controller, dismiss};
+  });
+  const [online, setOnline] = React.useState(true);
+  const copyAttempts = React.useRef(0);
+  const status = React.useSyncExternalStore(fixture.controller.subscribe, fixture.controller.getSnapshot);
+  React.useLayoutEffect(() => {
+    const offline = () => setOnline(false);
+    const connected = () => setOnline(true);
+    window.addEventListener("fixture-install-dismissed", fixture.dismiss);
+    window.addEventListener("fixture-network-offline", offline);
+    window.addEventListener("fixture-network-online", connected);
+    return () => {
+      window.removeEventListener("fixture-install-dismissed", fixture.dismiss);
+      window.removeEventListener("fixture-network-offline", offline);
+      window.removeEventListener("fixture-network-online", connected);
+    };
+  }, [fixture]);
+  return <CommandCenterAppShell online={online} standalone={false} secure={true} installStatus={status} launchURL={commandCenterLaunchURL(location.origin)} accountName="Fixture reader" onInstall={() => {void fixture.controller.request();}} onCopyAddress={async (address) => {
+    copyAttempts.current += 1;
+    if (address !== commandCenterLaunchURL(location.origin) || copyAttempts.current === 1) {throw new Error("Fixture clipboard unavailable");}
+  }} l={(english) => english}>{children}</CommandCenterAppShell>;
+}
+
 const root = createRoot(document.getElementById("root")!);
-if (new URLSearchParams(location.search).has("preview")) {
+const previewFlags = new URLSearchParams(location.search);
+if (previewFlags.has("preview")) {
   installReadOnlyFixture();
-  void i18next.use(initReactI18next).init({lng: "en", fallbackLng: "en", resources: {en: {translation: {}}}}).then(() => root.render(<div className="min-w-0 bg-background p-3 text-foreground sm:p-5"><CommandCenterPage /></div>));
+  void i18next.use(initReactI18next).init({lng: "en", fallbackLng: "en", resources: {en: {translation: {}}}}).then(() => root.render(previewFlags.has("appShell") ? <FixtureAppShell><CommandCenterPage /></FixtureAppShell> : <div className="min-w-0 bg-background p-3 text-foreground sm:p-5"><CommandCenterPage /></div>));
 } else {
   root.render(<PreviewFrame />);
 }

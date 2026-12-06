@@ -58,7 +58,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(output)))
 	defer server.Close()
-	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1&staleNotification=1&staleDelivery=1"
+	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&appShell=1&staleAttention=1&staleNotification=1&staleDelivery=1"
 	client := &http.Client{Timeout: 3 * time.Second}
 	response, err := client.Get(fixtureURL)
 	if err != nil {
@@ -117,6 +117,8 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 				if width < 640 {
 					check(`Array.from(document.querySelectorAll('[data-command-center] button')).filter(b => b.getClientRects().length).every(b => b.getBoundingClientRect().height >= 44)`)
 					check(`Array.from(document.querySelectorAll('[data-command-center] input:not([type=checkbox]):not([type=radio]), [data-command-center] select')).filter(e => e.getClientRects().length).every(e => parseFloat(getComputedStyle(e).fontSize) >= 16)`)
+					check(`Array.from(document.querySelectorAll('[data-command-center-app-shell] button, [data-command-center-app-shell] a.inline-flex')).filter(b => b.getClientRects().length).every(b => b.getBoundingClientRect().height >= 44)`)
+					check(`Array.from(document.querySelectorAll('[data-command-center-app-shell] > div > section input')).filter(e => e.getClientRects().length).every(e => e.getBoundingClientRect().height >= 44 && parseFloat(getComputedStyle(e).fontSize) >= 16)`)
 				}
 			}
 			run(chromedp.EmulateViewport(width, 900))
@@ -132,6 +134,57 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 				}
 				return nil
 			}))
+			// Use the production PWA shell with a synthetic browser offer. Its
+			// stable action/live regions must survive prompting and dismissal;
+			// no real browser install, clipboard or account operation is used.
+			const appInstall = `[data-command-center-app-shell] > div > section button[aria-disabled]`
+			const appGuide = `[data-command-center-app-shell] > div > section button[aria-controls]`
+			const appCopy = `[data-command-center-app-shell] > div > section button[aria-describedby]:not([aria-disabled])`
+			const appAddress = `[data-command-center-app-shell] > div > section input[readonly]`
+			const appNetwork = `[data-command-center-app-shell] > div > div[role="status"]`
+			run(chromedp.WaitVisible(appInstall, chromedp.ByQuery))
+			var appProbeInstalled bool
+			run(chromedp.Evaluate(`(() => {
+				window.fixtureInstallAction = document.querySelector('`+appInstall+`');
+				window.fixtureInstallStatus = document.getElementById(window.fixtureInstallAction.getAttribute('aria-describedby'));
+				window.fixtureNetworkStatus = document.querySelector('`+appNetwork+`');
+				window.fixtureCopyStatus = document.getElementById(document.querySelector('`+appCopy+`').getAttribute('aria-describedby'));
+				window.fixtureInstallRequests = 0;
+				window.addEventListener('fixture-install-prompted', () => window.fixtureInstallRequests++);
+				return true;
+			})()`, &appProbeInstalled))
+			check(`window.fixtureInstallAction.getAttribute('aria-disabled') === 'false' && window.fixtureInstallStatus.getAttribute('role') === 'status' && window.fixtureInstallStatus.getAttribute('aria-live') === 'polite'`)
+			run(chromedp.Focus(appInstall, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`window.fixtureInstallStatus.textContent === 'Waiting for the browser…' && window.fixtureInstallAction.getAttribute('aria-disabled') === 'true'`)
+			check(`document.querySelector('` + appInstall + `') === window.fixtureInstallAction && document.activeElement === window.fixtureInstallAction && !window.fixtureInstallAction.disabled && window.fixtureInstallRequests === 1`)
+			run(chromedp.KeyEvent(kb.Enter))
+			var appFixtureEvent bool
+			run(chromedp.Evaluate(`window.dispatchEvent(new Event('fixture-install-dismissed'))`, &appFixtureEvent))
+			wait(`window.fixtureInstallStatus.textContent === 'Installation dismissed'`)
+			check(`document.querySelector('` + appInstall + `') === window.fixtureInstallAction && document.getElementById(window.fixtureInstallAction.getAttribute('aria-describedby')) === window.fixtureInstallStatus && document.activeElement === window.fixtureInstallAction && window.fixtureInstallRequests === 1`)
+			run(chromedp.Evaluate(`window.dispatchEvent(new Event('fixture-network-offline'))`, &appFixtureEvent))
+			wait(`window.fixtureNetworkStatus.textContent.includes('Device is offline.')`)
+			check(`document.querySelector('` + appNetwork + `') === window.fixtureNetworkStatus && document.activeElement === window.fixtureInstallAction`)
+			run(chromedp.Evaluate(`window.dispatchEvent(new Event('fixture-network-online'))`, &appFixtureEvent))
+			wait(`window.fixtureNetworkStatus.textContent.includes('Server availability is checked separately.')`)
+			run(chromedp.KeyEvent(kb.Tab))
+			wait(`document.activeElement === document.querySelector('` + appGuide + `')`)
+			run(chromedp.KeyEvent(kb.Enter))
+			wait(`(() => {const button = document.querySelector('` + appGuide + `'); return button.getAttribute('aria-expanded') === 'true' && !document.getElementById(button.getAttribute('aria-controls')).hidden;})()`)
+			run(chromedp.KeyEvent(kb.Tab))
+			wait(`document.activeElement === document.querySelector('` + appCopy + `')`)
+			run(chromedp.KeyEvent(kb.Enter))
+			wait(`window.fixtureCopyStatus.textContent.includes('Clipboard unavailable.')`)
+			check(`document.getElementById(document.querySelector('` + appCopy + `').getAttribute('aria-describedby')) === window.fixtureCopyStatus && document.activeElement === document.querySelector('` + appCopy + `')`)
+			run(chromedp.KeyEvent(kb.Tab))
+			wait(`document.activeElement === document.querySelector('` + appAddress + `')`)
+			check(`(() => {const input = document.querySelector('` + appAddress + `'); return input.readOnly && input.value === location.origin + '/command-center/app' && input.selectionStart === 0 && input.selectionEnd === input.value.length;})()`)
+			checkLayout()
+			run(chromedp.Focus(appCopy, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`window.fixtureCopyStatus.textContent === 'App link copied.'`)
+			check(`document.getElementById(document.querySelector('` + appCopy + `').getAttribute('aria-describedby')) === window.fixtureCopyStatus && document.activeElement === document.querySelector('` + appCopy + `')`)
+			run(chromedp.Focus(appGuide, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`(() => {const button = document.querySelector('` + appGuide + `'); return button.getAttribute('aria-expanded') === 'false' && document.getElementById(button.getAttribute('aria-controls')).hidden;})()`)
 			run(chromedp.WaitVisible(`[data-command-center] > header button:nth-of-type(2)`, chromedp.ByQuery))
 			run(chromedp.Click(`[data-command-center] > header button:nth-of-type(2)`, chromedp.ByQuery))
 			wait(`!!document.querySelector('nav[aria-label="Project sections"]')`)

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import React from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import {createServer} from "vite";
 import {commandCenterAppPath, commandCenterManifest, commandCenterAppPresentation, commandCenterLaunchURL, commandCenterInstallPrompt, createInstallPromptController, isCommandCenterAppPath, isStandaloneDisplay, registerCommandCenterInstallEvents, syncCommandCenterAppMetadata} from "../src/lib/command-center-app.ts";
 
 test("app path and shared address are fixed and contain no session or project data", () => {
@@ -114,4 +117,91 @@ test("only the dedicated route captures browser installation events", () => {
   assert.equal(isStandaloneDisplay({matchMedia: () => ({matches: true}), navigator: {}}), true);
   assert.equal(isStandaloneDisplay({matchMedia: () => ({matches: false}), navigator: {standalone: true}}), true);
   assert.equal(isStandaloneDisplay({matchMedia: () => ({matches: false}), navigator: {}}), false);
+});
+
+const fixtureShellProps = {
+  online: true, standalone: false, secure: true, installStatus: "ready",
+  launchURL: "https://fixture.invalid/command-center/app", accountName: "Fixture reader",
+  onInstall: () => {}, onCopyAddress: async () => {}, onSignOut: () => {}, l: (english) => english,
+};
+const shellButton = (html, text) => [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0]).find((button) => button.includes(`>${text}</button>`));
+const tagAttribute = (markup, name) => markup?.match(new RegExp(`\\b${name}="([^"]+)"`))?.[1];
+const booleanDisabled = /\sdisabled(?:=""|(?=[\s>]))/;
+
+test("PWA shell keeps the browser install action focusable through a single offer and announces its outcome", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {CommandCenterAppShell} = await server.ssrLoadModule("/src/lib/command-center-app-shell.tsx");
+    const render = (props) => renderToStaticMarkup(React.createElement(CommandCenterAppShell, {...fixtureShellProps, ...props}, React.createElement("main", null, React.createElement("h1", null, "Command Center"))));
+    for (const [status, label] of [["ready", "Ready to install"], ["prompting", "Waiting for the browser…"], ["accepted", "Installation accepted by browser"], ["dismissed", "Installation dismissed"], ["installed", "Installed"], ["failed", "Use the browser install menu"]]) {
+      const html = render({installStatus: status});
+      const action = shellButton(html, "Install app");
+      assert.ok(action, `install action disappeared for ${status}`);
+      assert.match(action, /type="button"/);
+      assert.equal(tagAttribute(action, "aria-disabled"), status === "ready" ? "false" : "true");
+      assert.doesNotMatch(action, booleanDisabled, "a consumed prompt must not remove keyboard focus from the button");
+      const statusID = tagAttribute(action, "aria-describedby");
+      assert.ok(statusID);
+      const region = [...html.matchAll(/<span\b[^>]*>[^<]*<\/span>/g)].map((match) => match[0]).find((markup) => tagAttribute(markup, "id") === statusID);
+      assert.ok(region);
+      assert.match(region, /role="status"/);
+      assert.match(region, /aria-live="polite"/);
+      assert.match(region, /aria-atomic="true"/);
+      assert.ok(region.includes(`>${label}</span>`));
+    }
+    assert.equal(shellButton(render({installStatus: "unavailable"}), "Install app"), undefined);
+    assert.equal(shellButton(render({secure: false}), "Install app"), undefined);
+    assert.equal(tagAttribute(shellButton(render({standalone: true, installStatus: "installed"}), "Install app"), "aria-disabled"), "true");
+  } finally {await server.close();}
+});
+
+test("PWA shell discloses a labeled read-only address and exposes persistent network and copy status regions", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {CommandCenterAppShell} = await server.ssrLoadModule("/src/lib/command-center-app-shell.tsx");
+    const render = (online) => renderToStaticMarkup(React.createElement(CommandCenterAppShell, {...fixtureShellProps, online}, React.createElement("main", null, React.createElement("h1", null, "Command Center"))));
+    const html = render(false);
+    const guide = shellButton(html, "Install options");
+    assert.match(guide, /aria-expanded="false"/);
+    const guideID = tagAttribute(guide, "aria-controls");
+    assert.ok(guideID);
+    const controlled = [...html.matchAll(/<div\b[^>]*>/g)].map((match) => match[0]).find((markup) => tagAttribute(markup, "id") === guideID);
+    assert.match(controlled, /\shidden(?:=""|(?=[\s>]))/);
+    assert.match(html, /<label\b[^>]*>App address<input\b[^>]*readonly=""[^>]*>/i);
+    const input = html.match(/<input\b[^>]*>/)?.[0];
+    assert.equal(tagAttribute(input, "value"), fixtureShellProps.launchURL);
+    assert.match(input, /\bh-11\b/);
+    assert.match(input, /\btext-base\b/);
+    const copy = shellButton(html, "Copy app link");
+    const copyID = tagAttribute(copy, "aria-describedby");
+    assert.ok(copyID);
+    const copyRegion = [...html.matchAll(/<p\b[^>]*>[^<]*<\/p>/g)].map((match) => match[0]).find((markup) => tagAttribute(markup, "id") === copyID);
+    assert.ok(copyRegion);
+    assert.match(copyRegion, /role="status"/);
+    assert.match(copyRegion, /aria-live="polite"/);
+    assert.match(copyRegion, /aria-atomic="true"/);
+    for (const markup of [html, render(true)]) {
+      const network = [...markup.matchAll(/<div\b[^>]*>[^<]*<\/div>/g)].map((match) => match[0]).find((region) => region.includes("Device is offline.") || region.includes("Device network connection is available."));
+      assert.ok(network);
+      assert.match(network, /role="status"/);
+      assert.match(network, /aria-live="polite"/);
+      assert.match(network, /aria-atomic="true"/);
+    }
+    assert.match(render(true), /Device network connection is available\. Server availability is checked separately\./);
+    assert.match(html, /No project or session records are saved for offline use/);
+    assert.equal([...html.matchAll(/<h([1-6])\b/g)].map((match) => match[1])[0], "1", "the install section must not precede the workbench h1 with an orphan h2");
+    for (const icon of [...html.matchAll(/<svg\b[^>]*>/g)]) {assert.match(icon[0], /aria-hidden="true"/);}
+  } finally {await server.close();}
+});
+
+test("PWA shell remains a presentation of the existing install controller and fixed application address", () => {
+  const page = readFileSync(new URL("../src/pages/CommandCenterAppPage.tsx", import.meta.url), "utf8");
+  const shell = readFileSync(new URL("../src/lib/command-center-app-shell.tsx", import.meta.url), "utf8");
+  assert.match(page, /commandCenterLaunchURL\(location\.origin\)/);
+  assert.match(page, /<CommandCenterAppShell\b/);
+  assert.match(page, /onInstall=\{\(\) => \{void commandCenterInstallPrompt\.request\(\);\}\}/);
+  assert.match(page, /<CommandCenterPage\s*\/>/);
+  assert.match(shell, /if \(canInstall\) \{onInstall\(\);\}/);
+  assert.match(shell, /await onCopyAddress\(launchURL\)/);
+  assert.doesNotMatch(shell, /\bfetch\(|localStorage|sessionStorage|\.prompt\(|serviceWorker/);
 });
