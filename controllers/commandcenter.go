@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/beego/beego/logs"
 	"github.com/gorilla/websocket"
@@ -39,6 +40,7 @@ var (
 	commandCenterMCPHandler     http.Handler
 	commandCenterWebhookHandler http.Handler
 	commandCenterA2AHandler     http.Handler
+	commandCenterStopRecovery   func()
 )
 
 type commandCenterSessionKey struct{}
@@ -87,10 +89,15 @@ func InitCommandCenter() error {
 	commandCenterMCPHandler = commandcenter.NewMCPHandler(store)
 	commandCenterWebhookHandler = commandcenter.NewWebhookHandler(store)
 	commandCenterA2AHandler = commandcenter.NewA2AHandler(store)
+	commandCenterStopRecovery = store.StartAutoRecovery(context.Background(), 15*time.Second)
 	return nil
 }
 
 func CloseCommandCenter() error {
+	if commandCenterStopRecovery != nil {
+		commandCenterStopRecovery()
+		commandCenterStopRecovery = nil
+	}
 	if commandCenterStore != nil {
 		return commandCenterStore.Close()
 	}

@@ -1305,6 +1305,13 @@ func (s *Store) SubmitResult(ctx context.Context, p Principal, key, project, id 
 		if err := checkAgentSubmitRoleInTx(ctx, tx, p.TenantID, project, p.ActorID, in.Evidence); err != nil {
 			return err
 		}
+		workspace, err := projectWorkspace(ctx, tx, p, project)
+		if err != nil {
+			return err
+		}
+		if err := evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionArtifactPublish, PolicyEvalContext{BudgetCents: t.Budget}); err != nil {
+			return err
+		}
 		if err := s.settleTaskBudget(ctx, tx, p, *t, in.Usage); err != nil {
 			return err
 		}

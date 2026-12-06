@@ -17,6 +17,7 @@ const (
 	PolicyActionAdapterRegister = "adapter.register"
 	PolicyActionExecutionStart  = "execution.start"
 	PolicyActionWebhookDeliver  = "webhook.deliver"
+	PolicyActionArtifactPublish = "artifact.publish"
 
 	PolicyEffectAllow = "allow"
 	PolicyEffectDeny  = "deny"
@@ -136,7 +137,7 @@ func normalizeTenantPolicyInput(in NewTenantPolicy) (NewTenantPolicy, string, er
 		return NewTenantPolicy{}, "", ErrInvalid
 	}
 	switch in.Action {
-	case PolicyActionAll, PolicyActionTaskCreate, PolicyActionAdapterRegister, PolicyActionExecutionStart, PolicyActionWebhookDeliver:
+	case PolicyActionAll, PolicyActionTaskCreate, PolicyActionAdapterRegister, PolicyActionExecutionStart, PolicyActionWebhookDeliver, PolicyActionArtifactPublish:
 	default:
 		return NewTenantPolicy{}, "", ErrInvalid
 	}

@@ -90,6 +90,13 @@ func (s *Store) AttachArtifactContent(ctx context.Context, p Principal, key, pro
 		if t.State == Cancelled || t.State == Rejected || t.State == FailedTerminal {
 			return zero, ErrLifecycle
 		}
+		workspace, err := projectWorkspace(ctx, tx, p, project)
+		if err != nil {
+			return zero, err
+		}
+		if err := evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionArtifactPublish, PolicyEvalContext{BudgetCents: t.Budget, SkipRate: true}); err != nil {
+			return zero, err
+		}
 		created := s.now().Unix()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cc_artifact_content(tenant_id,project_id,task_id,version,hash,size,content_type,content,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, p.TenantID, project, task, version, in.Hash, len(in.Content), "application/octet-stream", in.Content, created); err != nil {
 			return zero, err

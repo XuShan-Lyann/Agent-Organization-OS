@@ -9,6 +9,7 @@ made after that baseline. Numbers are never reused.
 | [0033](0033-control-plane-benchmark.md) | Benchmark the control plane with a deterministic harness | Accepted |
 | [0034](0034-source-distributed-ecosystem-artifacts.md) | Keep ecosystem artifacts source-distributed and reviewable | Accepted |
 | [0035](0035-model-connection-benchmark.md) | Benchmark model connections with a protocol-faithful loopback | Accepted |
+| [0036](0036-web-pwa-delivery-scope.md) | Deliver Web/PWA as the primary v1 interactive surface with shared APIs and delivery skeletons | Accepted |
 
 ## Format
 

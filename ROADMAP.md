@@ -15,7 +15,7 @@ status and test evidence live in
 | 2 | Local and SSH runtimes | Core implemented and tested — local cancellation, revocation termination for agents/adapters/verifier checks/roles (FR-052), SSH contract, CLI health and subscription quotas (v24–v25), cross-runtime identity binding/switching (v26); OS-level CLI isolation and live provider/SSH acceptance remain open |
 | 3 | Command Center and collaboration | Done — web workbench (including dynamic role CRUD/binding, `max_rounds` 1–100, irreversible cascade-cancel warning), realtime stream, messages, review, takeover, deliverables, dynamic roles (v30) |
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
-| 5 | Three surfaces and observability | Protocol/API complete — replay, OTLP, metrics, attention, delivery, remote connector; native shells and real-device rendering remain release gates |
+| 5 | Three surfaces and observability | Protocol/API complete — replay, OTLP, metrics, attention, delivery, remote connector; v1 Web/PWA delivery scope documented in [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) (`clients/desktop` and `clients/mobile` retained as shared-API skeletons); real-device rendering remains a release gate |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
 | 7 | Agent Organization OS | Source & unit-test complete (schema v35) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), read-only IDE multi-panel workbench (FR-005), plus diagnostics A/B/C/D; remote `-race`/browser CI on new candidate, OS/SSH isolation and live-provider evaluation remain release gates |
 
@@ -137,7 +137,7 @@ and excluding autonomous privilege/budget/prompt mutation.
 
 ## Near-term release gates
 
-1. Native desktop/mobile shells or a documented decision to ship Web/PWA only.
+1. **Resolved for v1 by [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)**: v1 ships **Web/PWA as the sole interactive UI surface** sharing `/v1/` APIs and permission model; `clients/desktop` and `clients/mobile` remain lightweight TypeScript delivery/deep-link client skeletons (`2/2` + `tsc` each) rather than packaged native wrappers. Packaged native shells require a superseding ADR.
 2. Real-device responsive and accessibility checks for replay, attention,
    observability and device panels (SSR DOM landmark/ARIA/keyboard contract
    checks exist in `web/tests/command-center-a11y.test.mjs`; the Phase 5

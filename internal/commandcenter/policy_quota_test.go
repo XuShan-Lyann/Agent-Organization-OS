@@ -4,9 +4,13 @@
 package commandcenter
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -276,4 +280,278 @@ func TestTenantPolicyWebhookDeliverDenyRateLimitAndIdempotentReplay(t *testing.T
 	if len(msgs) != 2 {
 		t.Fatalf("expected exactly 2 committed messages, got %d", len(msgs))
 	}
+}
+
+func TestTenantPolicyArtifactPublishDenyBudgetAndRateLimit(t *testing.T) {
+	s := setup(t)
+	now := time.Unix(1_700_000_000, 0)
+	s.now = func() time.Time { return now }
+
+	body1 := []byte("artifact payload one")
+	sum1 := sha256.Sum256(body1)
+	hash1 := hex.EncodeToString(sum1[:])
+	body2 := []byte("artifact payload two")
+	sum2 := sha256.Sum256(body2)
+	hash2 := hex.EncodeToString(sum2[:])
+	body3 := []byte("artifact payload three")
+	sum3 := sha256.Sum256(body3)
+	hash3 := hex.EncodeToString(sum3[:])
+
+	pol, err := s.UpsertTenantPolicy(ctx, operator, "pol-art-rate", NewTenantPolicy{
+		ID:               "pol-art-rate",
+		WorkspaceID:      DefaultWorkspace,
+		Action:           PolicyActionArtifactPublish,
+		Effect:           PolicyEffectAllow,
+		MaxBudgetCents:   10,
+		MaxRatePerMinute: 1,
+	})
+	if err != nil || pol.Action != PolicyActionArtifactPublish {
+		t.Fatalf("UpsertTenantPolicy(artifact.publish) err=%v pol=%+v", err, pol)
+	}
+
+	t1 := mustTask(t)(s.CreateTask(ctx, operator, "c-art-1", "demo", NewTask{
+		ID: "t-art-1", Title: "T1", Objective: "obj", Acceptance: "acc", Budget: 10,
+	}))
+	r1 := start(t, s, t1)
+	sub1, err := s.SubmitResult(ctx, mock, "sub-art-1", "demo", t1.ID, Result{
+		LeaseCommand: LeaseCommand{Version: r1.Version, LeaseID: r1.LeaseID},
+		ArtifactHash: hash1,
+		Evidence:     "ready for review",
+		Usage:        2,
+	})
+	if err != nil {
+		t.Fatalf("first SubmitResult err=%v", err)
+	}
+	// Idempotent replay of SubmitResult must not burn artifact.publish rate quota.
+	if _, err := s.SubmitResult(ctx, mock, "sub-art-1", "demo", t1.ID, Result{
+		LeaseCommand: LeaseCommand{Version: r1.Version, LeaseID: r1.LeaseID},
+		ArtifactHash: hash1,
+		Evidence:     "ready for review",
+		Usage:        2,
+	}); err != nil {
+		t.Fatalf("idempotent replay SubmitResult err=%v", err)
+	}
+	// Matching AttachArtifactContent in the same publish window uses SkipRate so it succeeds.
+	if _, err := s.AttachArtifactContent(ctx, mock, "att-art-1", "demo", t1.ID, sub1.ArtifactVersion, ArtifactContentUpload{
+		Hash: hash1, Content: body1,
+	}); err != nil {
+		t.Fatalf("AttachArtifactContent err=%v", err)
+	}
+
+	// Second distinct artifact publish in the same minute window is denied by MaxRatePerMinute=1.
+	t2 := mustTask(t)(s.CreateTask(ctx, operator, "c-art-2", "demo", NewTask{
+		ID: "t-art-2", Title: "T2", Objective: "obj", Acceptance: "acc", Budget: 10,
+	}))
+	c2 := mustTask(t)(s.Claim(ctx, mock, "claim-art-2", "demo", t2.ID, Claim{Version: t2.Version, LeaseSeconds: 300}))
+	r2 := mustTask(t)(s.Start(ctx, mock, "start-art-2", "demo", t2.ID, LeaseCommand{Version: c2.Version, LeaseID: c2.LeaseID}))
+	_, err = s.SubmitResult(ctx, mock, "sub-art-2", "demo", t2.ID, Result{
+		LeaseCommand: LeaseCommand{Version: r2.Version, LeaseID: r2.LeaseID},
+		ArtifactHash: hash2,
+		Evidence:     "blocked by rate limit",
+		Usage:        1,
+	})
+	requireError(t, err, ErrDenied)
+
+	// Next minute window admits t2, while high-budget t3 exceeds MaxBudgetCents=10.
+	now = now.Add(61 * time.Second)
+	sub2, err := s.SubmitResult(ctx, mock, "sub-art-2b", "demo", t2.ID, Result{
+		LeaseCommand: LeaseCommand{Version: r2.Version, LeaseID: r2.LeaseID},
+		ArtifactHash: hash2,
+		Evidence:     "allowed in next window",
+		Usage:        1,
+	})
+	if err != nil {
+		t.Fatalf("SubmitResult in next window err=%v", err)
+	}
+
+	now = now.Add(61 * time.Second)
+	t3 := mustTask(t)(s.CreateTask(ctx, operator, "c-art-3", "demo", NewTask{
+		ID: "t-art-3", Title: "T3", Objective: "obj", Acceptance: "acc", Budget: 25,
+	}))
+	r3 := start(t, s, t3)
+	_, err = s.SubmitResult(ctx, mock, "sub-art-3", "demo", t3.ID, Result{
+		LeaseCommand: LeaseCommand{Version: r3.Version, LeaseID: r3.LeaseID},
+		ArtifactHash: hash3,
+		Evidence:     "exceeds policy budget",
+		Usage:        1,
+	})
+	requireError(t, err, ErrDenied)
+
+	// Explicit deny policy blocks AttachArtifactContent even for an already-submitted artifact.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "pol-art-deny", NewTenantPolicy{
+		ID:          "pol-art-rate",
+		WorkspaceID: DefaultWorkspace,
+		Action:      PolicyActionArtifactPublish,
+		Effect:      PolicyEffectDeny,
+		Version:     pol.Version,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy deny err=%v", err)
+	}
+	_, err = s.AttachArtifactContent(ctx, mock, "att-art-2", "demo", t2.ID, sub2.ArtifactVersion, ArtifactContentUpload{
+		Hash: hash2, Content: body2,
+	})
+	requireError(t, err, ErrDenied)
+}
+
+func TestAutoRecoverySchedulerCooldownRetryableHandoffAndLifecycleSafety(t *testing.T) {
+	s := setup(t)
+	now := time.Unix(1_700_000_000, 0)
+	s.now = func() time.Time { return now }
+
+	// 1. Quota-deferred task whose cooldown has not elapsed must stay untouched;
+	// once deferred_until <= now, ReconcileAutoRecoveryOnce clears deferred_until
+	// while keeping quota_deferred=true for the single-use claim exemption.
+	root := t.TempDir()
+	runtimeHome := filepath.Join(t.TempDir(), "runtime-home")
+	if err := os.MkdirAll(runtimeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	quotaFixture := filepath.Join(root, "quota.json")
+	copyFile(t, filepath.Join("testdata", "cli_fixtures", "quota_exhausted.json"), quotaFixture)
+	adapter, program := registerAndProbeLocalCLI(t, s, "cli-auto-rec", root, runtimeHome, "sub-auto", 2, &CLIAdapterContract{
+		CLIName:                 "codex-cli",
+		LockedVersion:           "1.4.2",
+		OutputProtocol:          CLIOutputProtocolV1,
+		RequireStructuredOutput: true,
+	})
+	tQuota := create(t, s, "q-auto")
+	qRun := start(t, s, tQuota)
+	execRes, err := s.Execute(ctx, mock, "exec-q-auto", "demo", tQuota.ID, ExecutionRequest{
+		Version:   qRun.Version,
+		LeaseID:   qRun.LeaseID,
+		AdapterID: adapter.ID,
+		Argv:      []string{program, "emit-file", quotaFixture},
+	})
+	if err != nil || execRes.ErrorClass != "rate_limit" || execRes.RetryAfter <= now.Unix() {
+		t.Fatalf("Execute quota err=%v res=%+v", err, execRes)
+	}
+	retryAt := execRes.RetryAfter
+	deferred, err := s.DeferTaskOnQuota(ctx, mock, "def-q-auto", "demo", tQuota.ID, QuotaDeferral{
+		LeaseCommand: LeaseCommand{Version: qRun.Version, LeaseID: qRun.LeaseID},
+		AdapterID:    adapter.ID,
+		ErrorClass:   execRes.ErrorClass,
+		RetryAfter:   retryAt,
+	})
+	if err != nil {
+		t.Fatalf("DeferTaskOnQuota: %v", err)
+	}
+
+	// 2. Idempotent failed_retryable task recovers to ready via platform:state-machine
+	// without changing trace_id, reserved budget, or starting executions.
+	tRetry := mustTask(t)(s.CreateTask(ctx, operator, "c-retry-auto", "demo", NewTask{
+		ID: "t-retry-auto", Title: "Retryable", Objective: "obj", Acceptance: "acc", Budget: 10, MaxAttempts: 3, Idempotent: true,
+	}))
+	rRetry := start(t, s, tRetry)
+	failedRetry := mustTask(t)(s.FailTask(ctx, mock, "fail-retry-auto", "demo", tRetry.ID, FailureReport{
+		LeaseCommand: LeaseCommand{Version: rRetry.Version, LeaseID: rRetry.LeaseID},
+		Reason:       "transient fault",
+		Retryable:    true,
+		Usage:        2,
+	}))
+
+	// 3. Task under human takeover (session_control_lease) must never be modified.
+	tHandoff := mustTask(t)(s.CreateTask(ctx, operator, "c-handoff-auto", "demo", NewTask{
+		ID: "t-handoff-auto", Title: "Handoff", Objective: "obj", Acceptance: "acc", Budget: 10, MaxAttempts: 3, Idempotent: true,
+	}))
+	rHandoff := start(t, s, tHandoff)
+	taken, err := s.TakeControl(ctx, operator, "tc-auto", "demo", tHandoff.ID, HandoffRequest{Version: rHandoff.Version, Reason: "human inspection"})
+	if err != nil {
+		t.Fatalf("TakeControl: %v", err)
+	}
+
+	// 4. Expired lease task must NOT be auto-recovered (human RecoverExpired invariant).
+	tExpired := create(t, s, "exp-auto")
+	cExpired, err := s.Claim(ctx, mock, "c-exp-auto", "demo", tExpired.ID, Claim{Version: tExpired.Version, LeaseSeconds: 5})
+	cExpired = must(t, cExpired, err)
+
+	// Advance clock by 10s: lease expired, cooldown NOT yet elapsed; only retryable task recovers.
+	now = now.Add(10 * time.Second)
+	report1, err := s.ReconcileAutoRecoveryOnce(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileAutoRecoveryOnce #1: %v", err)
+	}
+	if report1.RetriedTasks != 1 || report1.CooldownCleared != 0 {
+		t.Fatalf("unexpected report #1: %+v", report1)
+	}
+
+	gotRetry := mustTask(t)(s.GetTask(ctx, operator, "demo", tRetry.ID))
+	if gotRetry.State != Ready || gotRetry.Version != failedRetry.Version+1 || gotRetry.FailureReason != "" {
+		t.Fatalf("auto-retried task mismatch: %+v", gotRetry)
+	}
+	events, err := s.Events(ctx, operator, "demo", 0, 200)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	var sawAutoRetried bool
+	for _, ev := range events {
+		if ev.TaskID == tRetry.ID && ev.Type == "task.auto_retried" && ev.Actor == "platform:state-machine" {
+			sawAutoRetried = true
+		}
+	}
+	if !sawAutoRetried {
+		t.Fatalf("expected task.auto_retried event by platform:state-machine, got %+v", events)
+	}
+	gotHandoff := mustTask(t)(s.GetTask(ctx, operator, "demo", tHandoff.ID))
+	if gotHandoff.State != Handoff || gotHandoff.Version != taken.Version || gotHandoff.ControlOwner != operator.ActorID {
+		t.Fatalf("handoff task must not be modified: %+v", gotHandoff)
+	}
+	gotExpired := mustTask(t)(s.GetTask(ctx, operator, "demo", tExpired.ID))
+	if gotExpired.State != Claimed || gotExpired.Version != cExpired.Version {
+		t.Fatalf("expired lease must still require human RecoverExpired: %+v", gotExpired)
+	}
+	gotQuota := mustTask(t)(s.GetTask(ctx, operator, "demo", tQuota.ID))
+	if gotQuota.DeferredUntil != retryAt || gotQuota.Version != deferred.Version {
+		t.Fatalf("quota cooldown must not clear early: %+v", gotQuota)
+	}
+
+	// Advance past cooldown: deferred_until clears and quota_deferred stays true.
+	now = time.Unix(retryAt+5, 0)
+	report2, err := s.ReconcileAutoRecoveryOnce(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileAutoRecoveryOnce #2: %v", err)
+	}
+	if report2.CooldownCleared != 1 || report2.RetriedTasks != 0 {
+		t.Fatalf("unexpected report #2: %+v", report2)
+	}
+	gotQuota = mustTask(t)(s.GetTask(ctx, operator, "demo", tQuota.ID))
+	if gotQuota.State != Ready || gotQuota.DeferredUntil != 0 || !gotQuota.QuotaDeferred {
+		t.Fatalf("expected cooldown cleared with quota_deferred preserved: %+v", gotQuota)
+	}
+	reclaimed, err := s.Claim(ctx, mock, "reclaim-q-auto", "demo", tQuota.ID, Claim{Version: gotQuota.Version, LeaseSeconds: 30})
+	if err != nil || reclaimed.AttemptNo != qRun.AttemptNo || reclaimed.QuotaDeferred {
+		t.Fatalf("reclaim after cooldown err=%v task=%+v", err, reclaimed)
+	}
+
+	// Paused project blocks auto-recovery.
+	tPaused := mustTask(t)(s.CreateTask(ctx, operator, "c-paused-auto", "demo", NewTask{
+		ID: "t-paused-auto", Title: "Paused", Objective: "obj", Acceptance: "acc", Budget: 10, MaxAttempts: 2, Idempotent: true,
+	}))
+	rPaused := start(t, s, tPaused)
+	failedPaused := mustTask(t)(s.FailTask(ctx, mock, "fail-paused-auto", "demo", tPaused.ID, FailureReport{
+		LeaseCommand: LeaseCommand{Version: rPaused.Version, LeaseID: rPaused.LeaseID},
+		Reason:       "fault before pause",
+		Retryable:    true,
+		Usage:        1,
+	}))
+	if _, err := s.PauseProject(ctx, operator, "pause-auto", "demo", LifecycleCommand{Version: 1}); err != nil {
+		t.Fatalf("PauseProject: %v", err)
+	}
+	report3, err := s.ReconcileAutoRecoveryOnce(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileAutoRecoveryOnce #3: %v", err)
+	}
+	if report3.RetriedTasks != 0 || report3.CooldownCleared != 0 {
+		t.Fatalf("paused project must not auto-recover: %+v", report3)
+	}
+	gotPaused := mustTask(t)(s.GetTask(ctx, operator, "demo", tPaused.ID))
+	if gotPaused.State != FailedRetryable || gotPaused.Version != failedPaused.Version {
+		t.Fatalf("paused project task mutated: %+v", gotPaused)
+	}
+
+	// Background ticker runs and stops cleanly on cancel.
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := s.StartAutoRecovery(runCtx, 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	stop()
 }
