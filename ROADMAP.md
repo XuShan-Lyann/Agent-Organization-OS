@@ -17,14 +17,14 @@ status and test evidence live in
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
 | 5 | Three surfaces and observability | Protocol/API complete — replay, OTLP, metrics, attention, delivery, remote connector; native shells and real-device rendering remain release gates |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
-| 7 | Agent Organization OS | Read-only diagnostics A/B/C/D and a synthetic quality-gate comparison landed; the full phase, live-provider evaluation, write surfaces and dynamic organization remain gated |
+| 7 | Agent Organization OS | Source & unit-test complete (schema v35) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), read-only IDE multi-panel workbench (FR-005), plus diagnostics A/B/C/D; remote `-race`/browser CI on new candidate, OS/SSH isolation and live-provider evaluation remain release gates |
 
 “Done” means the stated protocol and automated tests exist. It does not mean a
 production deployment, a native client or a model-quality claim.
 
 ## Development direction (updated 2026-12-06)
 
-The existing Command Center (now schema v32) is the governance foundation for
+The existing Command Center (now schema v35) is the governance foundation for
 the longer-term Agent Organization OS. Development proceeds on two disciplined
 tracks without overriding any of the 32 original ADRs, the nine non-negotiable
 invariants, or the open Phase 5–6 release gates:
@@ -115,8 +115,12 @@ invariants, or the open Phase 5–6 release gates:
 See the [innovation and reuse study](docs/innovation-reuse-study.md) for the
 competitor evidence, internal module inventory, MIT candidates, and licensing
 gates (Multica additional license conditions and CodexHost LGPL-3.0 remain
-design references only and are excluded from Apache-2.0 modules). New contract,
-handoff, and organizational-learning **write surfaces** remain unapproved.
+design references only and are excluded from Apache-2.0 modules). Governed
+Phase 7 write surfaces (runtime dependencies, workspace policy governance &
+owner-approved organizational-learning proposals, non-authoritative team matrix,
+cross-harness handoff checkpoints, and read-only IDE multi-panel workbench)
+landed at source/test level on 2026-12-06 while preserving all nine invariants
+and excluding autonomous privilege/budget/prompt mutation.
 
 ## Phase 6 checklist
 
@@ -281,6 +285,21 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    audit `47291310691` also succeeded at that revision (§3.34).
    Browser run `47283958098` succeeded at the earlier `92771bb5` SHA.
    Following the unfiltered trigger change (`8d8a621e`) and diagnostics/device fixes, target-`main` candidate `a329f7d4` achieved the first **same-SHA green CI across all four workflows** (`Build` `47333364998`, `Command Center browser acceptance` `47333365076`, `sdk-conformance` `47333365037`, `dependency-audit` `47333365473`; `docs/testing.md` §3.38). Subsequent candidates `fdbe443c` (`FR-014` role template export/import + metadata check) and `d7af78d6` (MCP/SDK/`ccctl` read-only diagnostics + live conformance parity; `Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`, `metadata_consistent: true`; `docs/testing.md` §3.41) likewise achieved **all four workflows green on the same SHA**. The later candidate `af3dd4a0` (including schema v31–v32 and exact-archive verification tooling) also passed all four (§3.48), with the actual race, integration and browser runner events subsequently rechecked (§3.49). The new local projection helper and any further changes require fresh candidate CI; original ZIP bytes, physical devices and external runtime acceptance remain open.
+   The later target-main `8d74c9b1` also passed all four workflows on the
+   exact SHA and attempt 1. The complete REST v2 metadata was independently
+   checked, as were the actual job logs (28/28 required race tests, 440 total
+   test passes, four archive scenarios and three rendered viewports). Original
+   ZIP byte transfer remains unverified despite available remote digests.
+   The subsequent local `e8f39dec` candidate matches the content fingerprint
+   of its 141-test Web run and production/fixture build; the full Go subset,
+   SDK/client tests and ecosystem/loopback checks also completed locally.
+   Remote `main` subsequently advanced to `e8f39dec`. SDK `47626132521`
+   (including the Python wheel), browser `47626132550` and audit `47626132522`
+   succeeded on that SHA; its actual browser runner events were independently
+   rechecked for all four archive scenarios and all three viewports, now
+   including the PWA shell. Build `47626132467` was still running at the latest
+   check. The new SHA requires its own completed four-flow v2 metadata and
+   original ZIP byte verification (`docs/testing.md` §3.60).
 5. An external production OTLP collector deployment beyond the local
    out-of-process loopback collector verification
    (`TestOutOfProcessOTLPCollectorInterop`).

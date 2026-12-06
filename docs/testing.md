@@ -929,6 +929,58 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - 隔离临时目录 Vite 生产构建（3032 modules，`1m 3s`）与响应式夹具构建、`go test -c -o <temp>.exe ./internal/commandcenter/browsertest`、`go vet ./internal/commandcenter/browsertest`、`go test -vet=off -tags skipCi ./routers ./embedsupport -run '^(TestCommandCenterManifestStaticContentType|TestCommandCenterEmbeddedWebAppAssets)$' -count=1`（`routers` `0.330s`、`embedsupport` `0.360s`）与 `gofmt -l internal/commandcenter/browsertest/responsive_test.go`：均退出 `0`。
 - **未验证**：新候选（含 §3.58 与本节改动）尚待提交推送并在远程同 SHA 四流 CI 复验；未重跑全仓 Go 测试或本机 Chromium 渲染，实体设备/屏幕阅读器、原始 ZIP、低权限隔离与外部部署门禁保持开放。
 
+## 3.60 `8d74c9b1` 实际远程证据独立复核及 `e8f39dec` 本地候选门禁回归（2026-12-06）
+
+**已推送候选（独立复核）**：授权 GitHub 接口查询 `XuShan-Lyann/Agent-Organization-OS/main`，实际 run 的 `head_sha` 皆为 `8d74c9b11834eb0ac9990b6c53bca959de62a677ff3ae0e98413e3375c0f4628`，`event=push`、`run_attempt=1`、`status=completed`、`conclusion=success`。实际完整 job 页面 `total_count` 与条数分别为 7/3/1/1，保留校验器要求的原字段而非补造元数据。
+
+| 工作流 | Run ID | 本轮实际证据 |
+|---|---:|---|
+| Build | 47623248277 | Job `145998877172` Linux race、Windows smoke、Frontend、Backend、Go-Linter 必需步骤成功 |
+| sdk-conformance | 47623248156 | TS/Go contract、Python 最低版与 3.12、离线 wheel 必需步骤成功 |
+| Command Center browser acceptance | 47623248130 | Job `145998876793` 归档集成、三视口渲染与保存证据成功 |
+| dependency-audit | 47623248191 | Job `145998876768` 许可矩阵、govulncheck、allowlist 及保存扫描输出成功 |
+
+- **v2 元数据及真实 runner 日志**：`node web/scripts/check-command-center-release-metadata.mjs <manifest>` 实测 `metadata_consistent:true,artifact_contents_verified:false`。从实际解码 job 日志在内存复用经检查的 `projectRunnerLog` 函数脱敏投影（race 1769 行、归档集成 24 行、browser 38 行，不保存原始不透明日志），再运行 `go run ./tools/ccrace-evidence`、`node web/scripts/check-command-center-release-integration-evidence.mjs`、`node web/scripts/check-command-center-browser-evidence.mjs`：**28/28 必需 race、440 总 PASS**、仅规范允许的 `TestLocalAdapterMemoryQuotaTerminatesRealProcess` Windows-only SKIP、四个归档场景、390/768/1280 PASS，三解析器退出 0。此为 8d74 的旧候选（含 `staleDelivery`，不含后续 `appShell`）。
+- **脱敏复算输入指纹**（本机 `.tmp-cc-release-8d74c9b1-1a364fb0-*`，Git 忽略；非原始 ZIP）：manifest `4BF2A46E4430F416EE87986318F7BF0AE7E2C6CB161699E5F8FAB90CC39E5FF6`；race `E4BE632657571B241E3140075B1182F37897C4ADAA0962BBAB1D83B43F51388E`；release-integration `87767E3FB7146B9FD3848AAD30E5FCB403EEC748C34E9FC90086A973047B6852`；browser `9027BA47BF599F9715076CB978A0019B7CB833E0410EB3C00B213C9784AC1396`（SHA-256）。
+- **原始 ZIP 边界**：race artifact `15977105365`，33585 bytes，`sha256:4aa1f306c2275d9be31fcf751e04c5dd41d50eaef6f5f5d0829628d32b581e75`；browser artifact `15976322914`，939 bytes，`sha256:5ded18c3e8bcc52e78c6c58b2c4e73f0c0826437278807d81ee58733f2f7326f`。两者 metadata 均属上述确切 run/repo/main/SHA。授权下载接口返回文件引用，但本机正常 HTTP 文件传输各报 `HttpRequestException`、退出 1；未拿到本地可哈希原字节、未运行合并 ZIP 验收，不将 `artifact_contents_verified` 置 true。
+
+**下一候选本地回归**：本机新提交 `e8f39decacaf33dffc0aa58d10f5e36ea399f65d2f2557542641a06c91c3faf7` 的 Web 门禁起止及提交后干净工作树的内容指纹一致（`git ls-files --cached --others --exclude-standard -z` 去重排序、常规文件实际字节 SHA-256、逐路径/类型/摘要记录再做 SHA-256）：1349 文件、18,422,408 bytes、`9d87df0b21f2ab37d01231ea9648f3741677597f305cd05f1554cf13aadb4f2a`。前期有并行 Web/文档修改，因此前期整树指纹不等于这一候选；Go 生产代码、SDK 与 shell skeleton 源码在 `8d74c9b1..e8f39dec` 未改变，Go 的唯一修改为既有扩展浏览器测试。以本机实际命令结果而非远端新候选绿灯记录：
+
+| 执行项 | 实测结果 |
+|---|---|
+| `go build ./...` / `go vet ./...` / `go vet -unsafeptr ./tool/windows_uia` | 退出 0（190.26s / 87.34s / 5.69s）；build 有原地 stat cache 写入 Access is denied 警告但最终成功，无改缓存/权限 |
+| `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` | 退出 0，872 个测试 PASS 事件（含父/子）、31 个包有测试且 PASS、27 个无测试包单列、1 个命名 SKIP、0 FAIL；`internal/commandcenter` 135.045s、`routers` 3.666s、`sdk/adapter` 11.939s、`sdk/conformance/runner` 1.383s、`tools/ccrelease-evidence` 1.042s；完整本地 JSONL 摘要 SHA-256 `7B0A62E8F099ABBB8BB6E4EBF72DEA15AD46A552843BC09585164AF23522C6E2` |
+| Web | **141/141 PASS**（15.403s，0 FAIL/SKIP），typecheck/lint、隔离生产/fixture build、生产 `index.html`、manifest、192/512 PNG、`CommandCenterAppPage` chunk、fixture HTML 均检查成功 |
+| Clients / SDK | desktop 2/2、mobile 2/2、TS 24/24、三端各自 `typecheck`、TS `test:package` 1/1（离线 npm tarball，13.070s）、Python 3.12.10 `unittest` 37/37（1.515s） |
+| 生态与实际协议回环 | `go run ./sdk/conformance/runner -python <本机 Python312>`：`typescript_steps:8,python_steps:8,project_events:3,idempotent:true`；skillregistry 54、dependencyreport 184、teamtemplate 3 全部通过 |
+| 具名归档集成 | `go test -json ./tools/ccrelease-evidence -run '^TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers$' -count=1 -v` 四个场景 PASS（父 7.73s），`check-command-center-release-integration-evidence.mjs` 对同次 JSONL 验收成功 |
+
+- **跳过与外部门禁**：`TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable` 定向复跑确认原规则 SKIP：`core.repositoryformatversion does not support extension: objectformat`，不能把 Go 退出 0 当该测试通过。Python 本机 `import setuptools` 报 `ModuleNotFoundError`，未安装依赖/未运行本地 wheel。原始 ZIP、实体设备/辅助技术、真实系统安装、OS/CLI/SSH 隔离与外部 Connector/OTLP 门禁不变。仅更新证据文档，未改测试、API 或治理约束。
+
+**同次推进中的新远端候选**：最初查询 `main` 仍为 `8d74c9b1`，后续确认已推进 `e8f39decacaf33dffc0aa58d10f5e36ea399f65d2f2557542641a06c91c3faf7`。实际 REST run/job 页确认以下四个均为 main/push/attempt 1/该完整 SHA：
+
+| 工作流 | Run ID | 实际状态（最近查询） |
+|---|---:|---|
+| Build | 47626132467 | `in_progress`，Job `146007881276` Linux concurrency tests、`146007881453` Windows CI 子集在执行；后续必需 job 尚待完成 |
+| sdk-conformance | 47626132521 | `completed/success`，Python Job `146007881412` 含最低版本、3.12 与离线 wheel 成功，TS、Go contract 成功 |
+| Command Center browser acceptance | 47626132550 | `completed/success`，Job `146007881444` 具名归档集成解析及真实 390/768/1280 夹具渲染成功 |
+| dependency-audit | 47626132522 | `completed/success`，Job `146007881450` 许可矩阵、govulncheck 与 allowlist 步骤成功 |
+
+新 browser job 实际日志脱敏投影为 24 行 release-integration、49 行 browser；原两个 CLI 独立复算 **4/4 归档场景、390/768/1280 PASS**，退出 0，包含 `e8f39dec` 的 `appShell=1` 夹具及之前的 stale 指针断言。Git 忽略的 `.tmp-cc-release-e8f39dec-37621557-*` 指纹：release-integration `87767E3FB7146B9FD3848AAD30E5FCB403EEC748C34E9FC90086A973047B6852`，browser `42BFD14347FA878043013A2C8430E05C2B7DCD5E17FACDD8CD24EDF376B844EB`。新 browser artifact `15978081194`，1033 bytes，远端声明 `sha256:5587194bdd67b2c0a449e485b1dde32ce606aa67db331dbeaf097540589bfca0`，未取得本地原字节。Build 未完成前不将新候选标成四流全绿或 `metadata_consistent:true`；不得用 8d74 的 race/ZIP 替代。
+
+### 3.61 阶段 7 全套功能与发布前回归（schema v35，2026-12-06）
+
+在最终代码与迁移修复提交 `4d68b76d` 之后，本地完整执行并观测到以下结果：
+
+| 检查项 | 命令与实测结果 |
+|---|---|
+| Go 编译与静态检查 | `go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出 0 |
+| Go 全仓 CI 等价测试 | `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 0：**887** 项 PASS、**0** 项 FAIL、31 个测试包通过、27 个无测试文件包、1 项环境约束 SKIP（`TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`）；涵盖 `TestRuntimeTaskDependencies*`、`TestOrgProposals*`、`TestWorkspacePolicyAndProposal*`、`TestSchemaMigrationFromVersion32`、`TestTeamMatrix*`、`TestHarnessHandoff*`、`TestIDEWorkspace*` 及全量历史不变量与迁移测试 |
+| Web 与构建检查 | `npm.cmd --prefix web run test:command-center` **150/150 PASS**（0 FAIL / 0 SKIP）、`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web run lint`、隔离目录生产与 `VITE_COMMAND_CENTER_FIXTURE=responsive` Vite 构建、`go vet ./internal/commandcenter/browsertest` 与 `go test -c -tags skipCi ./internal/commandcenter/browsertest` 均退出 0 |
+| 多端骨架与跨语言 SDK | `clients/desktop` 2/2 + `typecheck`、`clients/mobile` 2/2 + `typecheck`、`sdk/typescript` 24/24 + `typecheck`、`sdk/python` 37/37（Python 3.12）、`go run ./sdk/conformance/runner` 双向回环 `typescript_steps:8, python_steps:8, idempotent:true` 全部退出 0 |
+
+仍未在本机闭环的外部与远程门禁：推送后的新提交序列在目标分支上的同 SHA 四流 GitHub Actions CI（Linux `-race`、Python wheel 与 390/768/1280 Chromium 真实渲染）、原始归档 ZIP 核验、低权限 OS/容器/SSH 隔离及外部 OTLP/Connector 部署。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

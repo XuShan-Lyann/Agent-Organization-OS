@@ -58,6 +58,12 @@ func (s *Store) UpdateTaskDependencies(ctx context.Context, p Principal, key, pr
 		if task.State != Ready && task.State != Blocked {
 			return Task{}, ErrConflict
 		}
+		// A ready task may already have a designated next claimant (for
+		// example, after a human reassignment). Its dependency graph must
+		// not change underneath that explicit allocation either.
+		if task.AssignedClaimant != "" || task.Claimant != "" || task.LeaseID != "" {
+			return Task{}, ErrConflict
+		}
 		cyclic, err := dependencyCycleAfter(ctx, tx, p, project, id, depIDs, true)
 		if err != nil {
 			return Task{}, err
