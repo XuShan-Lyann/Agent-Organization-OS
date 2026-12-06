@@ -777,12 +777,12 @@ function MessageGovernancePanel({organization, project, activityRevision, onReda
     } catch (failure) {setActionError(failure);} finally {pending.current = false; setSaving(false); refresh((value) => value + 1);}
   };
   return <Card>
-    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><ShieldCheck className="h-4 w-4 text-muted-foreground" />{l("Message retention review", "消息保留复核")}</CardTitle><p className="text-xs text-muted-foreground">{l("The retention threshold only lists older messages for manual review. Nothing is automatically deleted or redacted. Zero keeps content indefinitely.", "保留阈值只列出需要人工复核的较早消息，不会自动删除或脱敏。设置为 0 表示无限期保留。")}</p></CardHeader>
+    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-muted-foreground" />{l("Message retention review", "消息保留复核")}</CardTitle><p className="text-xs text-muted-foreground">{l("The retention threshold only lists older messages for manual review. Nothing is automatically deleted or redacted. Zero keeps content indefinitely.", "保留阈值只列出需要人工复核的较早消息，不会自动删除或脱敏。设置为 0 表示无限期保留。")}</p></CardHeader>
     <CardContent className="space-y-3">
       <form className="flex flex-wrap items-end gap-2" onSubmit={save}><label className="flex flex-col gap-1 text-xs text-muted-foreground">{l("Retention review threshold (days)", "保留复核期限（天）")}<input className={selectClass} type="number" min={0} max={3650} step={1} value={days} disabled={loading || saving || !page} onChange={(event) => setDays(event.target.value)} /></label><Button type="submit" size="sm" disabled={loading || saving || !page || !valid || parsed === page.policy.retention_days}>{l("Save threshold", "保存阈值")}</Button><Button type="button" size="sm" variant="outline" disabled={loading || saving} onClick={() => refresh((value) => value + 1)}>{l("Refresh review", "刷新清单")}</Button></form>
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => refresh((value) => value + 1)} />}
       {Boolean(actionError) && <ErrorNotice error={actionError} l={l} retry={() => {setActionError(null); refresh((value) => value + 1);}} />}
-      {loading ? <p className="text-xs text-muted-foreground">{l("Loading retention review…", "正在加载保留复核…")}</p> : page && <>
+      {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading retention review…", "正在加载保留复核…")}</p> : page && <>
         <p className="text-xs text-muted-foreground">{page.policy.retention_days ? l(`Review messages at or before ${formatTime(page.cutoff)}`, `复核 ${formatTime(page.cutoff)} 及之前的消息`) : l("Indefinite retention", "无限期保留")} · {l("version", "版本")} {page.policy.version}</p>
         {page.items.length === 0 ? <p className="text-xs text-muted-foreground">{l("No eligible messages on this page.", "本页没有待复核消息。")}</p> : <div className="max-h-80 space-y-2 overflow-y-auto">{page.items.map((item) => <div key={item.message_id} className="rounded-md border p-2"><div className="flex flex-wrap items-center justify-between gap-2"><div className="text-xs"><span className="font-mono">#{item.sequence}</span> · {l(...messageTypeLabels[item.message_type])} · {formatTime(item.created_at)}</div><MessageRedactionControl id={item.message_id} sequence={item.sequence} retentionOnly onRedact={onRedact} l={l} /></div></div>)}</div>}
         <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={saving || cursors.length <= 1} onClick={() => setCursors((previous) => previous.slice(0, -1))}>{l("Previous", "上一页")}</Button><Button size="sm" variant="outline" disabled={saving || !page.next_after} onClick={() => {if (page.next_after) {setCursors((previous) => [...previous, page.next_after!]);}}}>{l("Next", "下一页")}</Button></div>
@@ -1532,7 +1532,7 @@ function LiveProject({organization, workspace, project, secretStoreAvailable, on
   if (error) {return <ErrorNotice error={error} l={l} retry={refresh} />;}
   if (!snapshot) {return <div role="status" aria-live="polite" className="py-12 text-center text-sm text-muted-foreground">{viewLoads.isAwaitingAttention(reload) ? l("Opening task from attention…", "正在从待办打开任务…") : l("Loading project records…", "正在加载项目记录…")}</div>;}
   const connectionControls = <div className="min-w-0 space-y-2">
-    <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant={live ? "default" : "outline"} onClick={() => {setLiveError(null); setLive(!live);}}><Radio className={`h-3.5 w-3.5 ${live ? "animate-pulse" : ""}`} />{live ? l("Stop live updates", "停止实时更新") : l("Live updates", "实时更新")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}><RefreshCw className="h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
+    <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant={live ? "default" : "outline"} onClick={() => {setLiveError(null); setLive(!live);}}><Radio aria-hidden="true" className={`h-3.5 w-3.5 ${live ? "animate-pulse" : ""}`} />{live ? l("Stop live updates", "停止实时更新") : l("Live updates", "实时更新")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
     <p role="status" className="break-words text-xs text-muted-foreground">{!live ? l("Manual refresh mode", "手动刷新模式") : liveStatus === "open" ? l(`Streaming, resume after #${cursorRef.current}`, `实时更新中，游标 #${cursorRef.current}`) : liveStatus === "retrying" ? l("Reconnecting from the last event id…", "正在从最后事件续传…") : liveStatus === "connecting" ? l("Opening stream…", "正在建立事件流…") : l("Stream closed", "事件流已关闭")}</p>
     {Boolean(liveError) && <ErrorNotice error={liveError} l={l} retry={() => {setLiveError(null); setLive(true);}} />}
   </div>;
@@ -1731,7 +1731,7 @@ function WebhookPanel({organization, project, canManage, secretStoreAvailable, a
     } catch (reason) {setError(reason);} finally {pending.current = false; setBusy(false);}
   };
   return <Card className="min-w-0">
-    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><Link2 className="h-4 w-4 text-muted-foreground" />{l("Inbound webhooks", "入站 Webhook 触发器")}</CardTitle>
+    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><Link2 aria-hidden="true" className="h-4 w-4 text-muted-foreground" />{l("Inbound webhooks", "入站 Webhook 触发器")}</CardTitle>
       <p className="text-xs text-muted-foreground">{l("Accept signed GitHub Issue/CI or harness-collab v1.0 events into this project under strict budget and action limits. External payloads are untrusted input.", "接收已签名的 GitHub Issue/CI 或 harness-collab v1.0 事件，受限于预算上限与动作白名单；外部负载始终按不可信输入处理。")}</p>
     </CardHeader>
     <CardContent className="space-y-4">
@@ -1760,7 +1760,7 @@ function WebhookPanel({organization, project, canManage, secretStoreAvailable, a
         <p className="mt-2 break-all font-mono text-[11px] text-muted-foreground">POST /api/command-center/webhooks/{secret.id}</p>
       </div>}
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => load()} />}
-      {loading ? <p className="text-xs text-muted-foreground">{l("Loading webhooks…", "正在加载 Webhook…")}</p> : <>
+      {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading webhooks…", "正在加载 Webhook…")}</p> : <>
         {hooks.length === 0 ? <p className="text-xs text-muted-foreground">{l("No webhooks configured for this project.", "当前项目暂无 Webhook。")}</p> : <div className="space-y-2">{hooks.map((hook) => <div key={hook.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-medium">{hook.name}</span><Badge variant="outline" className={hook.enabled ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-300" : "text-muted-foreground"}>{hook.enabled ? l("Enabled", "已启用") : l("Disabled", "已停用")}</Badge><span className="font-mono text-[10px] text-muted-foreground">{hook.id}</span>{hook.hint && <span className="font-mono text-[10px] text-muted-foreground">{hook.hint}…</span>}</div>
@@ -1861,7 +1861,7 @@ function TokenPanel({organization, workspace, owner, currentActorID, l}: {organi
   };
   const now = Math.floor(Date.now() / 1000);
   return <Card>
-    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><KeyRound className="h-4 w-4 text-muted-foreground" />{l("MCP access tokens", "MCP 访问令牌")}</CardTitle>
+    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><KeyRound aria-hidden="true" className="h-4 w-4 text-muted-foreground" />{l("MCP access tokens", "MCP 访问令牌")}</CardTitle>
       <p className="text-xs text-muted-foreground">{l("External MCP clients authenticate with a workspace token. The plaintext is shown once; only a hash and a four-character hint are stored.", "外部 MCP 客户端使用工作区令牌认证。明文只展示一次，服务端仅保存哈希与四位提示。")}</p>
     </CardHeader>
     <CardContent className="space-y-4">
@@ -1882,7 +1882,7 @@ function TokenPanel({organization, workspace, owner, currentActorID, l}: {organi
         <p className="mt-2 text-[11px] text-muted-foreground">{l("Endpoint: POST /api/command-center/mcp · Authorization: Bearer <token>", "端点：POST /api/command-center/mcp · Authorization: Bearer <token>")}</p>
       </div>}
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => load()} />}
-      {loading ? <p className="text-xs text-muted-foreground">{l("Loading tokens…", "正在加载令牌…")}</p> : tokens.length === 0 ? <p className="text-xs text-muted-foreground">{l("No access tokens in this workspace.", "当前工作区暂无访问令牌。")}</p> : <div className="space-y-2">{tokens.map((token) => {
+      {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading tokens…", "正在加载令牌…")}</p> : tokens.length === 0 ? <p className="text-xs text-muted-foreground">{l("No access tokens in this workspace.", "当前工作区暂无访问令牌。")}</p> : <div className="space-y-2">{tokens.map((token) => {
         const active = !token.revoked_at && token.expires_at > now;
         const inGrace = Boolean(token.revoked_at && token.grace_until && token.grace_until > now);
         const status = inGrace ? l("Rotating", "轮换中") : token.revoked_at ? l("Revoked", "已撤销") : active ? l("Active", "有效") : l("Expired", "已过期");
@@ -2056,7 +2056,7 @@ function WorkspaceRolesPanel({organization, workspace, canManage, l}: {organizat
         <Button size="sm" type="submit" disabled={busy || !id.trim() || !name.trim() || !objective.trim()}>{busy ? l("Saving…", "保存中…") : l("Create role", "创建角色")}</Button>
       </form>}
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => load()} />}
-      {loading ? <p className="text-xs text-muted-foreground">{l("Loading roles…", "正在加载角色…")}</p> : roles.length === 0 ? <p className="text-xs text-muted-foreground">{l("No roles defined in this workspace.", "当前工作区尚未定义角色。")}</p> : <div className="space-y-2">{roles.map((role) => <div key={role.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
+      {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading roles…", "正在加载角色…")}</p> : roles.length === 0 ? <p className="text-xs text-muted-foreground">{l("No roles defined in this workspace.", "当前工作区尚未定义角色。")}</p> : <div className="space-y-2">{roles.map((role) => <div key={role.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-medium">{role.name}</span><span className="font-mono text-[10px] text-muted-foreground">{role.id} · v{role.version}</span><Badge variant="outline" className={role.active ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-300" : "text-muted-foreground"}>{role.active ? l("Active", "启用") : l("Inactive", "停用")}</Badge></div>
           <p className="mt-1 break-words text-[11px] text-muted-foreground">{role.objective}</p>
@@ -2125,13 +2125,13 @@ function NotificationPanel({organization, workspace, selectedProject, onSelect, 
     }
   };
   return <Card>
-    <CardHeader className="pb-3"><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2 text-sm"><Bell className="h-4 w-4 text-muted-foreground" />{l("Message notifications", "消息通知")}</CardTitle><Button size="sm" variant="outline" disabled={loading || Boolean(busyProject)} onClick={() => refresh((value) => value + 1)}><RefreshCw className="mr-2 h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
+    <CardHeader className="pb-3"><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2 text-sm"><Bell aria-hidden="true" className="h-4 w-4 text-muted-foreground" />{l("Message notifications", "消息通知")}</CardTitle><Button size="sm" variant="outline" disabled={loading || Boolean(busyProject)} onClick={() => refresh((value) => value + 1)}><RefreshCw aria-hidden="true" className="mr-2 h-3.5 w-3.5" />{l("Refresh", "刷新")}</Button></div>
       <p className="text-xs text-muted-foreground">{l("Private in-app reminders for this workspace. Your own messages do not alert you; muted messages remain unread until you acknowledge them.", "当前工作区的个人站内提醒。自己发送的消息不产生提醒；静音消息仍保留未读状态，直到你主动确认。")}</p>
     </CardHeader>
     <CardContent className="space-y-2">
       {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => refresh((value) => value + 1)} />}
       {Boolean(actionError) && <ErrorNotice error={actionError} l={l} retry={() => {setActionError(null); refresh((value) => value + 1);}} />}
-      {!data ? (!error && <p className="text-xs text-muted-foreground">{l("Loading notification summary…", "正在加载通知摘要…")}</p>) : data.items.length === 0 ? <p className="text-xs text-muted-foreground">{l("No projects on this page.", "本页没有项目。")}</p> : data.items.map((item) => <div key={item.project_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
+      {!data ? (!error && <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading notification summary…", "正在加载通知摘要…")}</p>) : data.items.length === 0 ? <p className="text-xs text-muted-foreground">{l("No projects on this page.", "本页没有项目。")}</p> : data.items.map((item) => <div key={item.project_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
         <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="break-all text-sm font-medium">{item.project_name}</span>{item.project_id === selectedProject && <Badge variant="outline">{l("Current", "当前")}</Badge>}{item.notification_count > 0 && <Badge>{item.notification_count} {l("new", "条提醒")}</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{item.unread_count} {l("unread", "条未读")}</p></div>
         <div className="flex min-w-0 flex-wrap items-center gap-2"><select className={selectClass} aria-label={l(`Notification preference for ${item.project_name}`, `${item.project_name} 的通知设置`)} value={item.mode} disabled={loading || Boolean(busyProject)} onChange={(event) => void changeMode(item, event.target.value as NotificationMode)}>{(Object.keys(modeLabels) as NotificationMode[]).map((mode) => <option key={mode} value={mode}>{l(...modeLabels[mode])}</option>)}</select><Button size="sm" variant="outline" aria-label={l(`Open project: ${item.project_name}`, `打开项目：${item.project_name}`)} onClick={() => onSelect(item.project_id)}>{l("Open project", "打开项目")}</Button></div>
       </div>)}

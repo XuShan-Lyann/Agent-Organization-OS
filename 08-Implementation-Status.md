@@ -94,7 +94,7 @@
 | 安全 | 进行中 | RBAC、凭证隔离、输出脱敏、审计已实现；ABAC、组织级策略、渗透测试与真实 SSH 联调未完成 |
 | 可扩展性 | 进行中 | Adapter SDK 与协议一致性测试已实现；插件 API/扩展市场为 P2 |
 | 可移植性 | 进行中 | 自托管单二进制与 API-first 成立；多云/边缘未验证 |
-| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 的三视口真实渲染矩阵与无跳过结果校验见 §3.21。已发布 `af3dd4a0` 三视口 PASS（§3.58）；紧凑任务焦点及待办打开任务（§3.59–3.60）在 `45eed297` 已有源码与本地回归证据。本轮新增工作区通知打开项目的精确目录匹配、代次与全宽度焦点（六项命名测试，Web 128/128 PASS，§3.61），扩充 `?staleNotification=1` 合成不可用指针、三视口测试编译及夹具构建通过；真实新增 DOM 断言、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
+| 可访问性 | 进行中 | 已完成代码审计与 ARIA/键盘/响应式加固（跳过链接、区域 `aria-label`、方向键/Home/End 分区切换、`role="group"`、`role="status"`/`aria-live="polite"`、设备 `aria-pressed`、防窄屏溢出与有序标题层级）；`web/tests/command-center-a11y.test.mjs` 覆盖 SSR DOM、阶段 5 四面板契约与合成 API（§3.15–3.16），设备/投递读取代次与独立反馈见 §3.46；`TestCommandCenterResponsivePanelsInBrowser` 的三视口真实渲染矩阵与无跳过结果校验见 §3.21。已发布 `af3dd4a0` 三视口 PASS（§3.58）；紧凑任务焦点及待办打开任务（§3.59–3.60）在 `45eed297` 已有源码与本地回归证据。本轮新增工作区通知打开项目的精确目录匹配、代次与全宽度焦点（六项命名测试，Web 128/128 PASS，§3.61）；随后补齐治理/通知面板装饰图标 `aria-hidden="true"` 与礼貌实时加载提示（一项命名回归，Web 129/129 PASS，§3.65），真实新增 DOM 断言、屏幕阅读器与真机仍属 `ROADMAP.md` 门禁 #2 |
 
 ## 3. 五个争议点的核验结果
 
@@ -648,7 +648,13 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 - **完成（策略执行点，基于 `37068d37`）**：在 `internal/commandcenter/verifier.go` 的 `VerifyTask`（`precheck` 事务内）完成适配器和程序白名单校验之后、`reserveSubscriptionAdmissionInTx` 之前接入 `evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, workspace, PolicyActionExecutionStart, PolicyEvalContext{BudgetCents: t.Budget, AdapterKind: adapter.Kind})`；同时把 `precheck` 的 `tx.Commit()` 移出 `adapter.SubscriptionID != ""` 条件分支，确保非订阅适配器的跨副本 `cc_shared_rate_quota` 消耗也能持久提交（任一前序检查失败则自动回滚且不误扣配额，已提交的幂等重放直接返回缓存 `VerificationRecord`）。无新 schema、API 或 Web 写面，不改变九条治理不变量。
 - **测试先行与全仓回归**：在 `internal/commandcenter/verifier_test.go` 新增 `TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy`；接入前在超预算拒绝断言 FAIL（实返回 `<nil>`），接入后 `TestVerifier*`/`TestTenantPolicy*`/`TestDraft*` 共 **13/13 PASS**（`14.325s`）；全仓 `gofmt -l internal/commandcenter` 无差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（`internal/commandcenter` `129.434s`、`routers` `12.025s`、`sdk/adapter` `6.924s`、`tools/ccrace-evidence` `0.714s`、`tools/ccrelease-evidence` `0.985s` 等全包 PASS）与 `git diff --check` 全部退出 0（`docs/testing.md` §3.55）。
-- **未验证**：本次改动尚待提交并推送触发远程 Linux `-race` 与四流同 SHA CI 验收；既有发布门禁（原始 ZIP、实体设备/辅助技术、低权限隔离与外部部署）不变。
+- **未验证**：`03a37bd4` 推送 `agent-organization-os/main` 后已实测 `Command Center browser acceptance`（`47604313022`）、`sdk-conformance`（`47604313043`）与 `dependency-audit`（`47604313024`）三流 `success`（`Build` `47604313026` 在最新查询时尚处 `in_progress`）。既有发布门禁（原始 ZIP、实体设备/辅助技术、低权限隔离与外部部署）不变。
+
+## 3.65 治理/通知面板可访问性一致化与全链路校验（2026-12-06）
+
+- **完成（Web 展示层，基于 `03a37bd4`）**：统一为 `web/src/pages/CommandCenterPage.tsx` 的 `MessageGovernancePanel`、`LiveProject`、`WebhookPanel`、`TokenPanel`、`WorkspaceRolesPanel`、`NotificationPanel` 补齐装饰性 Lucide 图标 `aria-hidden="true"` 与加载阶段 `role="status" aria-live="polite"` 播报，保持 UI 只读/语义修饰，不改变任何 API、权限、schema 或治理不变量。
+- **测试先行与回归**：在 `web/tests/command-center-a11y.test.mjs` 新增 `Governance and notification panels hide decorative icons and announce loading states`；实现前运行按预期在 `MessageGovernancePanel` 缺少 `aria-hidden="true"` 处 FAIL；实现后 `npm.cmd --prefix web run test:command-center` **129/129 PASS**（0 FAIL / 0 SKIP）、`typecheck`、`lint` 与隔离临时目录生产 Vite build（`22.37s`）全部退出 0；同步复核 `tools/skillregistry -check`（54 skills）、`tools/dependencyreport -check`（184 modules）、`tools/teamtemplate`（3 templates）与 `sdk/conformance/runner`（`typescript_steps:8`、`python_steps:8`、`idempotent:true`）全部 PASS（`docs/testing.md` §3.56）。
+- **未验证**：本组纯前端/文档/测试改动尚待提交并推送触发远程同 SHA 四流验收；未重跑全仓 Go 测试与本机 Chromium DOM 断言；实体设备、屏幕阅读器、原始 ZIP、低权限隔离与外部部署门禁仍开放。
 
 ## 4. 本次发现的文档冲突与处理
 

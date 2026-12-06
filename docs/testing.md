@@ -887,7 +887,13 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 
 - **TDD 与实现**：`internal/commandcenter/verifier.go` 的 `VerifyTask` 在通过 `checkAdapterAdmissible`、`planAdapter`、白名单程序与 `validateExecutionArgv` 检查后调用 `evaluateTenantPolicyTx(..., PolicyActionExecutionStart, PolicyEvalContext{BudgetCents: t.Budget, AdapterKind: adapter.Kind})`，并在 `precheck` 结束时无条件提交事务，使非订阅适配器的共享速率配额与订阅准入一并持久提交；前置检查失败仍回滚、已完成的幂等重放直接返回原记录且不耗配额。
 - **实测证据**：新增 `TestVerifierAdapterCheckEnforcesExecutionStartTenantPolicy`；修改前在超预算拒绝断言 FAIL（实返回 `<nil>`），修改后 `go test ./internal/commandcenter -run '^TestVerifier|^TestTenantPolicy|^TestDraft' -count=1 -v` **13/13 PASS**（`14.325s`）。全仓 `gofmt -l internal/commandcenter` 无差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、全仓 `go test -vet=off ./... -tags skipCi -count=1 -p 1`（`internal/commandcenter` `129.434s`、`routers` `12.025s`、`sdk/adapter` `6.924s`、`sdk/conformance/runner` `1.155s`、`tools/ccrace-evidence` `0.714s`、`tools/ccrelease-evidence` `0.985s` 等全包 PASS）与 `git diff --check` 全部退出 0。
-- **仍待复验**：本次 `VerifyTask` 策略加固待提交并推送触发远程 Linux `-race` 与四流 CI；外部发布门禁不变。
+- **远程进展（`03a37bd4`）与待收口**：`03a37bd4ee8278da6ac51a2fe7921bb030ca12e26e04ac5781450541bcac0971` 推送 `agent-organization-os/main` 后实测 `Command Center browser acceptance`（`47604313022`）、`sdk-conformance`（`47604313043`）与 `dependency-audit`（`47604313024`）三流 `success`，`Build`（`47604313026`）在最新查询时仍处 `in_progress`。外部发布门禁不变。
+
+## 3.56 治理/通知面板可访问性一致化与生态复核（2026-12-06）
+
+- **TDD 与实现**：为 `web/src/pages/CommandCenterPage.tsx` 中的 `MessageGovernancePanel`、`WebhookPanel`、`TokenPanel`、`WorkspaceRolesPanel`、`NotificationPanel` 与 `LiveProject` 实时/刷新按钮统一补充装饰图标 `aria-hidden="true"` 与加载中 `<p role="status" aria-live="polite">` 实时区域；先于 `web/tests/command-center-a11y.test.mjs` 新增 `Governance and notification panels hide decorative icons and announce loading states` 并观测预期 FAIL（`MessageGovernancePanel` 缺少 `aria-hidden="true"`）。
+- **实测证据**：修复后 `npm.cmd --prefix web run test:command-center` **129/129 PASS**（0 FAIL / 0 SKIP）、`npm.cmd --prefix web run typecheck`、`lint` 与隔离临时目录生产 Vite build（`22.37s`）全部退出 `0`；同步运行 `go run ./tools/skillregistry -check`（54 skills）、`go run ./tools/dependencyreport -check`（184 modules）、`go run ./tools/teamtemplate`（3 templates）与 `go run ./sdk/conformance/runner`（`typescript_steps:8`、`python_steps:8`、`project_events:3`、`idempotent:true`）全部通过。
+- **未验证**：本次前端/文档修改未重跑全仓 Go 测试或本机 Chromium，尚待提交并推送触发远程四流同 SHA 验收；实体设备/屏幕阅读器、原始 ZIP 核验、低权限隔离与外部部署门禁仍开放。
 
 ## 4. 仍属集成层的测试
 

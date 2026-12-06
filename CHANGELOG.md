@@ -9,6 +9,13 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Marked decorative icons (`aria-hidden="true"`) and live loading announcements
+  (`role="status" aria-live="polite"`) consistently across governance and
+  notification panels (`MessageGovernancePanel`, `LiveProject`, `WebhookPanel`,
+  `TokenPanel`, `WorkspaceRolesPanel`, `NotificationPanel` in `web/src/pages/CommandCenterPage.tsx`),
+  verified by a new regression test (`web/tests/command-center-a11y.test.mjs`,
+  **129/129** Web tests, `typecheck`/`lint`, isolated production Vite build,
+  and local skill/dependency/teamtemplate/SDK conformance checks; `docs/testing.md` §3.56).
 - Enforced `PolicyActionExecutionStart` (`execution.start`) tenant policies
   (budget ceiling, allowed adapter kinds, deny, and cross-replica rate quota)
   in `VerifyTask` before `AdapterCheck` execution (`internal/commandcenter/verifier.go`),

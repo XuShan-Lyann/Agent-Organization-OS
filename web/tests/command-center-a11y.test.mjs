@@ -821,3 +821,35 @@ test("WorkspaceRolesPanel exposes labeled role template export and atomic import
   assert.match(panel, /aria-label=\{l\("Role template bundle JSON"/, "missing accessible label on role template bundle textarea");
   assert.match(panel, /Import role templates/, "missing import role templates action");
 });
+
+test("Governance and notification panels hide decorative icons and announce loading states", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const sections = [
+    ["MessageGovernancePanel", "attentionViewForQuery", "ShieldCheck", "Loading retention review"],
+    ["WebhookPanel", "TokenPanel", "Link2", "Loading webhooks"],
+    ["TokenPanel", "WorkspaceRolesPanel", "KeyRound", "Loading tokens"],
+    ["WorkspaceRolesPanel", "NotificationPanel", "ShieldCheck", "Loading roles"],
+    ["NotificationPanel", "ProjectWorkspaceRegion", "Bell", "Loading notification summary"],
+  ];
+  for (const [name, next, icon, loadingText] of sections) {
+    const start = source.indexOf(`function ${name}(`);
+    const end = next === "attentionViewForQuery"
+      ? source.indexOf("export function attentionViewForQuery", start + 1)
+      : next === "ProjectWorkspaceRegion"
+        ? source.indexOf("export function ProjectWorkspaceRegion", start + 1)
+        : source.indexOf(`function ${next}(`, start + 1);
+    assert.ok(start >= 0 && end > start, `missing ${name}`);
+    const panel = source.slice(start, end);
+    assert.match(panel, new RegExp(`<${icon}\\b[^>]*aria-hidden="true"`), `${name}: decorative ${icon} must have aria-hidden="true"`);
+    assert.match(panel, new RegExp(`<p\\b[^>]*role="status"\\s+aria-live="polite"[^>]*>[^<]*${loadingText}`), `${name}: loading status must use polite live region`);
+  }
+  const liveStart = source.indexOf("function LiveProject(");
+  const liveEnd = source.indexOf("function CapabilityDiagnosticsPanel(", liveStart + 1);
+  assert.ok(liveStart >= 0 && liveEnd > liveStart, "missing LiveProject");
+  const liveSection = source.slice(liveStart, liveEnd);
+  assert.match(liveSection, /<Radio\b[^>]*aria-hidden="true"/, "LiveProject: Radio icon must have aria-hidden=\"true\"");
+  assert.match(liveSection, /<RefreshCw\b[^>]*aria-hidden="true"/, "LiveProject: RefreshCw icon must have aria-hidden=\"true\"");
+  const notifStart = source.indexOf("function NotificationPanel(");
+  const notifEnd = source.indexOf("export function ProjectWorkspaceRegion", notifStart + 1);
+  assert.match(source.slice(notifStart, notifEnd), /<RefreshCw\b[^>]*aria-hidden="true"/, "NotificationPanel: RefreshCw icon must have aria-hidden=\"true\"");
+});
