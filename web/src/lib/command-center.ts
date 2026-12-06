@@ -1299,3 +1299,30 @@ export interface NewOrgProposal {
   policy?: NewTenantPolicy;
   evidence_refs?: string[];
 }
+
+export interface HarnessHandoffInput {
+  version: number;
+  target_actor: string;
+  target_adapter_id: string;
+  reason: string;
+  control_lease_id?: string;
+}
+
+export interface HarnessHandoffRecord {
+  tenant_id: string;
+  project_id: string;
+  task_id: string;
+  id: string;
+  from_actor?: string;
+  from_adapter_id?: string;
+  to_actor: string;
+  to_adapter_id: string;
+  prior_state: TaskState;
+  reason: string;
+  control_lease_cleared: boolean;
+  checkpoint: RecoveryEvidencePoint;
+  task?: Task;
+  task_version: number;
+  created_by: string;
+  created_at: number;
+}

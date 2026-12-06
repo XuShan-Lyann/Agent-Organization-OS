@@ -1078,3 +1078,13 @@ test("WorkspaceGovernancePanel exposes semantic headings, decorative icon, and o
   assert.match(panel, /Backend\.createOrgProposal\(/, "WorkspaceGovernancePanel must support org learning proposal creation");
   assert.match(panel, /Backend\.decideOrgProposal\(/, "WorkspaceGovernancePanel must support explicit owner approval/rejection");
 });
+
+test("TaskIntervention exposes governed cross-harness execution handoff controls", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("function TaskIntervention(");
+  const end = source.indexOf("function BudgetPanel(", start + 1);
+  assert.ok(start >= 0 && end > start, "missing TaskIntervention");
+  const section = source.slice(start, end);
+  assert.match(section, /Backend\.handoffExecution\(/, "TaskIntervention must call Backend.handoffExecution");
+  assert.match(section, /Cross-harness execution handoff/, "TaskIntervention must label cross-harness execution handoff");
+});

@@ -697,6 +697,16 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/draft/edit", a.route(taskCommand(store.EditDraftTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/publish", a.route(taskCommand(store.PublishDraftTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/dependencies", a.route(taskCommand(store.UpdateTaskDependencies)))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/harness-handoff", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in HarnessHandoffInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.HandoffExecution(r.Context(), p, key(r), r.PathValue("project"), r.PathValue("task"), in)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/harness-handoffs", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.ListHarnessHandoffs(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
+	}))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/start", a.route(taskCommand(store.Start)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/result", a.route(taskCommand(store.SubmitResult)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/review", a.route(taskCommand(store.Review)))

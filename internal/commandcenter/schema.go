@@ -17,7 +17,7 @@
 
 package commandcenter
 
-const currentSchemaVersion = 34
+const currentSchemaVersion = 35
 
 // Separate, namespaced tables avoid colliding with OpenAgent's existing
 // educational Task model. The schema is SQLite-specific for this milestone.
@@ -739,4 +739,29 @@ CREATE TABLE IF NOT EXISTS cc_team_assignment (
   FOREIGN KEY(tenant_id,agent_id,workspace_id) REFERENCES cc_agent_identity(tenant_id,id,workspace_id),
   FOREIGN KEY(tenant_id,workspace_id,role_id) REFERENCES cc_role(tenant_id,workspace_id,id)
 );
+`
+
+// Version thirty-five adds governed cross-harness execution handoffs carrying an
+// objective recovery evidence checkpoint without copying prompts or snapshots.
+const harnessHandoffSchema = `
+CREATE TABLE IF NOT EXISTS cc_harness_handoff (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  from_actor TEXT NOT NULL DEFAULT '',
+  from_adapter_id TEXT NOT NULL DEFAULT '',
+  to_actor TEXT NOT NULL,
+  to_adapter_id TEXT NOT NULL,
+  prior_state TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  control_lease_cleared INTEGER NOT NULL DEFAULT 0 CHECK(control_lease_cleared IN (0,1)),
+  checkpoint_json TEXT NOT NULL,
+  task_version INTEGER NOT NULL CHECK(task_version > 0),
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(tenant_id, project_id, task_id, id),
+  FOREIGN KEY(tenant_id, project_id, task_id) REFERENCES cc_task(tenant_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS cc_harness_handoff_lookup ON cc_harness_handoff(tenant_id, project_id, task_id, created_at);
 `

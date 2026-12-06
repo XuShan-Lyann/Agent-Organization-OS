@@ -1810,3 +1810,64 @@ test("tenantPolicies, upsertTenantPolicy, orgProposals, createOrgProposal, and d
   mode = "bad-decide";
   await assert.rejects(Backend.decideOrgProposal("org-one", "default", "prop-1", 1, true, "owner approved", "key-dec-1"), (error) => error.code === "invalid_response");
 });
+
+test("handoffExecution and harnessHandoffs enforce objective checkpoint contract and idempotency", async (t) => {
+  const sampleTask = {
+    project_id: "demo", id: "task-1", title: "Task", objective: "Obj", acceptance: "Acc",
+    state: "ready", version: 4, budget: 100, usage: 0, attempt_no: 1, max_attempts: 3, max_rounds: 10,
+    assigned_claimant: "mock-2",
+  };
+  const sampleCheckpoint = {
+    schema_version: "openagent.recovery-evidence/v1",
+    project_id: "demo", task_id: "task-1",
+    authority: "diagnostic_only_non_authoritative",
+    task_state: "running", task_version: 3, artifact_version: 0,
+    verified: false, control_held: false, quota_deferred: false, audit_refs: ["ev-1"],
+  };
+  const sampleRecord = {
+    tenant_id: "org-one", project_id: "demo", task_id: "task-1", id: "hoff-1",
+    from_actor: "mock-1", from_adapter_id: "adapter-a", to_actor: "mock-2", to_adapter_id: "adapter-b",
+    prior_state: "running", reason: "Cross-harness migration", control_lease_cleared: false,
+    checkpoint: sampleCheckpoint, task: sampleTask, task_version: 4, created_by: "owner", created_at: 1005,
+  };
+  let mode = "ok";
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
+    if (path.endsWith("/projects/demo/tasks/task-1/harness-handoff") && options.method === "POST") {
+      assert.equal(options.headers["Idempotency-Key"], "key-hoff-1");
+      if (mode === "bad-leak") {
+        return json({...sampleRecord, checkpoint: {...sampleCheckpoint, context_text: "leaked prompt"}});
+      }
+      if (mode === "bad-state") {
+        return json({...sampleRecord, task: {...sampleTask, state: "completed"}});
+      }
+      return json(sampleRecord);
+    }
+    if (path.endsWith("/projects/demo/tasks/task-1/harness-handoffs") && options.method === "GET") {
+      return json(mode === "bad-list" ? null : [sampleRecord]);
+    }
+    return json({});
+  });
+
+  const rec = await Backend.handoffExecution("org-one", "demo", "task-1", {
+    version: 3, target_actor: "mock-2", target_adapter_id: "adapter-b", reason: "Cross-harness migration",
+  }, "key-hoff-1");
+  assert.equal(rec.to_adapter_id, "adapter-b");
+  assert.equal(rec.task.state, "ready");
+
+  const list = await Backend.harnessHandoffs("org-one", "demo", "task-1");
+  assert.equal(list.length, 1);
+
+  mode = "bad-leak";
+  await assert.rejects(Backend.handoffExecution("org-one", "demo", "task-1", {
+    version: 3, target_actor: "mock-2", target_adapter_id: "adapter-b", reason: "Cross-harness migration",
+  }, "key-hoff-1"), (error) => error.code === "invalid_response");
+
+  mode = "bad-state";
+  await assert.rejects(Backend.handoffExecution("org-one", "demo", "task-1", {
+    version: 3, target_actor: "mock-2", target_adapter_id: "adapter-b", reason: "Cross-harness migration",
+  }, "key-hoff-1"), (error) => error.code === "invalid_response");
+
+  mode = "bad-list";
+  await assert.rejects(Backend.harnessHandoffs("org-one", "demo", "task-1"), (error) => error.code === "invalid_response");
+});

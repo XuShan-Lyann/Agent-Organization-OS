@@ -248,6 +248,10 @@ func (s *Store) TaskRecoveryEvidence(ctx context.Context, p Principal, project, 
 	if err := requireProject(ctx, tx, p, project, readPermission); err != nil {
 		return RecoveryEvidencePoint{}, err
 	}
+	return buildTaskRecoveryEvidenceTx(ctx, tx, p, project, id)
+}
+
+func buildTaskRecoveryEvidenceTx(ctx context.Context, tx *sql.Tx, p Principal, project, id string) (RecoveryEvidencePoint, error) {
 	task, err := readTask(ctx, tx, p, project, id)
 	if err != nil {
 		return RecoveryEvidencePoint{}, err

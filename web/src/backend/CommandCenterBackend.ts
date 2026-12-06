@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, NewOrgProposal, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, TaskEvidenceDiagnosticRequest, TenantPolicy} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -1610,4 +1610,63 @@ export async function decideOrgProposal(organization: string, workspace: string,
     throw new CommandCenterError(200, "invalid_response");
   }
   return validated;
+}
+
+function checkedHarnessHandoffRecord(value: HarnessHandoffRecord, project: string, taskId: string): HarnessHandoffRecord {
+  if (!value || value.project_id !== project || value.task_id !== taskId ||
+    typeof value.id !== "string" || !value.id ||
+    typeof value.to_actor !== "string" || !value.to_actor ||
+    typeof value.to_adapter_id !== "string" || !value.to_adapter_id ||
+    typeof value.reason !== "string" || !value.reason.trim() ||
+    !Number.isSafeInteger(value.task_version) || value.task_version < 1 ||
+    !Number.isSafeInteger(value.created_at) || value.created_at <= 0 ||
+    !value.checkpoint) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  const cp = value.checkpoint as RecoveryEvidencePoint & {
+    context_text?: unknown;
+    file_snapshot?: unknown[];
+    agent_claim_in_objective?: unknown;
+  };
+  if (cp.project_id !== project || cp.task_id !== taskId ||
+    cp.authority !== "diagnostic_only_non_authoritative" ||
+    cp.context_text !== undefined || (Array.isArray(cp.file_snapshot) && cp.file_snapshot.length > 0) ||
+    Boolean(cp.agent_claim_in_objective)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (value.task !== undefined) {
+    if (value.task.id !== taskId || value.task.project_id !== project || value.task.state !== "ready" || value.task.assigned_claimant !== value.to_actor) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+  }
+  return value;
+}
+
+export async function handoffExecution(organization: string, project: string, taskId: string, input: HarnessHandoffInput, idempotencyKey: string): Promise<HarnessHandoffRecord> {
+  if (!Number.isSafeInteger(input.version) || input.version < 1 || !input.target_actor || !input.target_adapter_id || !input.reason.trim()) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  pathPart(input.target_actor);
+  pathPart(input.target_adapter_id);
+  const result = await request<HarnessHandoffRecord>(
+    `${projectPath(project)}/tasks/${pathPart(taskId)}/harness-handoff`,
+    organization,
+    undefined,
+    input,
+    idempotencyKey,
+  );
+  const validated = checkedHarnessHandoffRecord(result, project, taskId);
+  if (!validated.task || validated.to_actor !== input.target_actor || validated.to_adapter_id !== input.target_adapter_id) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return validated;
+}
+
+export async function harnessHandoffs(organization: string, project: string, taskId: string, signal?: AbortSignal): Promise<HarnessHandoffRecord[]> {
+  const result = await request<HarnessHandoffRecord[]>(
+    `${projectPath(project)}/tasks/${pathPart(taskId)}/harness-handoffs`,
+    organization,
+    signal,
+  );
+  return checkedArray(result).map((record) => checkedHarnessHandoffRecord(record, project, taskId));
 }

@@ -469,6 +469,16 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	if version < 35 {
+		for _, query := range strings.Split(harnessHandoffSchema, ";") {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			if _, err := tx.Exec(query); err != nil {
+				return err
+			}
+		}
+	}
 	var violations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
 		return err

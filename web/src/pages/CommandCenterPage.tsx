@@ -147,6 +147,8 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   const pendingCancel = task.state === "cancel_requested";
   const canRetry = task.state === "failed_retryable";
   const canReassign = (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
+  const canHarnessHandoff = (task.state === "ready" || active || canRetry || handoff) && activeAgents.length > 0;
+  const [targetAdapterID, setTargetAdapterID] = React.useState("");
   const dependencyBase = runtimeDependencyEditBase(project, task, graph);
   const canUpdateDeps = (task.state === "ready" || task.state === "blocked") && Boolean(dependencyBase);
   const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && task.artifact_version > 0 && Boolean(task.artifact_hash);
@@ -169,7 +171,7 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   if (task.state === "draft") {
     return <DraftTaskPanel key={`${task.id}:${task.version}`} organization={organization} project={project} task={task} graph={graph} disabled={disabled || (project.state ?? "active") !== "active"} l={l} onDone={onDone} />;
   }
-  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign && !canUpdateDeps)) {return null;}
+  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign && !canUpdateDeps && !canHarnessHandoff)) {return null;}
   const candidateDeps = (graph?.tasks || []).filter((candidate) => candidate.id !== task.id && candidate.state !== "draft" && !gates.some((g) => g.depends_on === candidate.id));
   const selectedDepID = candidateDeps.some((candidate) => candidate.id === newDepID) ? newDepID : (candidateDeps[0]?.id || "");
   const cascadeCancelCount = graph && (active || pendingCancel) ? countCascadeCancelDependents(task.id, graph) : 0;
@@ -189,7 +191,7 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   return <div className="space-y-2 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
     <p className="text-[11px] leading-snug text-muted-foreground">{canVerify && !active && !handoff && !pendingCancel ? l("Run the independent verifier before human approval. Verification records are immutable per artifact version and hash.", "人工审批通过前须先执行独立验收器。验收记录按成果版本与哈希不可变留存。") : canRetry && !active ? l("Task failed within its idempotent retry limit; retry or reassign back to ready without re-reserving budget.", "任务处于幂等可重试失败状态，可在不重复预扣预算的前提下重试或转派回待处理。") : l("Human control is exclusive: automatic transitions stay blocked until the same account releases the lease with a recorded reason.", "人工接管具有独占性：在同一账号记录原因并释放租约前，自动控制保持阻断。")}</p>
     {(active || handoff || canReassign) && <input className={selectClass} value={reason} maxLength={1000} disabled={busy} onChange={(event) => setReason(event.target.value)} aria-label={l("Intervention reason", "接管或转派原因")} placeholder={l("Reason for this intervention or reassignment", "填写本次接管、交还或转派原因")} />}
-    {canReassign && <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Reassign target identity", "转派目标身份")}<select className={selectClass} value={targetActor} disabled={busy} onChange={(event) => setTargetActor(event.target.value)}>{activeAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} ({agent.id})</option>)}</select></label>}
+    {(canReassign || canHarnessHandoff) && <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target identity", "目标身份")}<select className={selectClass} value={targetActor} disabled={busy} onChange={(event) => setTargetActor(event.target.value)}>{activeAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} ({agent.id})</option>)}</select></label>}
     <div className="flex flex-wrap gap-2">
       {active && <Button size="sm" variant="outline" disabled={busy || !reason.trim()} onClick={() => run(() => Backend.takeControl(organization, project.id, task.id, task.version, reason, key("take")))}>{l("Take control", "人工接管")}</Button>}
       {active && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.requestCancel(organization, project.id, task.id, task.version, key("cancel-request")))}>{l("Request cancellation", "请求取消")}</Button>}
@@ -214,6 +216,18 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
           <Button type="button" size="sm" variant="outline" disabled={busy || !selectedDepID} onClick={() => {if (selectedDepID) {setGates((prev) => [...prev, {depends_on: selectedDepID, condition: newDepCondition}]);}}}>{l("Add gate", "添加依赖")}</Button>
         </div>}
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={saveDependencies}>{l("Update dependencies", "保存运行期依赖")}</Button>
+      </div>
+    </details>}
+    {canHarnessHandoff && <details className="rounded border bg-background/60 p-2 text-xs">
+      <summary className="cursor-pointer font-medium">{l("Cross-harness execution handoff", "跨 Harness 执行交接")}</summary>
+      <div className="mt-2 space-y-2">
+        <p className="text-[11px] text-muted-foreground">{l("Atomically stops active execution, checks target adapter admissibility, clears any held control lease, and records an objective-only recovery checkpoint without forwarding raw prompts or file snapshots.", "原子停止运行中执行、校验目标适配器健康与权限、释放独占接管租约，并生成仅含客观引用的交接检查点（不转发原始上下文或文件快照）。")}</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target harness adapter ID", "目标 Harness 适配器 ID")}<input className={selectClass} value={targetAdapterID} maxLength={100} disabled={busy} onChange={(event) => setTargetAdapterID(event.target.value)} placeholder="adapter-b" /></label>
+          <div className="flex items-end">
+            <Button type="button" size="sm" variant="outline" disabled={busy || !targetActor || !targetAdapterID.trim() || !reason.trim()} onClick={() => run(() => Backend.handoffExecution(organization, project.id, task.id, {version: task.version, target_actor: targetActor, target_adapter_id: targetAdapterID.trim(), reason: reason.trim(), control_lease_id: handoff ? task.control_lease_id : undefined}, key("harness-handoff")))}>{l("Execute harness handoff", "执行跨 Harness 交接")}</Button>
+          </div>
+        </div>
       </div>
     </details>}
     {cascadeCancelCount > 0 && <p role="note" className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">{l(`Irreversible: cancelling this task will cascade-cancel ${formatNumber(cascadeCancelCount)} blocked downstream ${cascadeCancelCount === 1 ? "task" : "tasks"} whose dependency gates cannot be satisfied.`, `不可逆操作：取消此任务将级联取消 ${formatNumber(cascadeCancelCount)} 个依赖条件无法再满足的等待下游任务。`)}</p>}
