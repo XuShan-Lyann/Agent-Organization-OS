@@ -285,13 +285,23 @@ for the conditional compatibility result.
 
 ## Verification snapshot at 2026-12-06
 
+- **Draft edit/publish policy re-validation (`docs/testing.md` §3.54)**:
+  `EditDraftTask` and `PublishDraftTask` now re-check `PolicyActionTaskCreate`
+  (`deny` and `MaxBudgetCents`, using `PolicyEvalContext.SkipRate` so edits and
+  publication do not double-charge creation rate limits), backed by
+  `TestDraftEditAndPublishEnforceTaskCreateTenantPolicy` (`6/6 PASS`) and full
+  Go `build`/`vet`/`unsafeptr`/`-tags skipCi` regression (`internal/commandcenter`
+  `129.137s`). Pending commit, push, and fresh same-SHA CI.
 - **Webhook delivery tenant policy enforcement (`docs/testing.md` §3.53)**:
   Based on `2c52a4d0`, `PolicyActionWebhookDeliver` (`webhook.deliver`) is enforced
   in `beginWebhookDelivery` (`enforceWebhookPolicyTx`), checking workspace/tenant
   `deny` and cross-replica `max_rate_per_minute` rules while keeping completed `"ok"`
   idempotent replays unaffected. Targeted 14/14 policy/webhook tests and full Go
-  `build`/`vet`/`unsafeptr`/`-tags skipCi` regression pass locally; remote Linux `-race`
-  and four-workflow CI remain open for the uncommitted candidate.
+  `build`/`vet`/`unsafeptr`/`-tags skipCi` regression passed, and candidate `ed56713f`
+  passed all four remote same-SHA workflows on `agent-organization-os/main`
+  (`Build` `47599551045`, `sdk-conformance` `47599550862`, `Command Center browser acceptance`
+  `47599550854`, `dependency-audit` `47599550891`; `openagent.release-metadata/v2`
+  `metadata_consistent: true`, `artifact_contents_verified: false`).
 - **Workspace notification navigation (`docs/testing.md` §3.52)**:
   Based on `45eed297`, exact project/workspace catalog reads and one-shot
   accessible destination focus pass **128/128** Web tests, typecheck/lint,

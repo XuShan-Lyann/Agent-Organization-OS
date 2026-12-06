@@ -56,6 +56,7 @@ type TenantPolicy struct {
 type PolicyEvalContext struct {
 	BudgetCents int64
 	AdapterKind AdapterKind
+	SkipRate    bool
 }
 
 // ConsumeSharedRateQuota atomically consumes one slot in the current time
@@ -402,7 +403,7 @@ func evaluateTenantPolicyTx(ctx context.Context, tx *sql.Tx, now int64, tenantID
 				}
 			}
 		}
-		if r.maxRate > 0 {
+		if r.maxRate > 0 && !eval.SkipRate {
 			scopeKey := "policy:" + r.id + ":" + workspaceID + ":" + action
 			ok, _, _, err := consumeSharedRateQuotaTx(ctx, tx, tenantID, scopeKey, r.maxRate, 60, now)
 			if err != nil {

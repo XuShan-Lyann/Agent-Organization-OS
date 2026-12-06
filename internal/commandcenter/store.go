@@ -1025,11 +1025,7 @@ func (s *Store) CreateTask(ctx context.Context, p Principal, key, project string
 		if err := requireProjectActive(ctx, tx, p, project); err != nil {
 			return err
 		}
-		ws, err := projectWorkspace(ctx, tx, p, project)
-		if err != nil {
-			return err
-		}
-		return evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, ws, PolicyActionTaskCreate, PolicyEvalContext{BudgetCents: in.Budget})
+		return s.evaluateTaskCreatePolicyTx(ctx, tx, p, project, in.Budget, false)
 	}, func(tx *sql.Tx) (Task, error) {
 		if _, err := readTask(ctx, tx, p, project, in.ID); err == nil {
 			return Task{}, ErrConflict

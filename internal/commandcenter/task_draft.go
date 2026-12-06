@@ -118,7 +118,10 @@ func (s *Store) EditDraftTask(ctx context.Context, p Principal, key, project, id
 		if err := requireProject(ctx, tx, p, project, writePermission); err != nil {
 			return err
 		}
-		return requireProjectActive(ctx, tx, p, project)
+		if err := requireProjectActive(ctx, tx, p, project); err != nil {
+			return err
+		}
+		return s.evaluateTaskCreatePolicyTx(ctx, tx, p, project, in.Budget, true)
 	}, func(tx *sql.Tx) (Task, error) {
 		task, err := readTask(ctx, tx, p, project, id)
 		if err != nil {
@@ -236,10 +239,24 @@ func (s *Store) PublishDraftTask(ctx context.Context, p Principal, key, project,
 		if err := validateTaskVerifierInTx(ctx, tx, p, project, verifier); err != nil {
 			return err
 		}
+		if err := s.evaluateTaskCreatePolicyTx(ctx, tx, p, project, task.Budget, true); err != nil {
+			return err
+		}
 		if err := s.reserveNewTask(ctx, tx, p, *task); err != nil {
 			return err
 		}
 		task.State, task.Verifier = state, verifier
 		return nil
+	})
+}
+
+func (s *Store) evaluateTaskCreatePolicyTx(ctx context.Context, tx *sql.Tx, p Principal, project string, budget int64, skipRate bool) error {
+	ws, err := projectWorkspace(ctx, tx, p, project)
+	if err != nil {
+		return err
+	}
+	return evaluateTenantPolicyTx(ctx, tx, s.now().Unix(), p.TenantID, ws, PolicyActionTaskCreate, PolicyEvalContext{
+		BudgetCents: budget,
+		SkipRate:    skipRate,
 	})
 }

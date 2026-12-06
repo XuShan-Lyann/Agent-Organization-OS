@@ -114,3 +114,82 @@ func TestDraftTaskHTTPAndCancellation(t *testing.T) {
 		t.Fatalf("draft publish status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestDraftEditAndPublishEnforceTaskCreateTenantPolicy(t *testing.T) {
+	s := setup(t)
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "draft-pol-create", NewTenantPolicy{
+		ID:               "draft-task-pol",
+		WorkspaceID:      DefaultWorkspace,
+		Action:           PolicyActionTaskCreate,
+		Effect:           PolicyEffectAllow,
+		MaxBudgetCents:   200,
+		MaxRatePerMinute: 1,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy: %v", err)
+	}
+
+	spec := taskInput("draft-pol-work")
+	spec.Draft, spec.Budget = true, 100
+	draft := mustTask(t)(s.CreateTask(ctx, operator, "draft-pol-init", "demo", spec))
+
+	// Raising a draft's budget past the active task.create policy must fail closed.
+	over := spec
+	over.Budget = 250
+	_, err := s.EditDraftTask(ctx, operator, "draft-pol-over-edit", "demo", draft.ID, DraftTaskUpdate{Version: draft.Version, NewTask: over})
+	requireError(t, err, ErrDenied)
+
+	// Editing a draft within the budget ceiling remains allowed under MaxRatePerMinute=1.
+	within := spec
+	within.Budget = 150
+	edited := mustTask(t)(s.EditDraftTask(ctx, operator, "draft-pol-ok-edit", "demo", draft.ID, DraftTaskUpdate{Version: draft.Version, NewTask: within}))
+
+	// Tightening the budget policy after draft creation must block PublishDraftTask.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "draft-pol-tighten", NewTenantPolicy{
+		ID:               "draft-task-pol",
+		WorkspaceID:      DefaultWorkspace,
+		Action:           PolicyActionTaskCreate,
+		Effect:           PolicyEffectAllow,
+		MaxBudgetCents:   120,
+		MaxRatePerMinute: 1,
+		Version:          1,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy tighten: %v", err)
+	}
+	_, err = s.PublishDraftTask(ctx, operator, "draft-pol-tight-pub", "demo", draft.ID, Versioned{edited.Version})
+	requireError(t, err, ErrDenied)
+	if stored := mustTask(t)(s.GetTask(ctx, operator, "demo", draft.ID)); stored.State != Draft {
+		t.Fatalf("denied publish mutated state: %+v", stored)
+	}
+
+	// An explicit deny policy blocks both draft edits and publication.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "draft-pol-deny", NewTenantPolicy{
+		ID:          "draft-task-pol",
+		WorkspaceID: DefaultWorkspace,
+		Action:      PolicyActionTaskCreate,
+		Effect:      PolicyEffectDeny,
+		Version:     2,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy deny: %v", err)
+	}
+	_, err = s.EditDraftTask(ctx, operator, "draft-pol-deny-edit", "demo", draft.ID, DraftTaskUpdate{Version: edited.Version, NewTask: spec})
+	requireError(t, err, ErrDenied)
+	_, err = s.PublishDraftTask(ctx, operator, "draft-pol-deny-pub", "demo", draft.ID, Versioned{edited.Version})
+	requireError(t, err, ErrDenied)
+
+	// Restoring ceiling >= draft budget admits the draft within the original rate budget.
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "draft-pol-relax", NewTenantPolicy{
+		ID:               "draft-task-pol",
+		WorkspaceID:      DefaultWorkspace,
+		Action:           PolicyActionTaskCreate,
+		Effect:           PolicyEffectAllow,
+		MaxBudgetCents:   200,
+		MaxRatePerMinute: 1,
+		Version:          3,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy relax: %v", err)
+	}
+	published := mustTask(t)(s.PublishDraftTask(ctx, operator, "draft-pol-ok-pub", "demo", draft.ID, Versioned{edited.Version}))
+	if published.State != Ready || published.Budget != 150 {
+		t.Fatalf("expected published Ready task with budget 150, got %+v", published)
+	}
+}

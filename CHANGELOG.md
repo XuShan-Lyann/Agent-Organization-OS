@@ -9,6 +9,13 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Enforced `PolicyActionTaskCreate` (`deny` and `MaxBudgetCents`) during both
+  `EditDraftTask` and `PublishDraftTask` before budget reservation via shared
+  `evaluateTaskCreatePolicyTx` and `PolicyEvalContext.SkipRate` (`internal/commandcenter/task_draft.go`,
+  `policy_engine.go`, `store.go`), preventing draft edits or late policy changes
+  from bypassing tenant ceilings while keeping one `task.create` rate charge per
+  draft (`TestDraftEditAndPublishEnforceTaskCreateTenantPolicy`, 6/6 targeted and
+  full `-tags skipCi` Go regression PASS; `docs/testing.md` §3.54).
 - Wired `PolicyActionWebhookDeliver` (`webhook.deliver`) enforcement into
   `beginWebhookDelivery` (`internal/commandcenter/webhook.go`) after
   completed `"ok"` idempotent replay checks, enforcing workspace/tenant
