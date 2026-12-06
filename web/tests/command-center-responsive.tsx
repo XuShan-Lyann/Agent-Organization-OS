@@ -11,7 +11,8 @@ import CommandCenterPage from "../src/pages/CommandCenterPage";
 import {createReadOnlyFixtureFetch} from "./command-center-responsive-fixture";
 
 function installReadOnlyFixture() {
-  window.fetch = createReadOnlyFixtureFetch(location.origin, {staleAttention: new URLSearchParams(location.search).has("staleAttention")});
+  const flags = new URLSearchParams(location.search);
+  window.fetch = createReadOnlyFixtureFetch(location.origin, {staleAttention: flags.has("staleAttention"), staleNotification: flags.has("staleNotification")});
   const BrowserWebSocket = window.WebSocket;
   window.WebSocket = class extends BrowserWebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {

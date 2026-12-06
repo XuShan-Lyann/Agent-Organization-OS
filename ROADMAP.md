@@ -196,8 +196,13 @@ handoff, and organizational-learning **write surfaces** remain unapproved.
    no substitute selected task or target-detail fetch if the pointer is absent.
    Six new regressions and 122/122 Web tests passed; the extended Chromium
    test compiles and the opt-in stale-pointer fixture builds (§3.51), but no
-   new rendered-browser result is claimed. Fresh candidate CI, physical
-   devices and screen readers remain open).
+   new rendered-browser result is claimed. Workspace notification Open project
+   now re-reads both catalogs, checks the original workspace and exact
+   project, rejects superseded responses, and focuses the named project
+   region with the fresh name or an unavailable announcement. Six named
+   regressions, 128/128 Web tests, production/fixture builds and the extended
+   three-viewport test compilation passed (§3.52); actual new DOM assertions
+   still require candidate CI. Physical devices and screen readers remain open).
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
@@ -280,7 +285,14 @@ for the conditional compatibility result.
 
 ## Verification snapshot at 2026-12-06
 
-- **Local compact task & attention navigation (`docs/testing.md` §3.50–§3.51)**: Compact task-card focus round-trip plus generation-bound Attention -> Task navigation (graph re-read, one-shot detail focus, and zero-substitute unavailable fallback) pass **122/122** Web tests, `typecheck`/`lint`, isolated production Vite build, `gofmt`, `go build ./...`, `go vet ./...`, `-unsafeptr` vet, full `-tags skipCi` Go package tests, and the four-scenario archive integration test. `TestCommandCenterResponsivePanelsInBrowser` extends the 390/768/1280 Chromium assertions (with opt-in `?staleAttention=1` fixture coverage) and awaits remote four-workflow CI verification once pushed; earlier local Edge execution failed before DOM assertions. This is not yet rendered or remote candidate evidence.
+- **Local workspace notification navigation (`docs/testing.md` §3.52)**:
+  Based on `45eed297`, exact project/workspace catalog reads and one-shot
+  accessible destination focus pass **128/128** Web tests, typecheck/lint,
+  isolated production and fixture builds, and browser-test compilation.
+  `?staleNotification=1` adds a synthetic missing project pointer to the
+  same required 390/768/1280 keyboard matrix. The current changes have no
+  new rendered-browser or same-SHA remote CI evidence.
+- **Compact task & attention navigation (`docs/testing.md` §3.50–§3.51)**: Compact task-card focus round-trip plus generation-bound Attention -> Task navigation (graph re-read, one-shot detail focus, and zero-substitute unavailable fallback) pass **122/122** Web tests, `typecheck`/`lint`, isolated production Vite build, `gofmt`, `go build ./...`, `go vet ./...`, `-unsafeptr` vet, full `-tags skipCi` Go package tests, and the four-scenario archive integration test. After pushing `45eed297` to `agent-organization-os/main`, all four same-SHA workflows passed (`Build` `47596442523`, `sdk-conformance` `47596442521`, `Command Center browser acceptance` `47596442637`, `dependency-audit` `47596442610`; `openagent.release-metadata/v2` `metadata_consistent: true`, `artifact_contents_verified: false`), covering Linux 390/768/1280 Chromium rendering of the compact focus and `?staleAttention=1` checks.
 - **Latest target-main candidate**: `af3dd4a0` passed all four workflows on the same SHA (`Build` `47531169053`, `sdk-conformance` `47531168983`, `Command Center browser acceptance` `47531169013`, `dependency-audit` `47531169063`; v2 metadata consistent, archive bytes not verified; `docs/testing.md` §3.48). On 2026-12-06 the remote branch was still at this SHA, and actual job-log projections passed all three existing validators (28/28 required race, 437 total passes, one documented platform skip, four archive-integration scenarios and three viewports; §3.49). The two original ZIP transfers still failed. The local projection helper passes 34/34 focused and 114/114 Web tests; it is not yet a new remote candidate. Entries below describe earlier snapshots.
 - **Target-main release gates (`docs/testing.md` §3.34–§3.46)**:
   Candidate `d7af78d6` passed all four remote workflows on `agent-organization-os/main` (`Build` `47468575583`, `sdk-conformance` `47468575581`, `Command Center browser acceptance` `47468575720`, `dependency-audit` `47468575552`; `metadata_consistent: true`, `artifact_contents_verified: false`), following `a329f7d4` and `fdbe443c`. Post-`d7af78d6` local additions (`--artifacts-dir` archive SHA-256 verification, full `ccctl` MCP read parity, schema v31 subscription admission ledger, role-template pagination, and recovery-evidence envelope alignment) pass Go (`internal/commandcenter` `107.660s`, `routers` `11.233s`, `sdk/conformance/runner` `0.942s`), Web (`101/101 PASS`, typecheck/lint), TypeScript SDK (`24/24 PASS`, `test:package` `1/1 PASS`), Python SDK (`37/37 OK`), and `go run ./sdk/conformance/runner` (`typescript_steps:8`, `python_steps:8`, `idempotent:true`) and await remote rerun once pushed; physical devices, screen readers, low-privilege OS/CLI/SSH isolation, external Connector/OTLP, and formal package publication remain open.

@@ -36,6 +36,13 @@ graph read must select and focus Editorial review; a pointer absent from the
 graph must instead focus the named graph with an unavailable notice, no
 selected card and no task-specific request for the missing ID. The latter is
 provided only when the fixture URL opts in to `?preview=1&staleAttention=1`.
+Workspace notification Open project similarly re-reads both catalogs even
+for the currently selected cached project, then focuses the named project
+region with the fresh project name. A missing notification project must leave
+the original workspace selected but the project empty and announce the
+unavailable notice, without mounting another project or requesting the
+missing project's details. This synthetic pointer is opt-in via
+`?preview=1&staleNotification=1`; the automated matrix enables both flags.
 In connected synthetic mode the test requires actual
 attention, replay, metrics/trace and device delivery records to be rendered.
 It switches between a populated fixture phone and an empty fixture tablet
@@ -99,7 +106,7 @@ assistive technology tests.
 | Compact task detail | Below 1280 px, focus a card and press Enter. Task details receives focus after the selected title is rendered; its accessible description names that title. Tab to Back to tasks and press Enter: focus returns to the same visible selected card, including when reopened. If a filter removes that card, Back to tasks focuses the named task graph without changing the filter. At 1280 px, task selection keeps focus on the card. |
 | Attention opens tasks | In connected synthetic mode, use Needs me, focus Open task for Editorial review and press Enter. The fresh graph opens that exact task, with its detail title described on focus at every width. To exercise the unavailable pointer, open the fixture directly with `?preview=1&staleAttention=1`; Open task for Unavailable fixture task must focus the named graph and announce the unavailable result, leave every card unselected, and not request details for the missing ID. |
 | Project sections | Tasks, Messages, Activity and Overview show one section at a time; hidden sections preserve their local component state. With **Connect records**, Needs me, Replay and Observability contain the synthetic review, history and OTLP records. |
-| Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. Open project from the notification list returns to the project section, including the currently selected project. |
+| Workspace sections | Select Connect records to use the mock viewer session; Project, Notifications and Settings remain accessible. In Notifications, focus Open project for Research brief · sample and press Enter. Fresh workspace and project reads must confirm that exact project, then focus the Project workspace region with its name described. Open the fixture directly with `?preview=1&staleNotification=1` to exercise Unavailable fixture project: the named region announces the unavailable notice, project selection remains empty, and no substitute or missing-project detail is opened. |
 | Devices | Settings initially renders `Fixture phone` and the `Editorial review` pointer. Select `Fixture tablet`: its loading state must not display the phone's content; on success the zero-count/empty result appears and acknowledgement is disabled. Select the phone again to restore its pointer and available acknowledgement. This is sample data only; device registration and acknowledgement cannot mutate the fixture. |
 | Keyboard | Tab reaches mode and section buttons, search and status controls. Each pressed button exposes its state and controlled section. |
 | Isolation | No real account or project data is loaded; fixture mutations are rejected. |

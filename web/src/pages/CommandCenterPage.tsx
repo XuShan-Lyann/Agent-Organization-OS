@@ -15,6 +15,8 @@ import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace
 import {commandCenterAppPath} from "@/lib/command-center-app";
 import {attentionTaskFocusTarget, consumeAttentionTaskFocus, createProjectTaskViewLoads, reconcileProjectTaskSelection} from "@/lib/command-center-attention-navigation";
 import type {AttentionTaskNavigation} from "@/lib/command-center-attention-navigation";
+import {consumeNotificationProjectFocus, createWorkspaceProjectLoads, notificationProjectUnavailable} from "@/lib/command-center-notification-navigation";
+import type {NotificationProjectNavigation, WorkspaceProjectPreference} from "@/lib/command-center-notification-navigation";
 
 type Labels = (english: string, chinese: string) => string;
 const selectClass = "h-11 min-w-0 max-w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm";
@@ -2131,83 +2133,133 @@ function NotificationPanel({organization, workspace, selectedProject, onSelect, 
       {Boolean(actionError) && <ErrorNotice error={actionError} l={l} retry={() => {setActionError(null); refresh((value) => value + 1);}} />}
       {!data ? (!error && <p className="text-xs text-muted-foreground">{l("Loading notification summary…", "正在加载通知摘要…")}</p>) : data.items.length === 0 ? <p className="text-xs text-muted-foreground">{l("No projects on this page.", "本页没有项目。")}</p> : data.items.map((item) => <div key={item.project_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
         <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="break-all text-sm font-medium">{item.project_name}</span>{item.project_id === selectedProject && <Badge variant="outline">{l("Current", "当前")}</Badge>}{item.notification_count > 0 && <Badge>{item.notification_count} {l("new", "条提醒")}</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{item.unread_count} {l("unread", "条未读")}</p></div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2"><select className={selectClass} aria-label={l(`Notification preference for ${item.project_name}`, `${item.project_name} 的通知设置`)} value={item.mode} disabled={loading || Boolean(busyProject)} onChange={(event) => void changeMode(item, event.target.value as NotificationMode)}>{(Object.keys(modeLabels) as NotificationMode[]).map((mode) => <option key={mode} value={mode}>{l(...modeLabels[mode])}</option>)}</select><Button size="sm" variant="outline" onClick={() => onSelect(item.project_id)}>{l("Open project", "打开项目")}</Button></div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2"><select className={selectClass} aria-label={l(`Notification preference for ${item.project_name}`, `${item.project_name} 的通知设置`)} value={item.mode} disabled={loading || Boolean(busyProject)} onChange={(event) => void changeMode(item, event.target.value as NotificationMode)}>{(Object.keys(modeLabels) as NotificationMode[]).map((mode) => <option key={mode} value={mode}>{l(...modeLabels[mode])}</option>)}</select><Button size="sm" variant="outline" aria-label={l(`Open project: ${item.project_name}`, `打开项目：${item.project_name}`)} onClick={() => onSelect(item.project_id)}>{l("Open project", "打开项目")}</Button></div>
       </div>)}
       <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={loading || Boolean(busyProject) || cursors.length <= 1} onClick={() => setCursors((previous) => previous.slice(0, -1))}>{l("Previous", "上一页")}</Button><Button size="sm" variant="outline" disabled={loading || Boolean(busyProject) || !data?.next_after} onClick={() => {if (data?.next_after) {setCursors((previous) => [...previous, data.next_after!]);}}}>{l("Next", "下一页")}</Button><span className="text-[11px] text-muted-foreground">{l(`Page ${cursors.length} · refreshes every 30s while visible`, `第 ${cursors.length} 页 · 可见时每 30 秒刷新`)}</span></div>
     </CardContent>
   </Card>;
 }
 
+export function ProjectWorkspaceRegion({id, active, workspaceID, project, navigation, onNavigationHandled, emptyContent, children, l}: {
+  id: string; active: boolean; workspaceID: string; project?: Pick<Project, "id" | "workspace_id" | "name">; navigation?: NotificationProjectNavigation; onNavigationHandled?: (revision: number) => void; emptyContent: React.ReactNode; children?: React.ReactNode; l: Labels;
+}) {
+  const ref = React.useRef<HTMLElement>(null);
+  const handledRevision = React.useRef<number | undefined>(undefined);
+  const unavailable = notificationProjectUnavailable(navigation, workspaceID, project);
+  const visibleProject = !unavailable && project?.workspace_id === workspaceID && workspaceID ? project : undefined;
+  const descriptionID = `${id}-description`;
+  const noticeID = `${id}-notification-unavailable`;
+  React.useLayoutEffect(() => {
+    if (!active || !navigation?.focusPending || handledRevision.current === navigation.revision || !ref.current) {return;}
+    handledRevision.current = navigation.revision;
+    scrollToWorkbenchSection(ref.current);
+    onNavigationHandled?.(navigation.revision);
+  }, [active, navigation, onNavigationHandled]);
+  return <section ref={ref} id={id} hidden={!active} tabIndex={-1} aria-label={l("Project workspace", "当前项目")} aria-describedby={unavailable ? noticeID : visibleProject ? descriptionID : undefined} className="min-w-0 space-y-3 scroll-mt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    {visibleProject && <span id={descriptionID} className="sr-only">{l(`Selected project: ${visibleProject.name}`, `当前项目：${visibleProject.name}`)}</span>}
+    {unavailable && <p id={noticeID} role="status" aria-live="polite" className="rounded-md border border-amber-500/40 p-3 text-sm text-muted-foreground">{unavailable === "workspace-missing" ? l("The requested workspace is unavailable in the refreshed records. Choose a workspace from the list.", "请求的工作区在刷新后的记录中不可用，请从列表选择工作区。") : l("The requested project is unavailable in the refreshed workspace records. Choose a project from the list.", "请求的项目在刷新后的工作区记录中不可用，请从列表选择项目。")}</p>}
+    {visibleProject ? children : emptyContent}
+  </section>;
+}
+
 function OrganizationWorkbench({organization, currentActorID, secretStoreAvailable, l}: {organization: string; currentActorID?: string; secretStoreAvailable?: boolean; l: Labels}) {
+  const [catalogLoads] = React.useState(createWorkspaceProjectLoads);
+  const [reload, setReload] = React.useState(() => catalogLoads.current());
   const [workspaces, setWorkspaces] = React.useState<Workspace[]>([]);
   const [projects, setProjects] = React.useState<Project[]>([]);
   const [workspaceID, setWorkspaceID] = React.useState("");
   const [projectID, setProjectID] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<unknown>(null);
-  const [revision, refresh] = React.useState(0);
+  const [projectNavigation, setProjectNavigation] = React.useState<NotificationProjectNavigation>();
   const [activityRevision, setActivityRevision] = React.useState(0);
   const [section, setSection] = React.useState<"project" | "notifications" | "settings">("project");
   const navID = React.useId();
   const onMessageActivity = React.useCallback(() => setActivityRevision((value) => value + 1), []);
-  const preferred = React.useRef<{workspace?: string; project?: string}>({});
+  const preferred = React.useRef<WorkspaceProjectPreference>({});
+  const refresh = React.useCallback(() => {
+    const request = catalogLoads.begin();
+    setProjectNavigation(undefined); setLoading(true); setError(null); setReload(request);
+  }, [catalogLoads]);
+  const openNotificationProject = React.useCallback((sourceWorkspaceID: string, id: string) => {
+    const request = catalogLoads.beginNotification(preferred.current.workspace ?? "", sourceWorkspaceID, id);
+    if (!request) {return;}
+    // Keep the source scope, but never expose the previous project's controls
+    // or a guessed selection while checking the notification pointer.
+    preferred.current = {workspace: sourceWorkspaceID, project: ""};
+    setProjectID(""); setProjectNavigation(undefined); setLoading(true); setError(null); setReload(request);
+  }, [catalogLoads]);
+  const handleNotificationNavigation = React.useCallback((revision: number) => {
+    setProjectNavigation((previous) => consumeNotificationProjectFocus(previous, revision));
+  }, []);
   React.useEffect(() => {
+    if (!catalogLoads.isPending(reload)) {return;}
     const controller = new AbortController(); setLoading(true); setError(null);
     Promise.all([Backend.workspaces(organization, controller.signal), Backend.projects(organization, controller.signal)]).then(([ws, ps]) => {
       if (controller.signal.aborted) {return;}
+      const accepted = catalogLoads.acceptCatalog(reload, ws, ps, preferred.current);
+      if (!accepted) {return;}
       setWorkspaces(ws); setProjects(ps);
-      const first = ws.find((item) => item.id === preferred.current.workspace) || ws.find((item) => ps.some((project) => project.workspace_id === item.id)) || ws[0];
-      const selectedProject = ps.find((item) => item.id === preferred.current.project && item.workspace_id === first?.id) || ps.find((item) => item.workspace_id === first?.id);
-      setWorkspaceID(first?.id || ""); setProjectID(selectedProject?.id || "");
-    }).catch((reason) => {if (!controller.signal.aborted) {setError(reason);}}).finally(() => {if (!controller.signal.aborted) {setLoading(false);}});
+      preferred.current = accepted.preferred;
+      setWorkspaceID(accepted.workspaceID); setProjectID(accepted.projectID);
+      setProjectNavigation(accepted.navigation);
+      if (accepted.navigation) {setSection("project");}
+    }).catch((reason) => {if (!controller.signal.aborted && catalogLoads.fail(reload)) {setError(reason);}}).finally(() => {if (!controller.signal.aborted && catalogLoads.isCurrent(reload)) {setLoading(false);}});
     return () => controller.abort();
-  }, [organization, revision]);
-  if (error) {return <ErrorNotice error={error} l={l} retry={() => refresh((value) => value + 1)} />;}
-  if (loading) {return <p className="py-10 text-center text-sm text-muted-foreground">{l("Loading workspaces…", "正在加载工作区…")}</p>;}
+  }, [organization, reload, catalogLoads]);
+  if (error) {return <ErrorNotice error={error} l={l} retry={refresh} />;}
+  if (loading) {return <p role="status" aria-live="polite" className="py-10 text-center text-sm text-muted-foreground">{reload.notification && catalogLoads.isPending(reload) ? l("Opening project from notification…", "正在从通知打开项目…") : l("Loading workspaces…", "正在加载工作区…")}</p>;}
   const workspace = workspaces.find((item) => item.id === workspaceID);
-  const project = projects.find((item) => item.id === projectID && item.workspace_id === workspaceID);
+  const navigation = projectNavigation?.revision === reload.revision ? projectNavigation : undefined;
+  const selectedProject = projects.find((item) => item.id === projectID && item.workspace_id === workspaceID);
+  const project = workspace && !notificationProjectUnavailable(navigation, workspaceID, selectedProject) ? selectedProject : undefined;
+  const workspaceProjects = workspace ? projects.filter((item) => item.workspace_id === workspaceID) : [];
   const owner = workspaces.some((item) => item.role === "owner");
   const canManage = workspace && (workspace.role === "owner" || workspace.role === "operator");
+  const emptyProjectContent = <Card><CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground"><p>{!workspace && workspaces.length ? l("Choose a workspace to inspect its projects.", "选择工作区以查看项目。") : workspaceProjects.length ? l("Choose a project from the list.", "请从列表选择项目。") : l("No accessible projects in this workspace.", "当前工作区没有可访问的项目。")}</p>{canManage && <Button size="sm" variant="outline" onClick={() => setSection("settings")}>{l("Open settings", "打开设置")}</Button>}</CardContent></Card>;
   return <div className="min-w-0 space-y-4">
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Workspace", "工作区")}
-        <select className={selectClass + " w-full"} value={workspaceID} onChange={(event) => {
+        <select className={selectClass + " w-full"} value={workspace?.id ?? ""} onChange={(event) => {
           const id = event.target.value; const next = projects.find((item) => item.workspace_id === id)?.id || "";
-          preferred.current = {workspace: id, project: next}; setWorkspaceID(id); setProjectID(next); setSection(next ? "project" : "settings");
+          if (!workspaces.some((item) => item.id === id)) {return;}
+          preferred.current = {workspace: id, ...(next ? {project: next} : {})}; setProjectNavigation(undefined); setWorkspaceID(id); setProjectID(next); setSection(next ? "project" : "settings");
+          if (catalogLoads.isPending()) {refresh();}
         }}><option value="" disabled>{l("Choose workspace", "选择工作区")}</option>{workspaces.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.role}</option>)}</select>
       </label>
       <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">{l("Project", "项目")}
-        <select className={selectClass + " w-full"} value={projectID} onChange={(event) => {preferred.current = {workspace: workspaceID, project: event.target.value}; setProjectID(event.target.value); setSection("project");}}><option value="" disabled>{l("Choose project", "选择项目")}</option>{projects.filter((item) => item.workspace_id === workspaceID).map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
+        <select className={selectClass + " w-full"} value={project?.id ?? ""} onChange={(event) => {
+          const id = event.target.value;
+          if (preferred.current.workspace !== workspaceID || !workspaceProjects.some((item) => item.id === id)) {return;}
+          preferred.current = {workspace: workspaceID, project: id}; setProjectNavigation(undefined); setProjectID(id); setSection("project");
+          if (catalogLoads.isPending()) {refresh();}
+        }}><option value="" disabled>{l("Choose project", "选择项目")}</option>{workspaceProjects.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
       </label>
     </div>
     <SectionNavigation<"notifications" | "settings" | "project"> id={navID} label={l("Workspace sections", "工作区分区")} current={section} items={[{value: "project", label: l("Project", "项目")}, {value: "notifications", label: l("Notifications", "通知")}, {value: "settings", label: l("Settings", "设置")}]} onChange={setSection} />
     <section id={`${navID}-settings`} hidden={section !== "settings"} aria-label={l("Workspace settings", "工作区设置")} className="space-y-4">
       {owner && <details className="rounded-lg border p-3"><summary className="cursor-pointer rounded text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{l("Create workspace", "创建工作区")}</summary><div className="mt-2"><RecordSetupForm title={l("New workspace", "新工作区")} description={l("Create a separate workspace for records and synthetic quota.", "创建独立的记录与模拟预算工作区。")} needsID l={l} submit={async (id, name) => {
         const created = await Backend.createWorkspace(organization, id, name, `workbench-workspace:${id}`);
-        preferred.current = {workspace: created.id}; setSection("settings"); refresh((value) => value + 1);
+        preferred.current = {workspace: created.id}; setSection("settings"); refresh();
       }} /></div></details>}
       {workspace && <LifecycleControls title={l("Workspace lifecycle", "工作区生命周期")} description={l("Owner controls workspace admission. Pausing blocks new projects and work; cancelling cascades across open projects.", "工作区所有者可控制准入状态：暂停阻止新建项目和任务，取消将级联终止未归档项目。")} archiveNotice={l("Archiving is terminal and requires every project in this workspace to be archived or cancelled (cancelled projects stay cancelled). Records stay read-only.", "归档为终态，要求工作区下所有项目均已归档或已取消（已取消项目保持 cancelled）；归档后记录仅只读。")} state={workspace.state} version={workspace.version} canManage={workspace.role === "owner"} onTransition={async (action, version, key) => {
         await Backend.transitionWorkspaceLifecycle(organization, workspace.id, action, version, key);
-        refresh((value) => value + 1);
+        refresh();
       }} l={l} />}
       {canManage && (!workspace || (workspace.state ?? "active") === "active") && <details className="rounded-lg border p-3" open={!project}><summary className="cursor-pointer rounded text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{l("Create project", "创建项目")}</summary><div className="mt-2"><RecordSetupForm title={l("New project record", "新项目记录")} description={l("Projects contain human-managed task and governance records.", "项目用于保存人工管理的任务与治理记录。")} needsID l={l} submit={async (id, name) => {
         const created = await Backend.createProject(organization, workspaceID, id, name, `workbench-project:${id}`);
-        preferred.current = {workspace: workspaceID, project: created.id}; setSection("project"); refresh((value) => value + 1);
+        preferred.current = {workspace: workspaceID, project: created.id}; setSection("project"); refresh();
       }} /></div></details>}
       {workspace && <TokenPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} owner={workspace.role === "owner"} currentActorID={currentActorID} l={l} />}
       {workspace && <WorkspaceRolesPanel key={`roles:${organization}:${workspace.id}`} organization={organization} workspace={workspace} canManage={Boolean(canManage)} l={l} />}
       {workspace && <DevicePanel key={`devices:${organization}:${workspace.id}`} organization={organization} workspace={workspace} l={l} />}
     </section>
     <section id={`${navID}-notifications`} hidden={section !== "notifications"} aria-label={l("Notifications", "通知与提醒")}>
-      {workspace ? <NotificationPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} selectedProject={projectID} activityRevision={activityRevision} active={section === "notifications"} onSelect={(id) => {
-        preferred.current = {workspace: workspace.id, project: id};
-        setSection("project");
-        if (projects.some((item) => item.id === id && item.workspace_id === workspace.id)) {setProjectID(id);} else {refresh((value) => value + 1);}
-      }} l={l} /> : <p className="text-sm text-muted-foreground">{l("Choose a workspace to inspect notifications.", "选择工作区以查看通知。")}</p>}
+      {workspace ? <NotificationPanel key={`${organization}:${workspace.id}`} organization={organization} workspace={workspace} selectedProject={project?.id ?? ""} activityRevision={activityRevision} active={section === "notifications"} onSelect={(id) => openNotificationProject(workspace.id, id)} l={l} /> : <p className="text-sm text-muted-foreground">{l("Choose a workspace to inspect notifications.", "选择工作区以查看通知。")}</p>}
     </section>
-    <section id={`${navID}-project`} hidden={section !== "project"} aria-label={l("Project workspace", "当前项目")}>
-      {workspace && project ? <LiveProject key={`${organization}:${project.id}`} organization={organization} workspace={workspace} project={project} secretStoreAvailable={secretStoreAvailable} onMessageActivity={onMessageActivity} onLifecycleChange={() => refresh((value) => value + 1)} l={l} /> : <Card><CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground"><p>{l("No accessible projects in this workspace.", "当前工作区没有可访问的项目。")}</p>{canManage && <Button size="sm" variant="outline" onClick={() => setSection("settings")}>{l("Open settings", "打开设置")}</Button>}</CardContent></Card>}
-    </section>
+    <ProjectWorkspaceRegion id={`${navID}-project`} active={section === "project"} workspaceID={workspaceID} project={project} navigation={navigation} onNavigationHandled={handleNotificationNavigation} emptyContent={emptyProjectContent} l={l}>
+      {workspace && project && <LiveProject key={`${organization}:${workspace.id}:${project.id}`} organization={organization} workspace={workspace} project={project} secretStoreAvailable={secretStoreAvailable} onMessageActivity={onMessageActivity} onLifecycleChange={refresh} l={l} />}
+    </ProjectWorkspaceRegion>
   </div>;
 }
 

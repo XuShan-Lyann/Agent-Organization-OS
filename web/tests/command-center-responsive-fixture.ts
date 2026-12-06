@@ -5,7 +5,7 @@
 // production build. All data comes from local synthetic records; it must not
 // contact a configured backend, issue mutations, or open a runtime stream.
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "../src/lib/command-center-demo";
-import type {Attention, Device, DeviceDeliveries, MetricExport, ProjectCapabilityReport, RecoveryEvidencePoint, Replay, ReplayState, TraceExport} from "../src/lib/command-center";
+import type {Attention, Device, DeviceDeliveries, MetricExport, ProjectCapabilityReport, RecoveryEvidencePoint, Replay, ReplayState, TraceExport, WorkspaceNotifications} from "../src/lib/command-center";
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json"}});
 const prefix = "/api/command-center/v1";
@@ -13,6 +13,8 @@ const projectPath = `/projects/${demoProject.id}`;
 const workspacePath = `/workspaces/${demoWorkspace.id}`;
 const generatedAt = demoProject.created_at;
 const actorID = "sample-viewer";
+const notifications: WorkspaceNotifications = {workspace_id: demoWorkspace.id, items: [{project_id: demoProject.id, project_name: demoProject.name, mode: "all", version: 0, updated_at: 0, unread_count: demoMessages.length, notification_count: demoMessages.length}]};
+const notificationsWithStalePointer: WorkspaceNotifications = {...notifications, items: [...notifications.items, {project_id: "unavailable-fixture-project", project_name: "Unavailable fixture project", mode: "all", version: 0, updated_at: 0, unread_count: 1, notification_count: 1}]};
 const device: Device = {id: "fixture-phone", workspace_id: demoWorkspace.id, actor_id: actorID, label: "Fixture phone", platform: "mobile", created_at: generatedAt, last_seen_at: generatedAt};
 const tablet: Device = {id: "fixture-tablet", workspace_id: demoWorkspace.id, actor_id: actorID, label: "Fixture tablet", platform: "mobile", created_at: generatedAt, last_seen_at: generatedAt};
 const attention: Attention = {
@@ -106,7 +108,7 @@ function fixtureReplay(query: URLSearchParams): Replay {
   return replay;
 }
 
-export function createReadOnlyFixtureFetch(origin: string, options: {staleAttention?: boolean} = {}): typeof fetch {
+export function createReadOnlyFixtureFetch(origin: string, options: {staleAttention?: boolean; staleNotification?: boolean} = {}): typeof fetch {
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -125,7 +127,7 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     if (path === `${workspacePath}/devices`) {return response({workspace_id: demoWorkspace.id, items: [device, tablet]});}
     if (path === `${workspacePath}/devices/${device.id}/deliveries`) {return response(deliveries);}
     if (path === `${workspacePath}/devices/${tablet.id}/deliveries`) {return response(emptyTabletDeliveries);}
-    if (path === `${workspacePath}/notifications`) {return response({workspace_id: demoWorkspace.id, items: [{project_id: demoProject.id, project_name: demoProject.name, mode: "all", version: 0, updated_at: 0, unread_count: demoMessages.length, notification_count: demoMessages.length}]});}
+    if (path === `${workspacePath}/notifications`) {return response(options.staleNotification ? notificationsWithStalePointer : notifications);}
     const after = Number(url.searchParams.get("after") ?? 0);
     if (path === `${projectPath}/attention`) {return response(options.staleAttention ? attentionWithStalePointer : attention);}
     if (path === `${projectPath}/replay`) {return response(fixtureReplay(url.searchParams));}

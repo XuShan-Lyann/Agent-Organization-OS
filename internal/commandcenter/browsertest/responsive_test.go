@@ -58,7 +58,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(output)))
 	defer server.Close()
-	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1"
+	fixtureURL := server.URL + "/tests/command-center-responsive.html?preview=1&staleAttention=1&staleNotification=1"
 	client := &http.Client{Timeout: 3 * time.Second}
 	response, err := client.Get(fixtureURL)
 	if err != nil {
@@ -250,6 +250,45 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			check(`Array.from(document.querySelectorAll('section[id$="-settings"] button')).find(b => b.textContent.trim() === 'Acknowledge shown')?.disabled === false`)
 			checkLayout()
 			check(`Array.from(document.querySelectorAll('nav[aria-label="Workspace sections"] button')).every(b => !!document.getElementById(b.getAttribute('aria-controls')))`)
+			// The current project is already cached. Opening it from a workspace
+			// notification still requires fresh catalogs and committed focus.
+			// A second, opt-in stale pointer must never open another project.
+			const notificationSection = `nav[aria-label="Workspace sections"] button[aria-controls$="-notifications"]`
+			const projectRegion = `section[id$="-project"][aria-label="Project workspace"]`
+			run(chromedp.Focus(notificationSection, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			var notificationProbeInstalled bool
+			run(chromedp.Evaluate(`(() => {
+				const fetchBefore = window.fetch;
+				window.fixtureNotificationWorkspaceReads = 0;
+				window.fixtureNotificationProjectReads = 0;
+				window.fixtureUnavailableProjectReads = 0;
+				window.fixtureProjectFocusDescription = "";
+				window.fetch = (input, init) => {
+					const path = new URL(input instanceof Request ? input.url : String(input), location.origin).pathname;
+					if (path.endsWith('/v1/workspaces')) window.fixtureNotificationWorkspaceReads++;
+					if (path.endsWith('/v1/projects')) window.fixtureNotificationProjectReads++;
+					if (path.includes('/projects/unavailable-fixture-project/')) window.fixtureUnavailableProjectReads++;
+					return fetchBefore(input, init);
+				};
+				document.addEventListener('focusin', event => {
+					if (event.target.matches?.('section[id$="-project"][aria-label="Project workspace"]')) {
+						window.fixtureProjectFocusDescription = document.getElementById(event.target.getAttribute('aria-describedby'))?.textContent || "";
+					}
+				});
+				return true;
+			})()`, &notificationProbeInstalled))
+			const openCurrentProject = `section[id$="-notifications"] button[aria-label="Open project: Research brief · sample"]`
+			run(chromedp.WaitVisible(openCurrentProject, chromedp.ByQuery), chromedp.Focus(openCurrentProject, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + projectRegion + `') && window.fixtureProjectFocusDescription.includes('Research brief · sample')`)
+			wait(`!!document.querySelector('` + projectRegion + ` nav[aria-label="Project sections"]')`)
+			check(`window.fixtureNotificationWorkspaceReads >= 1 && window.fixtureNotificationProjectReads >= 1 && !document.querySelector('` + projectRegion + `').hidden`)
+			run(chromedp.Focus(notificationSection, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			const openMissingProject = `section[id$="-notifications"] button[aria-label="Open project: Unavailable fixture project"]`
+			run(chromedp.WaitVisible(openMissingProject, chromedp.ByQuery), chromedp.Focus(openMissingProject, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
+			wait(`document.activeElement === document.querySelector('` + projectRegion + `') && window.fixtureProjectFocusDescription.includes('The requested project is unavailable') && !document.querySelector('` + projectRegion + ` nav[aria-label="Project sections"]')`)
+			check(`window.fixtureNotificationWorkspaceReads >= 2 && window.fixtureNotificationProjectReads >= 2 && window.fixtureUnavailableProjectReads === 0`)
+			check(`document.querySelector('select:has(option[value="sample-workspace"])')?.value === 'sample-workspace' && document.querySelector('select:has(option[value="sample-project"])')?.value === ''`)
+			checkLayout()
 		})
 	}
 }

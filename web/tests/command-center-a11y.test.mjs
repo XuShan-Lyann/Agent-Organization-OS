@@ -241,6 +241,123 @@ test("LiveProject opens attention through a new graph read before requesting tas
   assert.match(live, /if \(accepted\.followupLiveRefresh\) \{reloadScheduler\.current\?\.request\(\);\}/);
 });
 
+const loadWorkspaceNavigation = () => import("../src/lib/command-center-notification-navigation.ts");
+const catalogWorkspaces = [{id: "workspace-a"}, {id: "workspace-b"}];
+const catalogProjects = [{id: "first", workspace_id: "workspace-a"}, {id: "target", workspace_id: "workspace-a"}, {id: "other", workspace_id: "workspace-b"}];
+
+test("Notification project selection requires the exact fresh workspace and never substitutes a project", async () => {
+  const {createWorkspaceProjectLoads, reconcileWorkspaceProjectSelection} = await loadWorkspaceNavigation();
+  const loads = createWorkspaceProjectLoads();
+  const request = loads.beginNotification("workspace-a", "workspace-a", "target");
+  assert.deepEqual(loads.acceptCatalog(request, catalogWorkspaces, catalogProjects, {}), {
+    workspaceID: "workspace-a", projectID: "target", preferred: {workspace: "workspace-a", project: "target"},
+    navigation: {revision: request.revision, workspaceID: "workspace-a", projectID: "target", status: "found", focusPending: true},
+  });
+  const absent = loads.beginNotification("workspace-a", "workspace-a", "target");
+  const foreignCatalog = [{id: "first", workspace_id: "workspace-a"}, {id: "target", workspace_id: "workspace-b"}];
+  const missing = loads.acceptCatalog(absent, catalogWorkspaces, foreignCatalog, {});
+  assert.deepEqual(missing, {
+    workspaceID: "workspace-a", projectID: "", preferred: {workspace: "workspace-a", project: ""},
+    navigation: {revision: absent.revision, workspaceID: "workspace-a", projectID: "target", status: "project-missing", focusPending: true},
+  });
+  assert.equal(reconcileWorkspaceProjectSelection(catalogWorkspaces, catalogProjects, missing.preferred).projectID, "", "a later read cannot auto-select a different project or resurrect the pointer");
+  const revoked = loads.beginNotification("workspace-a", "workspace-a", "target");
+  const missingWorkspace = loads.acceptCatalog(revoked, [{id: "workspace-b"}], catalogProjects, {});
+  assert.deepEqual(missingWorkspace, {
+    workspaceID: "", projectID: "", preferred: {workspace: "", project: ""},
+    navigation: {revision: revoked.revision, workspaceID: "workspace-a", projectID: "target", status: "workspace-missing", focusPending: true},
+  });
+  assert.equal(reconcileWorkspaceProjectSelection(catalogWorkspaces, catalogProjects, missingWorkspace.preferred).workspaceID, "");
+  assert.deepEqual(reconcileWorkspaceProjectSelection(catalogWorkspaces, catalogProjects, {}), {workspaceID: "workspace-a", projectID: "first", preferred: {workspace: "workspace-a", project: "first"}});
+  assert.equal(reconcileWorkspaceProjectSelection(catalogWorkspaces, catalogProjects, {workspace: "workspace-a", project: "deleted"}).projectID, "");
+  const initiallyEmpty = reconcileWorkspaceProjectSelection(catalogWorkspaces, [], {workspace: "workspace-a"});
+  assert.deepEqual(initiallyEmpty.preferred, {workspace: "workspace-a"});
+  assert.equal(reconcileWorkspaceProjectSelection(catalogWorkspaces, catalogProjects, initiallyEmpty.preferred).projectID, "first");
+});
+
+test("Notification catalog generations reject stale workspace pointers and superseded responses", async () => {
+  const {createWorkspaceProjectLoads} = await loadWorkspaceNavigation();
+  const loads = createWorkspaceProjectLoads();
+  const initial = loads.current();
+  assert.equal(loads.beginNotification("workspace-b", "workspace-a", "target"), undefined);
+  assert.equal(loads.current(), initial);
+  assert.equal(loads.beginNotification("workspace-a", "workspace-a", ""), undefined);
+  const old = loads.beginNotification("workspace-a", "workspace-a", "target");
+  assert.equal(loads.isPending(old), true);
+  const switched = loads.begin();
+  assert.equal(loads.acceptCatalog(old, catalogWorkspaces, catalogProjects, {}), undefined);
+  assert.equal(loads.fail(old), false);
+  assert.deepEqual(loads.acceptCatalog(switched, catalogWorkspaces, catalogProjects, {workspace: "workspace-b", project: "other"}), {
+    workspaceID: "workspace-b", projectID: "other", preferred: {workspace: "workspace-b", project: "other"}, navigation: undefined,
+  });
+  assert.equal(loads.acceptCatalog(switched, catalogWorkspaces, catalogProjects, {}), undefined);
+  const rejected = loads.beginNotification("workspace-a", "workspace-a", "target");
+  assert.equal(loads.fail(rejected), true);
+  assert.equal(loads.isPending(rejected), false);
+  assert.equal(loads.acceptCatalog(rejected, catalogWorkspaces, catalogProjects, {}), undefined);
+  const reopened = loads.beginNotification("workspace-a", "workspace-a", "target");
+  assert.ok(reopened.revision > rejected.revision);
+  assert.equal(loads.acceptCatalog(reopened, catalogWorkspaces, catalogProjects, {}).navigation.focusPending, true);
+  const malformed = loads.beginNotification("workspace-a", "workspace-a", "target");
+  assert.throws(() => loads.acceptCatalog(malformed, [null], catalogProjects, {}));
+  assert.equal(loads.fail(malformed), true, "malformed input must still reach current-generation error handling");
+});
+
+test("Notification focus and description remain bound to the exact project and generation", async () => {
+  const {notificationProjectUnavailable, consumeNotificationProjectFocus} = await loadWorkspaceNavigation();
+  const route = {revision: 7, workspaceID: "workspace-a", projectID: "target", status: "found", focusPending: true};
+  const target = catalogProjects[1];
+  assert.equal(notificationProjectUnavailable(route, "workspace-a", target), undefined);
+  assert.equal(notificationProjectUnavailable(route, "workspace-a", catalogProjects[0]), "project-missing");
+  assert.equal(notificationProjectUnavailable(route, "workspace-b", {...target, workspace_id: "workspace-b"}), "workspace-missing");
+  assert.equal(notificationProjectUnavailable({...route, status: "project-missing"}, "workspace-a", target), "project-missing");
+  assert.equal(consumeNotificationProjectFocus(route, 6), route);
+  assert.deepEqual(consumeNotificationProjectFocus(route, 7), {...route, focusPending: false});
+});
+
+test("Notification destination region describes the confirmed project or an unavailable notice without substitute content", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {ProjectWorkspaceRegion} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const navigation = {revision: 3, workspaceID: "workspace-a", projectID: "target", status: "found", focusPending: true};
+    const props = {id: "fixture-project-region", active: true, workspaceID: "workspace-a", navigation, l: (english) => english, emptyContent: React.createElement("p", {}, "Choose from the list"), children: React.createElement("p", {}, "Confirmed project content")};
+    const confirmed = renderToStaticMarkup(React.createElement(ProjectWorkspaceRegion, {...props, project: {...catalogProjects[1], name: "Target fixture project"}}));
+    const tag = confirmed.match(/<section\b([^>]*)>/)?.[1];
+    assert.match(tag, /tabindex="-1"/);
+    assert.match(tag, /aria-label="Project workspace"/);
+    const description = tag.match(/aria-describedby="([^"]+)"/)?.[1];
+    assert.ok(description);
+    assert.ok(collectMatches(confirmed, /<span\b([^>]*)>([^<]*)<\/span>/g).some((match) => match[1].includes(`id="${description}"`) && match[2].includes("Target fixture project")));
+    assert.match(confirmed, /Confirmed project content/);
+    const missing = renderToStaticMarkup(React.createElement(ProjectWorkspaceRegion, {...props, project: {...catalogProjects[0], name: "Unrelated project"}, navigation: {...navigation, status: "project-missing"}}));
+    assert.doesNotMatch(missing, /Confirmed project content|Unrelated project/);
+    assert.match(missing, /Choose from the list/);
+    const missingTag = missing.match(/<section\b([^>]*)>/)?.[1];
+    const noticeID = missingTag.match(/aria-describedby="([^"]+)"/)?.[1];
+    const notice = collectMatches(missing, /<p\b([^>]*)>([^<]*)<\/p>/g).find((match) => match[1].includes(`id="${noticeID}"`));
+    assert.match(notice?.[1], /role="status"/);
+    assert.match(notice?.[1], /aria-live="polite"/);
+    assert.match(notice?.[2], /requested project is unavailable/i);
+    const wrongWorkspace = renderToStaticMarkup(React.createElement(ProjectWorkspaceRegion, {...props, workspaceID: "workspace-b", project: {...catalogProjects[2], name: "Unrelated workspace project"}}));
+    assert.match(wrongWorkspace, /requested workspace is unavailable/i);
+    assert.doesNotMatch(wrongWorkspace, /Confirmed project content/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("OrganizationWorkbench opens notifications by refreshing both catalogs before mounting a project", () => {
+  const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
+  const organization = source.slice(source.indexOf("function OrganizationWorkbench("), source.indexOf("function LiveWorkbench("));
+  assert.match(organization, /catalogLoads\.beginNotification\(preferred\.current\.workspace[^,]*, sourceWorkspaceID, id\)/);
+  assert.match(organization, /Promise\.all\(\[Backend\.workspaces\(organization, controller\.signal\), Backend\.projects\(organization, controller\.signal\)\]\)/);
+  assert.match(organization, /catalogLoads\.acceptCatalog\(reload, ws, ps, preferred\.current\)/);
+  assert.match(organization, /onSelect=\{\(id\) => openNotificationProject\(workspace\.id, id\)\}/);
+  assert.match(organization, /setProjectID\(accepted\.projectID\)/);
+  assert.match(organization, /<ProjectWorkspaceRegion/);
+  assert.doesNotMatch(organization, /if \(projects\.some\(\(item\) => item\.id === id/);
+});
+
 test("CommandCenterPage source preserves keyboard navigation, live status, and responsive touch guards", () => {
   const source = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
   for (const keyName of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
@@ -651,6 +768,28 @@ test("Opt-in attention fixture exposes an unavailable pointer without inventing 
     assert.ok(feed.items.some((item) => item.task_id === "unavailable-fixture-task"));
     assert.ok(!(await Backend.snapshot(org, project)).graph.tasks.some((item) => item.id === "unavailable-fixture-task"));
     assert.equal(feed.side_effects, false);
+    assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await server.close();
+  }
+});
+
+test("Opt-in notification fixture exposes an unavailable project pointer without inventing a catalog entry", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const originalFetch = globalThis.fetch;
+  try {
+    const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
+    const Backend = await server.ssrLoadModule("/src/backend/CommandCenterBackend.ts");
+    const org = "sample-org", workspace = "sample-workspace";
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid");
+    assert.equal((await Backend.workspaceNotifications(org, workspace)).items.length, 1);
+    globalThis.fetch = createReadOnlyFixtureFetch("http://fixture.invalid", {staleNotification: true});
+    const feed = await Backend.workspaceNotifications(org, workspace);
+    assert.equal(feed.items.length, 2);
+    assert.ok(feed.items.some((item) => item.project_id === "unavailable-fixture-project"));
+    assert.ok(!(await Backend.projects(org)).some((item) => item.id === "unavailable-fixture-project"));
+    assert.equal((await Backend.workspaces(org)).length, 1);
     assert.equal((await fetch("/api/command-center/v1/projects", {method: "POST"})).status, 403);
   } finally {
     globalThis.fetch = originalFetch;

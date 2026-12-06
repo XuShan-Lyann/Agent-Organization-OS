@@ -9,6 +9,14 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Fixed workspace notification project navigation: fresh workspace/project
+  catalogs and generation checks select only the exact in-scope project;
+  missing pointers retain an explicit empty selection and focus a named
+  project region with an accessible unavailable notice. Six additional
+  regressions pass (128/128 Web tests), plus isolated production/fixture
+  builds and browser-test compilation. The `?staleNotification=1` opt-in
+  fixture extends the required three-viewport keyboard matrix; rendered
+  acceptance remains pending (`docs/testing.md` §3.52).
 - Added generation-bound Attention -> Task keyboard navigation (`web/src/lib/command-center-attention-navigation.ts`),
   re-reading the project graph before switching to Tasks across all widths,
   focusing only the requested task details on match or the named task graph
