@@ -1080,6 +1080,20 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - 全仓 Go：执行 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**918 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `120.32s`、`routers` `11.259s`、`benchmark` `6.579s`、`sdk/adapter` `5.424s`、`sdk/conformance/runner` `2.565s`）。
 - **未验证边界**：新提交尚未推送执行远程同 SHA 四流 CI（含 Linux `-race`、CI `Go-Linter` 与 Chromium 三视口）及原始 ZIP 归档字节核验；真实 Linux 宿主机容器守护进程 / OS UID / 真实 SSH 宿主机联调、真机与屏幕阅读器及外部生产部署门禁仍开放。
 
+### 3.74 候选提交 94adc877 五流同 SHA 远程 CI、原始 ZIP 与真实 Linux Docker / OpenSSH 隔离回归（2026-12-07）
+
+- **本地交叉编译与静态检查**：对 `internal/commandcenter/isolationtest` 执行 `gofumpt -w/-l` 零差异、`GOOS=linux GOARCH=amd64 go test -c` 与 `go vet ./internal/commandcenter/isolationtest` 通过；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 与 `go test ./internal/commandcenter/isolationtest -tags skipCi/-count=1` 全部退出 `0`；`web/tests/command-center-browser-evidence.test.mjs` **34/34 PASS**。
+- **远程五流同 SHA 实测（`94adc877af156cc674f0a2a66afd1e4b4ab27f67e157cce6612b9702248c8ea4`，attempt `1`）**：
+  - 四条发布门禁工作流全绿：`Build` `47786372561`、`sdk-conformance` `47786372783`、`Command Center browser acceptance` `47786372641`、`dependency-audit` `47786372793`。
+  - 真实 Linux 隔离工作流 `Command Center Linux isolation`（`47786372938`，`linux-isolation` `146517493473`）全绿（注：前序提交 `c47e06a2` 曾命中测试密钥路径未按 `org-a/default/ssh-cert-1.json` 建目录与 TCP 探测触发 OpenSSH `PerSourcePenalties` 的测试配置缺陷，已于 `94adc877` 修复并通过）。
+- **原始 ZIP 字节与 JSONL 证据核验**：
+  - `node web/scripts/check-command-center-release-metadata.mjs <manifest.json> --artifacts-dir <artifacts>` 退出 `0`：`openagent.release-metadata/v2`、`metadata_consistent: true`、`artifact_contents_verified: true`。
+  - `go run ./tools/ccrelease-evidence <manifest.json> <artifacts>` 退出 `0`：`openagent.release-evidence/v1`、`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`。
+  - `command-center-race-evidence.zip`（`16043604933`，`36912` bytes，`sha256:e2e506021ba23b80ed6de5066bc856c518e3a271e1ee82a4b78fa73175223092`）：Linux `-race` `internal/commandcenter` `required_passed: 28`、`passed: 486`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence.zip`（`16043433872`，`1028` bytes，`sha256:3431391054d7fc14942bedb55e53f256d8295884ffd98895a63b66d063b25b65`）：`TestCommandCenterResponsivePanelsInBrowser` `[390, 768, 1280]` PASS（覆盖 `termination_unconfirmed` 渲染告警）。
+  - `command-center-linux-isolation-evidence.zip`（`16045520028`，`599` bytes，`sha256:a22e3dc019dc51f741203f369c03d003a781cf1a16797cccf469c8626bb2414e`，`verified_from_file: true`）：`TestRealDockerContainerIsolationAndCancellation` PASS（`7.11s`）、`TestRealOpenSSHUserCertAndProcessGroupCancellation` PASS（`0.41s`）、包 PASS（`7.529s`，0 SKIP / 0 FAIL）。
+- **未验证边界**：宿主机非容器 `IsolationOSUser` UID 降权、多主机生产 SSH 联调、真实 CLI 厂商人工重登录与版本锁定兼容性、真机与屏幕阅读器、外部生产 OTLP/Connector 部署、实模评估及正式发包门禁仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
