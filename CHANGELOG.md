@@ -9,6 +9,8 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Added fail-closed OCI container termination re-confirmation on `CancelExecution` to unblock `termination_unconfirmed` tasks (`08-Implementation-Status.md` §3.85, `docs/testing.md` §3.76):
+  - Added `Store.confirmContainerTermination` in `internal/commandcenter/runtime_container.go` and wired `!wasRunning` container checks into `CancelExecution` (`runtime_store.go`), requiring isolated `rm -f`, empty `ps -a`, and absent `inspect --type container` before setting `termination_confirmed=1` (`TestContainerCancelExecutionReconfirmsTerminationAndUnblocksTask`, plus real `dockerd` unblock flow in `TestRealDockerContainerIsolationAndCancellation`, `f4983869` 5-workflow CI & raw ZIP verified).
 - Hardened `FR-051` Unix `IsolationOSUser`/`IsolationContainer` runtime isolation and added real Linux CI verification (`08-Implementation-Status.md` §3.83–§3.84, `docs/testing.md` §3.74–§3.75):
   - Fixed `applyOSUserIsolation` in `internal/commandcenter/runtime_isolation_unix.go` (`Groups: []uint32{}, NoSetGroups: false`) so Go executes `setgroups(0, NULL)` before `setgid`/`setuid` and drops inherited root supplementary groups (`TestApplyOSUserIsolationClearsSupplementaryGroups`).
   - Added `prepareIsolatedRuntimeHomeOwnership` in `cli_isolation.go` and `runtime_isolation_unix.go` so ephemeral `runtime_home` directories are writable by dropped `IsolationOSUser` (`os.Lchown`) and `IsolationContainer` (`home` subdir under `0o700` outer dir, `TestPrepareIsolatedRuntimeHomeContainerAndCleanup`).
