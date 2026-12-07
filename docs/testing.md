@@ -1087,6 +1087,7 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 | 包/测试 | 依赖 | 无依赖时行为 |
 |---|---|---|
 | `tools/ccrelease-evidence`（跨进程合成夹具） | 本机 Node、Go | `TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers` 由 `internal/testenv` 报告缺失工具原因；`-tags skipCi` 仍覆盖纯 Go 归档/绑定逻辑 |
+| `internal/commandcenter/isolationtest` | Linux `docker` 守护进程与 `/usr/sbin/sshd` | 构建标签 `//go:build linux && !skipCi`，非 Linux 或缺少 `docker`/`sshd` 时跳过或按集成层排除；独立 CI 工作流 `Command Center Linux isolation` 禁止跳过并强制校验两项真机隔离通过 |
 | `internal/commandcenter/browsertest` | Chromium/Chrome/Edge、Node、Vite | `TestCommandCenterResponsivePanelsInBrowser` 显式按缺失依赖 skip；已找到依赖但启动失败仍是 FAIL |
 | `internal/commandcenter/gitdiagnostics`（真实夹具） | Git | `TestCompareRealGitWorktreeFixtures` 缺失 Git 时显式 skip；8 项离线纯函数不依赖 Git |
 | `audio` | `ffmpeg` 在 `PATH` | `TestGetAudioFromVideo` 跳过 |

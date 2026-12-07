@@ -1,0 +1,78 @@
+name: Command Center Linux isolation
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-256 repository support)
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - name: Verify Docker daemon and sshd availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker info --format 'Docker ServerVersion={{.ServerVersion}}'
+          if [[ ! -x /usr/sbin/sshd ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
+          /usr/sbin/sshd -V 2>&1 || true
+      - name: Run real Linux Docker and OpenSSH isolation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -json -count=1 -v -timeout 5m ./internal/commandcenter/isolationtest | tee "$RUNNER_TEMP/command-center-linux-isolation.jsonl"
+          python3 - "$RUNNER_TEMP/command-center-linux-isolation.jsonl" <<'PY'
+          import json, sys
+          pkg = "github.com/the-open-agent/openagent/internal/commandcenter/isolationtest"
+          required = {
+              "TestRealDockerContainerIsolationAndCancellation",
+              "TestRealOpenSSHUserCertAndProcessGroupCancellation",
+          }
+          states = {}
+          pkg_pass = False
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              for raw in fh:
+                  raw = raw.strip()
+                  if not raw:
+                      continue
+                  ev = json.loads(raw)
+                  if ev.get("Package") != pkg:
+                      continue
+                  test = ev.get("Test")
+                  action = ev.get("Action")
+                  if not test:
+                      if action == "pass":
+                          pkg_pass = True
+                      elif action in ("fail", "skip"):
+                          raise SystemExit(f"package {pkg} {action}")
+                  else:
+                      if action in ("pass", "fail", "skip"):
+                          states[test] = action
+                      if action in ("fail", "skip"):
+                          raise SystemExit(f"test {test} {action}")
+          if not pkg_pass:
+              raise SystemExit(f"missing package pass for {pkg}")
+          missing = [name for name in sorted(required) if states.get(name) != "pass"]
+          if missing:
+              raise SystemExit(f"missing required passing tests: {missing}")
+          print(f"Linux isolation passed: {sorted(required)}")
+          PY
+      - name: Retain Linux isolation test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-center-linux-isolation-evidence
+          path: ${{ runner.temp }}/command-center-linux-isolation.jsonl
+          if-no-files-found: warn
