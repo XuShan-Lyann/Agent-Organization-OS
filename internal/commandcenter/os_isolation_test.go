@@ -5,9 +5,11 @@ package commandcenter
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -227,6 +229,10 @@ func TestOSIsolationFailsClosedOnUnsupportedPlatformOrUnconfiguredContainer(t *t
 }
 
 func buildMockContainerRuntime(t *testing.T, dir, name string) string {
+	return buildRecordingMockContainerRuntime(t, dir, name, "")
+}
+
+func buildRecordingMockContainerRuntime(t *testing.T, dir, name, logPath string) string {
 	t.Helper()
 	srcDir := t.TempDir()
 	src := filepath.Join(srcDir, "main.go")
@@ -237,7 +243,19 @@ import (
 	"strings"
 	"time"
 )
+const cleanupLogPath = ` + fmt.Sprintf("%q", logPath) + `
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "rm" {
+		if cleanupLogPath != "" {
+			f, err := os.OpenFile(cleanupLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				os.Exit(1)
+			}
+			_, _ = fmt.Fprintf(f, "%s|LEAK=%s\n", strings.Join(os.Args[1:], "|"), os.Getenv("HOST_SECRET_SHOULD_NOT_LEAK"))
+			_ = f.Close()
+		}
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "run" {
 		switch os.Args[len(os.Args)-1] {
 		case "fixture-cli-error":
@@ -245,7 +263,7 @@ func main() {
 		case "fixture-workload-exit":
 			os.Exit(3)
 		case "fixture-cli-block":
-			if err := os.WriteFile(os.Args[len(os.Args)-2], []byte("started"), 0600); err != nil {
+			if err := os.WriteFile(os.Args[len(os.Args)-2], []byte("started"), 0o600); err != nil {
 				os.Exit(125)
 			}
 			time.Sleep(30 * time.Second)
@@ -267,6 +285,33 @@ func main() {
 		t.Fatalf("build mock container runtime: %v\n%s", err, out)
 	}
 	return bin
+}
+
+func TestContainerExecutionNameSanitizationAndDeterminism(t *testing.T) {
+	pattern := regexp.MustCompile(`^cc-exec-[0-9a-f]{24}$`)
+	a1 := containerExecutionName("exec-1")
+	a2 := containerExecutionName("exec-1")
+	b := containerExecutionName("exec-2")
+	if a1 != a2 || !pattern.MatchString(a1) || !pattern.MatchString(b) || a1 == b {
+		t.Fatalf("unexpected deterministic container names: a1=%q a2=%q b=%q", a1, a2, b)
+	}
+	dirty := containerExecutionName("bad; rm -rf / --privileged")
+	if !pattern.MatchString(dirty) || strings.ContainsAny(dirty, "; /") {
+		t.Fatalf("unsanitized container name: %q", dirty)
+	}
+	anon1 := containerExecutionName("")
+	anon2 := containerExecutionName("")
+	if !pattern.MatchString(anon1) || !pattern.MatchString(anon2) || anon1 == anon2 {
+		t.Fatalf("unexpected anonymous container names: anon1=%q anon2=%q", anon1, anon2)
+	}
+	if !validContainerName(a1) || !validContainerName(dirty) || !validContainerName(anon1) {
+		t.Fatalf("validContainerName rejected valid generated names")
+	}
+	for _, bad := range []string{"", "--flag", "cc-exec-SHORT", "cc-exec-ZZZZZZZZZZZZZZZZZZZZZZZZ", "other-0123456789abcdef01234567"} {
+		if validContainerName(bad) {
+			t.Fatalf("validContainerName accepted invalid name %q", bad)
+		}
+	}
 }
 
 func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
@@ -354,6 +399,7 @@ func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
 	normalizedOut := strings.ReplaceAll(execRes.Output, "\r\n", "\n")
 	for _, want := range []string{
 		"--rm",
+		"--name|" + containerExecutionName(execRes.ID),
 		"--read-only",
 		"--cap-drop=ALL",
 		"--security-opt=no-new-privileges",
@@ -392,10 +438,12 @@ func TestContainerExecutionTerminationRequiresNormalAttachedExit(t *testing.T) {
 	root := t.TempDir()
 	program := filepath.Join(root, "helper"+executableSuffix())
 	copyFile(t, helperProgram(t), program)
-	runtimeBin := buildMockContainerRuntime(t, t.TempDir(), "podman")
+	cleanupLog := filepath.Join(t.TempDir(), "oci-cleanup.log")
+	runtimeBin := buildRecordingMockContainerRuntime(t, t.TempDir(), "podman", cleanupLog)
 	if err := s.SetContainerRuntime(ContainerRuntimeConfig{Binary: runtimeBin}); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOST_SECRET_SHOULD_NOT_LEAK", "top-secret-host-token")
 	adapter := okVal[Adapter](t)(s.RegisterAdapter(ctx, operator, "register-termination-fixture", DefaultWorkspace, NewAdapter{
 		ID: "container-termination", Kind: AdapterLocal, Version: "1.0.0", Capabilities: localCapabilities(),
 		Local: &LocalAdapterConfig{
@@ -428,6 +476,7 @@ func TestContainerExecutionTerminationRequiresNormalAttachedExit(t *testing.T) {
 		{name: "cancel", want: ExecutionCancelled, unconfirmed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(cleanupLog)
 			id := "ctr-termination-" + tc.name
 			running := start(t, s, mustTask(t)(s.CreateTask(ctx, operator, "create-"+id, "demo", NewTask{
 				ID: id, Title: "OCI termination fixture", Objective: "Run fixture", Acceptance: "Check outcome", Budget: 10, MaxAttempts: 3, Idempotent: true,
@@ -486,6 +535,20 @@ func TestContainerExecutionTerminationRequiresNormalAttachedExit(t *testing.T) {
 				if _, err := os.Stat(marker); err != nil {
 					t.Fatalf("verify OCI CLI had started before timeout: %v", err)
 				}
+			}
+			cleanupBytes, readCleanupErr := os.ReadFile(cleanupLog)
+			if readCleanupErr != nil && !errors.Is(readCleanupErr, os.ErrNotExist) {
+				t.Fatalf("read cleanup log: %v", readCleanupErr)
+			}
+			cleanupLines := strings.ReplaceAll(string(cleanupBytes), "\r\n", "\n")
+			cName := containerExecutionName(outcome.ID)
+			if tc.unconfirmed {
+				wantCleanup := "rm|-f|" + cName + "|LEAK=\n"
+				if !strings.Contains(cleanupLines, wantCleanup) {
+					t.Fatalf("expected forced OCI cleanup %q on unconfirmed exit, got %q", wantCleanup, cleanupLines)
+				}
+			} else if strings.Contains(cleanupLines, cName) {
+				t.Fatalf("unexpected OCI cleanup for normal exit %q: %q", cName, cleanupLines)
 			}
 			if !tc.unconfirmed {
 				okVal[Execution](t)(s.Execute(ctx, mock, "ordinary-next-"+id, "demo", id, request))

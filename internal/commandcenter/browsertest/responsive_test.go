@@ -263,6 +263,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 			const openReview = `section[id$="-attention"] button[aria-label="Open task: Editorial review"]`
 			run(chromedp.WaitVisible(openReview, chromedp.ByQuery), chromedp.Focus(openReview, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter))
 			wait(`document.activeElement === document.querySelector('` + taskDetail + `') && document.querySelector('button[data-task-card="review"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('` + taskDetail + ` h3')?.textContent === 'Editorial review'`)
+			wait(`document.querySelector('` + taskDetail + `')?.innerText.includes('1 unconfirmed execution termination(s); retries and new runs stay blocked until confirmed.')`)
 			check(`window.fixtureTaskFocusDescription === 'Editorial review' && window.fixtureAttentionGraphReads >= 1`)
 			check(`!document.querySelector('section[id$="-tasks"]').hidden && document.querySelector('section[id$="-attention"]').hidden`)
 			run(chromedp.Focus(tasks, chromedp.ByQuery), chromedp.KeyEvent(kb.Home))
@@ -280,7 +281,7 @@ await build({logLevel:"error", build:{outDir:process.argv[1], emptyOutDir:false,
 				wait(fmt.Sprintf(`document.querySelector('section[id$="-%s"]:not([hidden])')?.innerText.includes(%q)`, panel.suffix, panel.content))
 				switch panel.suffix {
 				case "workspace":
-					wait(`(() => { const s = document.querySelector('section[id$="-workspace"]:not([hidden])'); return !!s && s.innerText.includes('Synthetic read-only handoff checkpoint') && s.innerText.includes('mock-local') && s.innerText.includes('fixture verification output line 1') && s.innerText.includes('33333333'); })()`)
+					wait(`(() => { const s = document.querySelector('section[id$="-workspace"]:not([hidden])'); return !!s && s.innerText.includes('Synthetic read-only handoff checkpoint') && s.innerText.includes('mock-local') && s.innerText.includes('fixture verification output line 1') && s.innerText.includes('33333333') && s.innerText.includes('Termination unconfirmed') && s.innerText.includes('Execution termination is unconfirmed; retries and new runs stay blocked until confirmed.'); })()`)
 					checkLayout()
 					scopedBtn := `//section[contains(@id, '-workspace') and not(@hidden)]//div[@role='group' and @aria-label='IDE panel filter']//button[normalize-space(.)='Scoped files & artifacts']`
 					run(chromedp.WaitVisible(scopedBtn, chromedp.BySearch), chromedp.Focus(scopedBtn, chromedp.BySearch), chromedp.KeyEvent(kb.Enter))

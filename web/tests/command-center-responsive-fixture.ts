@@ -151,6 +151,17 @@ const ideExecutions: IDEExecutionSummary[] = [{
   duration_ms: 42,
   created_at: generatedAt,
   finished_at: generatedAt + 1,
+}, {
+  id: "exec-2",
+  task_id: "review",
+  adapter_id: "mock-local",
+  state: "cancelled",
+  exit_code: -1,
+  output: "fixture cancelled before daemon confirmation",
+  duration_ms: 19,
+  termination_unconfirmed: true,
+  created_at: generatedAt + 2,
+  finished_at: generatedAt + 3,
 }];
 const ideHandoffs: HarnessHandoffRecord[] = [{
   tenant_id: "sample-org",
@@ -280,7 +291,22 @@ export function createReadOnlyFixtureFetch(origin: string, options: {staleAttent
     }
     if (path.startsWith(`${projectPath}/tasks/`) && path.endsWith("/facts")) {
       const task = demoSnapshot.graph.tasks.find((item) => item.id === path.split("/").at(-2));
-      if (task) {return response({project_id: demoProject.id, task_id: task.id, task_state: task.state, task_version: task.version, generated_at: generatedAt, side_effects: false, agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []}, harness_events: {trust: "platform_harness_event", events: demoSnapshot.events.filter((event) => event.task_id === task.id), executions: []}, objective_evidence: {trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: []}});}
+      if (task) {
+        const executions = task.id === "review" ? [{
+          id: "exec-2",
+          adapter_id: "mock-local",
+          state: "cancelled" as const,
+          exit_code: -1,
+          duration_ms: 19,
+          requested_by: actorID,
+          trust: "platform_harness_event" as const,
+          termination_unconfirmed: true,
+          created_at: generatedAt + 2,
+          started_at: generatedAt + 2,
+          finished_at: generatedAt + 3,
+        }] : [];
+        return response({project_id: demoProject.id, task_id: task.id, task_state: task.state, task_version: task.version, generated_at: generatedAt, side_effects: false, agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []}, harness_events: {trust: "platform_harness_event", events: demoSnapshot.events.filter((event) => event.task_id === task.id), executions}, objective_evidence: {trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: []}});
+      }
     }
     if (path.startsWith(`${projectPath}/tasks/`) && path.endsWith("/recovery-evidence")) {
       const task = demoSnapshot.graph.tasks.find((item) => item.id === path.split("/").at(-2));

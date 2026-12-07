@@ -64,7 +64,7 @@ func (s *Store) runPlan(ctx context.Context, scope SecretScope, id string, plan 
 func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64) executionOutcome {
 	switch plan.kind {
 	case AdapterLocal:
-		return runLocalWithOptions(runCtx, plan.local, argv, maxOutput, s.secretsDir(), s.containerRuntimeConfig(), plan.network)
+		return runLocalWithExecution(runCtx, id, plan.local, argv, maxOutput, s.secretsDir(), s.containerRuntimeConfig(), plan.network)
 	case AdapterSSH:
 		return s.runSSH(runCtx, scope, id, plan.ssh, plan.credentialRef, argv, maxOutput)
 	case AdapterRemote:
@@ -460,6 +460,10 @@ func runLocalWithSecrets(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 }
 
 func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool) executionOutcome {
+	return runLocalWithExecution(ctx, "", cfg, argv, maxOutput, secretsDir, containerRT, allowNetwork)
+}
+
+func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool) executionOutcome {
 	if isDeniedCredentialPath(cfg.Root, secretsDir, cfg.RuntimeHome) {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "workspace root is denied"}
 	}
@@ -483,12 +487,14 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
 	}
 	var command *exec.Cmd
+	var containerName string
 	containerized := cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer
 	if containerized {
 		if containerRT == nil {
 			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: ErrUnsupported.Error()}
 		}
-		containerArgs, err := buildContainerRunArgs(cfg, root, runtimeHome, program, argv[1:], allowNetwork, containerRT)
+		containerName = containerExecutionName(executionID)
+		containerArgs, err := buildContainerRunArgs(cfg, root, runtimeHome, program, argv[1:], allowNetwork, containerRT, containerName)
 		if err != nil {
 			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
 		}
@@ -520,6 +526,9 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		_ = command.Process.Kill()
 		_ = command.Wait()
 		tree.release()
+		if containerized {
+			cleanupContainerExecution(containerRT.Binary, runtimeHome, containerName)
+		}
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err), TerminationUnknown: containerized}
 	}
 	runErr := command.Wait()
@@ -530,12 +539,11 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		Output: output.String(), Truncated: output.Truncated(),
 		TerminationUnknown: containerized && ctx.Err() != nil,
 	}
-	if runErr == nil {
-		outcome.State = ExecutionSucceeded
-		return outcome
-	}
 	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) {
+	switch {
+	case runErr == nil:
+		outcome.State = ExecutionSucceeded
+	case errors.As(runErr, &exitErr):
 		outcome.State = ExecutionFailed
 		outcome.ExitCode = exitErr.ExitCode()
 		outcome.Error = "process exited with code " + strconv.Itoa(outcome.ExitCode)
@@ -544,12 +552,15 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		if containerized && (outcome.ExitCode < 0 || outcome.ExitCode > 255 || outcome.ExitCode == 125) {
 			outcome.TerminationUnknown = true
 		}
-		return outcome
+	default:
+		outcome.State = ExecutionFailed
+		outcome.ExitCode = -1
+		outcome.Error = boundedError(runErr)
+		outcome.TerminationUnknown = containerized
 	}
-	outcome.State = ExecutionFailed
-	outcome.ExitCode = -1
-	outcome.Error = boundedError(runErr)
-	outcome.TerminationUnknown = containerized
+	if containerized && outcome.TerminationUnknown {
+		cleanupContainerExecution(containerRT.Binary, runtimeHome, containerName)
+	}
 	return outcome
 }
 

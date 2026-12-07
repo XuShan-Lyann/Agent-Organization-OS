@@ -4,14 +4,24 @@
 package commandcenter
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const defaultContainerPIDsLimit = 256
+const (
+	defaultContainerPIDsLimit = 256
+	containerNamePrefix       = "cc-exec-"
+	containerNameHexLen       = 24
+)
 
 // ContainerRuntimeConfig specifies a host-verified OCI container CLI
 // (docker or podman) used only when a LocalAdapterConfig explicitly selects
@@ -96,11 +106,52 @@ func validateContainerRuntimeBinary(rt *ContainerRuntimeConfig, secretsDir strin
 	return nil
 }
 
-func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, program string, args []string, allowNetwork bool, rt *ContainerRuntimeConfig) ([]string, error) {
+func containerExecutionName(executionID string) string {
+	if trimmed := strings.TrimSpace(executionID); trimmed != "" {
+		sum := sha256.Sum256([]byte(trimmed))
+		return containerNamePrefix + hex.EncodeToString(sum[:containerNameHexLen/2])
+	}
+	var buf [containerNameHexLen / 2]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return containerNamePrefix + hex.EncodeToString(buf[:])
+	}
+	sum := sha256.Sum256([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
+	return containerNamePrefix + hex.EncodeToString(sum[:containerNameHexLen/2])
+}
+
+func validContainerName(name string) bool {
+	if len(name) != len(containerNamePrefix)+containerNameHexLen || !strings.HasPrefix(name, containerNamePrefix) {
+		return false
+	}
+	for i := len(containerNamePrefix); i < len(name); i++ {
+		b := name[i]
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanupContainerExecution(binary, runtimeHome, containerName string) {
+	if strings.TrimSpace(binary) == "" || !validContainerName(containerName) {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cleanupCtx, binary, "rm", "-f", containerName)
+	cmd.Env = isolatedEnvironment(runtimeHome)
+	cmd.WaitDelay = 2 * time.Second
+	_ = cmd.Run()
+}
+
+func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, program string, args []string, allowNetwork bool, rt *ContainerRuntimeConfig, containerName string) ([]string, error) {
 	if cfg == nil || cfg.Isolation == nil || cfg.Isolation.Mode != IsolationContainer || rt == nil {
 		return nil, ErrUnsupported
 	}
 	if !validContainerImage(cfg.Isolation.ContainerImage) || !cfg.Isolation.ReadOnlyRootFS || !cfg.Isolation.DropAllCapabilities {
+		return nil, ErrInvalid
+	}
+	if !validContainerName(containerName) {
 		return nil, ErrInvalid
 	}
 	uid, gid := cfg.Isolation.RunAsUID, cfg.Isolation.RunAsGID
@@ -122,6 +173,7 @@ func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, p
 	out := []string{
 		"run",
 		"--rm",
+		"--name", containerName,
 		"--read-only",
 		"--cap-drop=ALL",
 		"--security-opt=no-new-privileges",

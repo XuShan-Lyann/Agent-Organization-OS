@@ -9,6 +9,9 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Hardened `FR-051` OCI container lifecycle cleanup and extended 3-viewport browser acceptance for `termination_unconfirmed` (`08-Implementation-Status.md` §3.82, `docs/testing.md` §3.73):
+  - Added deterministic sanitized `--name cc-exec-<24-hex>` naming (`containerExecutionName`, `validContainerName`) and isolated `<binary> rm -f <name>` forced daemon cleanup (`cleanupContainerExecution`) in `internal/commandcenter/runtime_container.go` and `runtime_local.go` whenever container attachment fails or exits with `TerminationUnknown` (while preserving fail-closed `termination_unconfirmed` fences).
+  - Populated `termination_unconfirmed: true` in `web/tests/command-center-responsive-fixture.ts` and asserted its rendered warnings across `390px`/`768px`/`1280px` viewports in `internal/commandcenter/browsertest/responsive_test.go` (`Task details` and `IDE Workspace` `Runtime console`).
 - Surfaced schema v36 `termination_unconfirmed` across `TaskFacts`, Web workbench, and TypeScript/Python SDKs (`08-Implementation-Status.md` §3.80, `docs/testing.md` §3.71):
   - Added `TerminationUnconfirmed` (`json:"termination_unconfirmed,omitempty"`) to `HarnessExecutionFact` in `internal/commandcenter/types.go` and `facts.go` (`readHarnessEvents`).
   - Enforced strict boolean validation on `termination_unconfirmed` in `sdk/typescript`, `sdk/python`, and `web/src/backend/CommandCenterBackend.ts`, and rendered accessible `role="status"` warnings in `IDEWorkbenchPanel` (`Runtime console`) and `Dashboard` task details (`Three-tier fact model`).

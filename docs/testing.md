@@ -1071,6 +1071,15 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - `command-center-browser-evidence.zip`（ID `16041501653`，`971` bytes，`sha256:7477bd418869f111cb2aabc22732fc32ef75c701605ad1c251416952847442b7`，`verified_from_file: true`）：`TestCommandCenterResponsivePanelsInBrowser` `viewports: [390, 768, 1280]` PASS。
 - **未验证边界**：真实 Linux 宿主机容器守护进程 / OS UID 降权 / 真实 SSH 主机联调、物理设备与屏幕阅读器无障碍验收、外部生产 OTLP/Connector 部署、实模 Benchmark 评估与正式发包门禁仍开放。
 
+### 3.73 FR-051 OCI 容器命名生命周期清理与三视口 `termination_unconfirmed` 回归（2026-12-07）
+
+- **测试先行红灯**：在 `internal/commandcenter/os_isolation_test.go` 新增 `TestContainerExecutionNameSanitizationAndDeterminism` 并扩展 `TestContainerIsolationCommandAndExecutionHardening`（`--name`）与 `TestContainerExecutionTerminationRequiresNormalAttachedExit`（记录 `rm -f` 与宿主环境变量剥离），实现前 `go test` 按预期编译失败（`containerExecutionName`/`validContainerName` 未定义）。
+- **实现后本地全量实测**：
+  - Go 专项与静态检查：`gofumpt -w/-l` 零差异；定向 `go test ./internal/commandcenter -tags skipCi -run "^(TestOSIsolation|TestContainerExecutionName|TestContainerIsolation|TestContainerExecutionTermination)" -count=1 -v` **5/5 顶层测试（含全部子用例）PASS**（`11.241s`）；Windows `-race`（`CGO_ENABLED=1 CC=gcc`）同专项 PASS（`28.052s`，0 data race）；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出 `0`。
+  - Web 与本机 Edge 三视口：在 `C:\Users\15073\Desktop\项目\openagent\web` 运行 `npm.cmd run test:command-center` **156/156 PASS**（0 FAIL / 0 SKIP，`34.068s`）、`typecheck`、`lint` 全部退出 `0`；`CHROME_PATH="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"` 运行 `TestCommandCenterResponsivePanelsInBrowser` **390/768/1280 PASS**（含任务详情与 `IDE Workspace` 中 `termination_unconfirmed` 告警校验，`20.641s`，通过 `check-command-center-browser-evidence.mjs`）。
+  - 全仓 Go：执行 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**918 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `120.32s`、`routers` `11.259s`、`benchmark` `6.579s`、`sdk/adapter` `5.424s`、`sdk/conformance/runner` `2.565s`）。
+- **未验证边界**：新提交尚未推送执行远程同 SHA 四流 CI（含 Linux `-race`、CI `Go-Linter` 与 Chromium 三视口）及原始 ZIP 归档字节核验；真实 Linux 宿主机容器守护进程 / OS UID / 真实 SSH 宿主机联调、真机与屏幕阅读器及外部生产部署门禁仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

@@ -916,8 +916,10 @@ test("responsive fixture serves populated Phase 7 governance, team matrix, and I
     assert.equal(ide.scoped_artifacts[0].hash.length, 64);
     assert.equal(ide.adapters.length, 1);
     assert.equal(ide.adapters[0].id, "mock-local");
-    assert.equal(ide.executions.length, 1);
+    assert.equal(ide.executions.length, 2);
     assert.equal(ide.executions[0].task_id, "review");
+    assert.equal(ide.executions[1].termination_unconfirmed, true);
+    assert.equal((await Backend.taskFacts(org, project.id, "review")).harness_events.executions[0].termination_unconfirmed, true);
     assert.equal(ide.harness_handoffs.length, 1);
     assert.equal(ide.harness_handoffs[0].id, "handoff-1");
     assert.equal((await fetch(`/api/command-center/v1/workspaces/${workspace.id}/policies`, {method: "POST"})).status, 403);
