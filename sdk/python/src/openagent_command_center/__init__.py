@@ -342,8 +342,9 @@ def _checked_task_facts(value: Dict[str, Any], project: str, task: str) -> Dict[
     for item in _diagnostic_rows(harness.get("events"), "harness events"):
         if item.get("project_id") != project or item.get("task_id") != task or item.get("protocol_version") != PROTOCOL_VERSION or not _safe_integer(item.get("sequence"), 1):
             raise _invalid("harness events")
-    if any(item.get("trust") != harness["trust"] for item in _diagnostic_rows(harness.get("executions"), "harness executions")):
-        raise _invalid("harness executions")
+    for item in _diagnostic_rows(harness.get("executions"), "harness executions"):
+        if item.get("trust") != harness["trust"] or ("termination_unconfirmed" in item and not isinstance(item["termination_unconfirmed"], bool)):
+            raise _invalid("harness executions")
     for item in _diagnostic_rows(evidence.get("verified_artifacts"), "verified artifacts"):
         if item.get("trust") != evidence["trust"] or not isinstance(item.get("digest_matches"), bool) or not _evidence_hash(item.get("hash")):
             raise _invalid("verified artifacts")
@@ -440,7 +441,9 @@ def _checked_ide_workspace(value: Dict[str, Any], project: str, task_id: Optiona
         ref = adapter.get("credential_ref")
         if isinstance(ref, str) and ref != "":
             raise _invalid("IDE workspace adapter secret")
-    _diagnostic_rows(value.get("executions"), "IDE workspace executions")
+    for item in _diagnostic_rows(value.get("executions"), "IDE workspace executions"):
+        if "termination_unconfirmed" in item and not isinstance(item["termination_unconfirmed"], bool):
+            raise _invalid("IDE workspace executions")
     _checked_handoff_checkpoints(value.get("harness_handoffs"), "IDE workspace handoffs")
     return value
 

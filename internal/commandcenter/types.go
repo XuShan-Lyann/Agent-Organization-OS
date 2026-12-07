@@ -630,19 +630,20 @@ type AgentClaimsTier struct {
 }
 
 type HarnessExecutionFact struct {
-	ID              string         `json:"id"`
-	AdapterID       string         `json:"adapter_id"`
-	State           ExecutionState `json:"state"`
-	ExitCode        int            `json:"exit_code"`
-	Output          string         `json:"output,omitempty"`
-	OutputTruncated bool           `json:"output_truncated,omitempty"`
-	DurationMS      int64          `json:"duration_ms"`
-	Error           string         `json:"error,omitempty"`
-	RequestedBy     string         `json:"requested_by"`
-	Trust           string         `json:"trust"`
-	CreatedAt       int64          `json:"created_at"`
-	StartedAt       int64          `json:"started_at"`
-	FinishedAt      int64          `json:"finished_at,omitempty"`
+	ID                     string         `json:"id"`
+	AdapterID              string         `json:"adapter_id"`
+	State                  ExecutionState `json:"state"`
+	TerminationUnconfirmed bool           `json:"termination_unconfirmed,omitempty"`
+	ExitCode               int            `json:"exit_code"`
+	Output                 string         `json:"output,omitempty"`
+	OutputTruncated        bool           `json:"output_truncated,omitempty"`
+	DurationMS             int64          `json:"duration_ms"`
+	Error                  string         `json:"error,omitempty"`
+	RequestedBy            string         `json:"requested_by"`
+	Trust                  string         `json:"trust"`
+	CreatedAt              int64          `json:"created_at"`
+	StartedAt              int64          `json:"started_at"`
+	FinishedAt             int64          `json:"finished_at,omitempty"`
 }
 
 type HarnessEventsTier struct {

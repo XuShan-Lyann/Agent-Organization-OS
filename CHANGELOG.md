@@ -9,6 +9,9 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Surfaced schema v36 `termination_unconfirmed` across `TaskFacts`, Web workbench, and TypeScript/Python SDKs (`08-Implementation-Status.md` §3.80, `docs/testing.md` §3.71):
+  - Added `TerminationUnconfirmed` (`json:"termination_unconfirmed,omitempty"`) to `HarnessExecutionFact` in `internal/commandcenter/types.go` and `facts.go` (`readHarnessEvents`).
+  - Enforced strict boolean validation on `termination_unconfirmed` in `sdk/typescript`, `sdk/python`, and `web/src/backend/CommandCenterBackend.ts`, and rendered accessible `role="status"` warnings in `IDEWorkbenchPanel` (`Runtime console`) and `Dashboard` task details (`Three-tier fact model`).
 - Hardened `FR-051` execution-plane security (`08-Implementation-Status.md` §3.79, `docs/testing.md` §3.70):
   - Added OpenSSH user-certificate authentication (`Secret.Certificate`, `DirectorySecretResolver` JSON `certificate` loading, strict `UserCert`/validity-window/principal/key-binding verification in `runtime_ssh.go`, and `[REDACTED:ssh_certificate]` output redaction in `runtime_redaction.go`).
   - Hardened `IsolationContainer` in `runtime_container.go`, `runtime_types.go`, and `cli_contract.go` with `--pids-limit=256`, `CpuRatePercent` → `--cpus` enforcement (including Linux container registration), and fail-closed container binary liveness checks during `CheckAdapterHealth` (`HealthUnhealthy` when removed or denied).

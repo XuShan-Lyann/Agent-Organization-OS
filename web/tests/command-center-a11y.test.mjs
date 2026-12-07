@@ -1162,3 +1162,98 @@ test("TeamMatrixPanel exposes semantic headings, decorative icon, live status, n
   const pageSource = readFileSync(new URL("../src/pages/CommandCenterPage.tsx", import.meta.url), "utf8");
   assert.match(pageSource, /TeamMatrixPanel/, "CommandCenterPage must mount TeamMatrixPanel");
 });
+
+test("IDEWorkbenchPanel and Task details surface accessible warnings for unconfirmed execution termination", async () => {
+  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  try {
+    const {IDEWorkbenchPanel} = await server.ssrLoadModule("/src/lib/command-center-ide-workbench.tsx");
+    const {Dashboard} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const {demoProject, demoWorkspace, demoSnapshot} = await server.ssrLoadModule("/src/lib/command-center-demo.ts");
+    const l = (english) => english;
+
+    const baseView = {
+      protocol_version: "1.0",
+      workspace_id: demoWorkspace.id,
+      project: demoProject,
+      task_id: "review",
+      graph: demoSnapshot.graph,
+      scoped_artifacts: [],
+      transcripts: [],
+      adapters: [],
+      executions: [{id: "ex-unconfirmed", task_id: "review", adapter_id: "ctr-1", state: "cancelled", termination_unconfirmed: true, created_at: 10}],
+      harness_handoffs: [],
+      side_effects: false,
+    };
+    const ideUnconfirmed = renderToStaticMarkup(React.createElement(IDEWorkbenchPanel, {
+      organization: "org-one",
+      workspace: demoWorkspace,
+      project: demoProject,
+      selectedTask: demoSnapshot.graph.tasks[0],
+      snapshot: demoSnapshot,
+      initialView: baseView,
+      onSelectTask: () => {},
+      onReload: () => {},
+      l,
+    }));
+    assert.match(ideUnconfirmed, /Termination unconfirmed/);
+    assert.match(ideUnconfirmed, /role="status"[^>]*>[^<]*Execution termination is unconfirmed/);
+
+    const ideConfirmed = renderToStaticMarkup(React.createElement(IDEWorkbenchPanel, {
+      organization: "org-one",
+      workspace: demoWorkspace,
+      project: demoProject,
+      selectedTask: demoSnapshot.graph.tasks[0],
+      snapshot: demoSnapshot,
+      initialView: {...baseView, executions: [{id: "ex-ok", task_id: "review", adapter_id: "ctr-1", state: "succeeded", termination_unconfirmed: false, created_at: 10}]},
+      onSelectTask: () => {},
+      onReload: () => {},
+      l,
+    }));
+    assert.doesNotMatch(ideConfirmed, /Termination unconfirmed/);
+
+    const baseFacts = {
+      project_id: demoProject.id,
+      task_id: "review",
+      task_state: "failed_retryable",
+      task_version: 3,
+      generated_at: 100,
+      side_effects: false,
+      agent_claims: {trust: "untrusted_agent_claim", artifact_claims: [], message_claims: []},
+      harness_events: {
+        trust: "platform_harness_event",
+        events: [],
+        executions: [{id: "ex-unconfirmed", adapter_id: "ctr-1", state: "cancelled", termination_unconfirmed: true, exit_code: -1, duration_ms: 50, requested_by: "mock_harness:mock-1", trust: "platform_harness_event", created_at: 10, started_at: 10}],
+      },
+      objective_evidence: {trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: []},
+    };
+    const dashUnconfirmed = renderToStaticMarkup(React.createElement(Dashboard, {
+      project: demoProject,
+      workspace: demoWorkspace,
+      snapshot: demoSnapshot,
+      selected: "review",
+      facts: baseFacts,
+      onSelect: () => {},
+      l,
+    }));
+    assert.match(dashUnconfirmed, /role="status"[^>]*>[^<]*1 unconfirmed execution termination/);
+
+    const dashConfirmed = renderToStaticMarkup(React.createElement(Dashboard, {
+      project: demoProject,
+      workspace: demoWorkspace,
+      snapshot: demoSnapshot,
+      selected: "review",
+      facts: {
+        ...baseFacts,
+        harness_events: {
+          ...baseFacts.harness_events,
+          executions: [{...baseFacts.harness_events.executions[0], termination_unconfirmed: false, state: "succeeded"}],
+        },
+      },
+      onSelect: () => {},
+      l,
+    }));
+    assert.doesNotMatch(dashConfirmed, /unconfirmed execution termination/);
+  } finally {
+    await server.close();
+  }
+});

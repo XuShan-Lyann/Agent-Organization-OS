@@ -228,3 +228,56 @@ func TestTaskFactsAuthorizationIsolationAndHTTP(t *testing.T) {
 		t.Fatal("facts route is not host-allowlisted")
 	}
 }
+
+func TestTaskFactsSurfacesUnconfirmedExecutionTermination(t *testing.T) {
+	s := setup(t)
+	adapter, _ := registerNamedLocalAdapter(t, s, "facts-term-adp")
+	task := start(t, s, create(t, s, "facts-term-task"))
+	stamp := s.now().Unix()
+	insertExec := func(id string, state ExecutionState, confirmed int) {
+		t.Helper()
+		_, err := s.db.Exec(
+			`INSERT INTO cc_execution(tenant_id,workspace_id,project_id,task_id,adapter_id,id,state,exit_code,output,output_truncated,duration_ms,error,error_class,retry_after,usage_json,requested_by,created_at,started_at,finished_at,termination_confirmed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			operator.TenantID, DefaultWorkspace, "demo", task.ID, adapter.ID, id, state,
+			0, "", 0, 12, "", "", 0, "", "mock_harness:mock-1", stamp, stamp, stamp, confirmed,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertExec("exec-1-running", ExecutionRunning, 0)
+	insertExec("exec-2-unconfirmed", ExecutionCancelled, 0)
+	insertExec("exec-3-confirmed", ExecutionSucceeded, 1)
+
+	got := mustFacts(t)(s.TaskFacts(ctx, operator, "demo", task.ID))
+	if len(got.HarnessEvents.Executions) != 3 {
+		t.Fatalf("executions=%+v", got.HarnessEvents.Executions)
+	}
+	if got.HarnessEvents.Executions[0].TerminationUnconfirmed {
+		t.Fatalf("running execution should not report termination_unconfirmed: %+v", got.HarnessEvents.Executions[0])
+	}
+	if !got.HarnessEvents.Executions[1].TerminationUnconfirmed {
+		t.Fatalf("cancelled unconfirmed execution must report termination_unconfirmed=true: %+v", got.HarnessEvents.Executions[1])
+	}
+	if got.HarnessEvents.Executions[2].TerminationUnconfirmed {
+		t.Fatalf("confirmed succeeded execution should not report termination_unconfirmed: %+v", got.HarnessEvents.Executions[2])
+	}
+
+	raw, err := json.Marshal(got.HarnessEvents.Executions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded[0]["termination_unconfirmed"]; ok {
+		t.Fatalf("expected termination_unconfirmed omitted when false: %+v", decoded[0])
+	}
+	if decoded[1]["termination_unconfirmed"] != true {
+		t.Fatalf("expected termination_unconfirmed=true in JSON: %+v", decoded[1])
+	}
+	if _, ok := decoded[2]["termination_unconfirmed"]; ok {
+		t.Fatalf("expected termination_unconfirmed omitted when false: %+v", decoded[2])
+	}
+}

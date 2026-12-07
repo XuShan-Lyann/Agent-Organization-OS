@@ -496,7 +496,7 @@ function checkedTaskFacts(value: Record<string, unknown>, project: string, task:
   if (diagnosticRows(claims.artifact_claims, "artifact claims").some((item) => item.trust !== claims.trust) ||
     diagnosticRows(claims.message_claims, "message claims").some((item) => item.trust !== claims.trust || item.actor_kind !== "mock_harness" || (item.redacted === true && (Boolean(item.text) || item.payload !== undefined))) ||
     diagnosticRows(harness.events, "harness events").some((item) => item.project_id !== project || item.task_id !== task || item.protocol_version !== PROTOCOL_VERSION || !safeInteger(item.sequence, 1)) ||
-    diagnosticRows(harness.executions, "harness executions").some((item) => item.trust !== harness.trust) ||
+    diagnosticRows(harness.executions, "harness executions").some((item) => item.trust !== harness.trust || (item.termination_unconfirmed !== undefined && typeof item.termination_unconfirmed !== "boolean")) ||
     diagnosticRows(evidence.verified_artifacts, "verified artifacts").some((item) => item.trust !== evidence.trust || typeof item.digest_matches !== "boolean" || typeof item.hash !== "string" || !evidenceHash.test(item.hash))) return invalidDiagnostic("task fact contents");
   diagnosticRows(evidence.verifications, "verification records");
   diagnosticRows(evidence.reviews, "review records");
@@ -585,7 +585,9 @@ function checkedIDEWorkspace(value: Record<string, unknown>, project: string, ta
   if (adapters.some((item) => typeof item.credential_ref === "string" && item.credential_ref !== "")) {
     return invalidDiagnostic("IDE workspace adapter secret");
   }
-  diagnosticRows(value.executions, "IDE workspace executions");
+  if (diagnosticRows(value.executions, "IDE workspace executions").some((item) => item.termination_unconfirmed !== undefined && typeof item.termination_unconfirmed !== "boolean")) {
+    return invalidDiagnostic("IDE workspace executions");
+  }
   checkedHandoffCheckpoints(value.harness_handoffs, "IDE workspace handoffs");
   return value;
 }

@@ -1264,7 +1264,8 @@ export async function taskFacts(organization: string, project: string, task: str
     throw new CommandCenterError(200, "invalid_response");
   }
   checkedEvents(result.harness_events.events, project);
-  if (checkedArray(result.harness_events.executions).some((item) => !item || item.trust !== "platform_harness_event")) {
+  if (checkedArray(result.harness_events.executions).some((item) => !item || item.trust !== "platform_harness_event" ||
+    (item.termination_unconfirmed !== undefined && typeof item.termination_unconfirmed !== "boolean"))) {
     throw new CommandCenterError(200, "invalid_response");
   }
   if (checkedArray(result.objective_evidence.verified_artifacts).some((item) => !item || item.trust !== "verified_objective_evidence" || typeof item.digest_matches !== "boolean" || !sha256Hex.test(item.hash))) {
@@ -1708,6 +1709,10 @@ export async function ideWorkspace(organization: string, project: string, taskId
     throw new CommandCenterError(200, "invalid_response");
   }
   if (result.adapters.some((adp) => Boolean((adp as unknown as Record<string, unknown>).credential_ref))) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (result.executions.some((ex) => !ex || typeof ex !== "object" ||
+    (ex.termination_unconfirmed !== undefined && typeof ex.termination_unconfirmed !== "boolean"))) {
     throw new CommandCenterError(200, "invalid_response");
   }
   return result;

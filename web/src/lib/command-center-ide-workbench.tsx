@@ -12,19 +12,20 @@ import type {IDEWorkspaceView, Project, ProjectSnapshot, Task, Workspace} from "
 type Labels = (english: string, chinese: string) => string;
 type IDEWorkbenchPane = "all" | "context" | "files" | "transcript" | "console";
 
-export function IDEWorkbenchPanel({organization, workspace, project, selectedTask, snapshot, onSelectTask, onReload, l}: {
+export function IDEWorkbenchPanel({organization, workspace, project, selectedTask, snapshot, initialView, onSelectTask, onReload, l}: {
   organization: string;
   workspace: Workspace;
   project: Project;
   selectedTask?: Task;
   snapshot: ProjectSnapshot;
+  initialView?: IDEWorkspaceView;
   onSelectTask: (id: string) => void;
   onReload: () => void;
   l: Labels;
 }) {
   const [paneFilter, setPaneFilter] = React.useState<IDEWorkbenchPane>("all");
-  const [view, setView] = React.useState<IDEWorkspaceView | undefined>(undefined);
-  const [loading, setLoading] = React.useState(true);
+  const [view, setView] = React.useState<IDEWorkspaceView | undefined>(initialView);
+  const [loading, setLoading] = React.useState(!initialView);
   const [error, setError] = React.useState<string | null>(null);
   const controllerRef = React.useRef<AbortController | null>(null);
   const selectedTaskID = selectedTask?.id;
@@ -205,8 +206,12 @@ export function IDEWorkbenchPanel({organization, workspace, project, selectedTas
                   <div key={ex.id} className="min-w-0 rounded border bg-muted/20 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
                       <span className="break-all">{ex.task_id} · {ex.adapter_id}</span>
-                      <Badge variant="outline" className="text-[10px]">{ex.state}</Badge>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="outline" className="text-[10px]">{ex.state}</Badge>
+                        {ex.termination_unconfirmed && <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-300">{l("Termination unconfirmed", "终止未确认")}</Badge>}
+                      </div>
                     </div>
+                    {ex.termination_unconfirmed && <p role="status" className="mt-1 break-words text-[10px] text-amber-700 dark:text-amber-300">{l("Execution termination is unconfirmed; retries and new runs stay blocked until confirmed.", "执行终态尚未确认；确认前将阻止自动重试与再次执行。")}</p>}
                     {ex.output && <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] text-muted-foreground">{ex.output}</pre>}
                     {ex.error && <p className="mt-1 font-mono text-[10px] text-destructive">{ex.error}</p>}
                   </div>

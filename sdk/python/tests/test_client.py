@@ -660,7 +660,7 @@ class DeprecationTests(unittest.TestCase):
             "generated_at": 1,
             "side_effects": False,
             "agent_claims": {"trust": "untrusted_agent_claim", "artifact_claims": [], "message_claims": []},
-            "harness_events": {"trust": "platform_harness_event", "events": [], "executions": []},
+            "harness_events": {"trust": "platform_harness_event", "events": [], "executions": [{"id": "ex-1", "trust": "platform_harness_event", "termination_unconfirmed": True}]},
             "objective_evidence": {"trust": "verified_objective_evidence", "verified_artifacts": [], "verifications": [], "reviews": []},
         }
         stats_payload = {
@@ -740,6 +740,26 @@ class DeprecationTests(unittest.TestCase):
             tampered_facts.client.task_facts("sample", "task-1")
         self.assertEqual(caught_facts.exception.code, "invalid_response")
 
+        bad_facts_term = Harness(
+            lambda index, request: reply(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [],
+                        "structuredContent": {
+                            **facts_payload,
+                            "harness_events": {"trust": "platform_harness_event", "events": [], "executions": [{"id": "ex-1", "trust": "platform_harness_event", "termination_unconfirmed": "yes"}]},
+                        },
+                    },
+                },
+            )
+        )
+        with self.assertRaises(CommandCenterError) as caught_bad_term:
+            bad_facts_term.client.task_facts("sample", "task-1")
+        self.assertEqual(caught_bad_term.exception.code, "invalid_response")
+
         authoritative_stats = Harness(
             lambda index, request: reply(
                 200,
@@ -808,7 +828,7 @@ class DeprecationTests(unittest.TestCase):
             "scoped_artifacts": [],
             "transcripts": [],
             "adapters": [{"workspace_id": "default", "id": "adp-1", "kind": "local", "version": "1.0", "enabled": True, "health": "healthy"}],
-            "executions": [],
+            "executions": [{"id": "ex-1", "task_id": "task-1", "adapter_id": "adp-1", "state": "cancelled", "termination_unconfirmed": True, "created_at": 20}],
             "harness_handoffs": [handoff_item],
             "side_effects": False,
         }
@@ -882,6 +902,7 @@ class DeprecationTests(unittest.TestCase):
             ({**ide_payload, "side_effects": True}, lambda c: c.ide_workspace("sample", "task-1")),
             ({**ide_payload, "adapters": [{"id": "adp-1", "credential_ref": "secret-ref"}]}, lambda c: c.ide_workspace("sample", "task-1")),
             ({**ide_payload, "harness_handoffs": [{**handoff_item, "checkpoint": {"context_text": "leak"}}]}, lambda c: c.ide_workspace("sample", "task-1")),
+            ({**ide_payload, "executions": [{"id": "ex-1", "termination_unconfirmed": 1}]}, lambda c: c.ide_workspace("sample", "task-1")),
             ({**matrix_payload, "authority": "authoritative"}, lambda c: c.team_matrix()),
             ({**matrix_payload, "side_effects": True}, lambda c: c.team_matrix()),
             ({**policies_payload, "side_effects": True}, lambda c: c.policies()),

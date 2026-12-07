@@ -1049,6 +1049,18 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - 全仓 Go：`go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**916 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `125.805s`、`routers` `11.147s`、`sdk/adapter` `4.75s`、`sdk/conformance/runner` `2.486s`、`tools/ccrace-evidence` `0.573s`、`tools/ccrelease-evidence` `0.734s`）。
 - **未验证边界**：未在本机运行真实 `docker`/`podman` 守护进程与真实低权限 SSH 宿主机联调（本机无 WSL2 / Docker / Podman），亦未推送执行远程同 SHA 四流 CI（含 Linux `-race` 与 CI `Go-Linter`）；`FR-051` 保持 `进行中`。
 
+### 3.71 schema v36 `termination_unconfirmed` 跨 `TaskFacts` / Web / SDK 透出回归（2026-12-07）
+
+- **测试先行红灯**：
+  - `internal/commandcenter/facts_test.go` 新增 `TestTaskFactsSurfacesUnconfirmedExecutionTermination`，实现前 `go test` 按预期编译失败（`TerminationUnconfirmed` 未定义）。
+  - `sdk/typescript/tests/client.test.mjs` 与 `sdk/python/tests/test_client.py` 扩展 `taskFacts`/`ideWorkspace` 非布尔 `termination_unconfirmed` 拒收断言，实现前均按预期 FAIL（2/2 失败）。
+  - `web/tests/command-center.test.mjs` 与 `web/tests/command-center-a11y.test.mjs`（`IDEWorkbenchPanel and Task details surface accessible warnings for unconfirmed execution termination`）实现前运行按预期 FAIL（3/3 失败）。
+- **实现后全套本地实测**：
+  - Go：`gofumpt -w/-l` 零差异；`go test ./internal/commandcenter -tags skipCi -run "^TestTaskFacts" -count=1 -v` **4/4 PASS**（`5.911s`）；Windows `-race`（`TestTaskFacts*`）PASS（`12.937s`，0 data race）；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出 `0`；全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**917 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `123.977s`、`routers` `11.133s`、`sdk/adapter` `4.834s`、`sdk/conformance/runner` `0.974s`、`tools/ccrace-evidence` `0.559s`、`tools/ccrelease-evidence` `0.804s`）。
+  - Web 与本机浏览器：在 `C:\Users\15073\Desktop\项目\openagent\web` 运行 `npm.cmd run test:command-center` **156/156 PASS**（0 FAIL / 0 SKIP）、`typecheck`、`lint` 及隔离目录 Vite 生产（`15.31s`）/夹具（`13.76s`）构建全退出 `0`；本机 Edge `TestCommandCenterResponsivePanelsInBrowser` **390px（`1.78s`）/ 768px（`1.05s`）/ 1280px（`0.76s`）全 PASS**（父 `11.56s`、包 `11.78s`），并通过 `check-command-center-browser-evidence.mjs` 校验。
+  - SDK 与回环：TS SDK **25/25 PASS**、`tsc --noEmit` PASS、`test:package`（离线 tarball）**1/1 PASS**（`9.269s`）；Python 3.12（`1.314s`）与 3.14（`1.271s`）`unittest` 各 **38/38 OK**；`go run ./sdk/conformance/runner` 退出 `0`（`typescript_steps:8, python_steps:8, task_count:1, message_count:1, task_version:1, project_events:3, idempotent:true`）；`git diff --check` 退出 `0`。
+- **未验证边界**：未在本轮推送执行远程同 SHA 四流 CI（含 Linux `-race`、CI `Go-Linter` 与 Python 3.9.25 消费）、原始 ZIP 字节核验、真实 Linux 容器/SSH 隔离及真机/辅助技术验收。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

@@ -417,9 +417,10 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
     ...overrides,
   });
 
-  const factsHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture()}}));
+  const factsHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture({harness_events: {trust: "platform_harness_event", events: [], executions: [{id: "ex-1", trust: "platform_harness_event", termination_unconfirmed: true}]}})}}));
   const facts = await factsHarness.client.taskFacts("sample", "task-1");
   assert.equal(facts.task_id, "task-1");
+  assert.equal(facts.harness_events.executions[0].termination_unconfirmed, true);
   assert.equal(factsHarness.calls[0].body.params.name, "task.facts");
   assert.deepEqual(factsHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
 
@@ -443,6 +444,9 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
 
   const tamperedFacts = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture({side_effects: true})}}));
   await assert.rejects(tamperedFacts.client.taskFacts("sample", "task-1"), (error) => error.code === "invalid_response");
+
+  const badFactsTerm = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: factsFixture({harness_events: {trust: "platform_harness_event", events: [], executions: [{id: "ex-1", trust: "platform_harness_event", termination_unconfirmed: "yes"}]}})}}));
+  await assert.rejects(badFactsTerm.client.taskFacts("sample", "task-1"), (error) => error.code === "invalid_response");
 
   const authoritativeStats = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: statsFixture({authority: "authoritative"})}}));
   await assert.rejects(authoritativeStats.client.capabilityStats("sample"), (error) => error.code === "invalid_response");
@@ -492,7 +496,7 @@ test("Phase 7 read-only governance and IDE methods fail closed on side effects, 
     scoped_artifacts: [],
     transcripts: [],
     adapters: [{workspace_id: "default", id: "adp-1", kind: "local", version: "1.0", enabled: true, health: "healthy"}],
-    executions: [],
+    executions: [{id: "ex-1", task_id: "task-1", adapter_id: "adp-1", state: "cancelled", termination_unconfirmed: true, created_at: 20}],
     harness_handoffs: [handoffFixture()],
     side_effects: false,
     ...overrides,
@@ -569,6 +573,7 @@ test("Phase 7 read-only governance and IDE methods fail closed on side effects, 
     ["ide side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({side_effects: true})}})), (c) => c.ideWorkspace("sample", "task-1")],
     ["ide secret leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({adapters: [{id: "adp-1", credential_ref: "secret-ref"}]})}})), (c) => c.ideWorkspace("sample", "task-1")],
     ["ide checkpoint context leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({harness_handoffs: [handoffFixture({checkpoint: {context_text: "leak"}})]})}})), (c) => c.ideWorkspace("sample", "task-1")],
+    ["ide execution termination_unconfirmed non-bool", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({executions: [{id: "ex-1", termination_unconfirmed: 1}]})}})), (c) => c.ideWorkspace("sample", "task-1")],
     ["matrix authority", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: matrixFixture({authority: "authoritative"})}})), (c) => c.teamMatrix()],
     ["matrix side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: matrixFixture({side_effects: true})}})), (c) => c.teamMatrix()],
     ["policies side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: policiesFixture({side_effects: true})}})), (c) => c.policies()],

@@ -282,7 +282,7 @@ func readHarnessEvents(ctx context.Context, tx *sql.Tx, p Principal, project, ta
 		return HarnessEventsTier{}, err
 	}
 
-	execRows, err := tx.QueryContext(ctx, `SELECT id,adapter_id,state,exit_code,output,output_truncated,duration_ms,error,requested_by,created_at,started_at,finished_at
+	execRows, err := tx.QueryContext(ctx, `SELECT id,adapter_id,state,termination_confirmed,exit_code,output,output_truncated,duration_ms,error,requested_by,created_at,started_at,finished_at
 		FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? ORDER BY created_at,id LIMIT ?`,
 		p.TenantID, project, taskID, MaxTaskFactEntries+1)
 	if err != nil {
@@ -292,9 +292,11 @@ func readHarnessEvents(ctx context.Context, tx *sql.Tx, p Principal, project, ta
 	for execRows.Next() {
 		var ex HarnessExecutionFact
 		var truncInt int
-		if err := execRows.Scan(&ex.ID, &ex.AdapterID, &ex.State, &ex.ExitCode, &ex.Output, &truncInt, &ex.DurationMS, &ex.Error, &ex.RequestedBy, &ex.CreatedAt, &ex.StartedAt, &ex.FinishedAt); err != nil {
+		var termConfirmed int
+		if err := execRows.Scan(&ex.ID, &ex.AdapterID, &ex.State, &termConfirmed, &ex.ExitCode, &ex.Output, &truncInt, &ex.DurationMS, &ex.Error, &ex.RequestedBy, &ex.CreatedAt, &ex.StartedAt, &ex.FinishedAt); err != nil {
 			return HarnessEventsTier{}, err
 		}
+		ex.TerminationUnconfirmed = ex.State != ExecutionRunning && termConfirmed == 0
 		ex.OutputTruncated = truncInt == 1
 		ex.Trust = TrustHarnessEvent
 		if len(tier.Executions) == MaxTaskFactEntries {

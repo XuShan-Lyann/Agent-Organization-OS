@@ -1225,6 +1225,7 @@ test("taskFacts enforces three-tier trust boundaries and rejects redacted leaks"
         id: "exec-1",
         adapter_id: "local",
         state: "succeeded",
+        termination_unconfirmed: false,
         exit_code: 0,
         output: "ok",
         duration_ms: 12,
@@ -1273,6 +1274,15 @@ test("taskFacts enforces three-tier trust boundaries and rejects redacted leaks"
     agent_claims: {
       ...validFacts.agent_claims,
       message_claims: [{...validFacts.agent_claims.message_claims[0], text: "leaked body"}],
+    },
+  };
+  await assert.rejects(Backend.taskFacts("org-one", demoProject.id, "task-1"), (error) => error.code === "invalid_response");
+
+  reply = {
+    ...validFacts,
+    harness_events: {
+      ...validFacts.harness_events,
+      executions: [{...validFacts.harness_events.executions[0], termination_unconfirmed: "yes"}],
     },
   };
   await assert.rejects(Backend.taskFacts("org-one", demoProject.id, "task-1"), (error) => error.code === "invalid_response");
@@ -1949,7 +1959,7 @@ test("ideWorkspace validates read-only side_effects, project scope, and fail-clo
     ],
     transcripts: demoMessages,
     adapters: [],
-    executions: [],
+    executions: [{id: "ex-1", task_id: "outline", adapter_id: "local", state: "cancelled", termination_unconfirmed: true, created_at: 10}],
     harness_handoffs: [],
     side_effects: false,
   };
@@ -1964,6 +1974,9 @@ test("ideWorkspace validates read-only side_effects, project scope, and fail-clo
       if (mode === "wrong-project") {
         return json({...sampleView, project: {...demoProject, id: "foreign"}});
       }
+      if (mode === "bad-termination-flag") {
+        return json({...sampleView, executions: [{id: "ex-1", task_id: "outline", adapter_id: "local", state: "cancelled", termination_unconfirmed: "true", created_at: 10}]});
+      }
       return json(sampleView);
     }
     return json({});
@@ -1972,11 +1985,15 @@ test("ideWorkspace validates read-only side_effects, project scope, and fail-clo
   const view = await Backend.ideWorkspace("org-one", "demo", "outline");
   assert.equal(view.side_effects, false);
   assert.equal(view.scoped_artifacts.length, 1);
+  assert.equal(view.executions[0].termination_unconfirmed, true);
 
   mode = "side-effects";
   await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
 
   mode = "wrong-project";
+  await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
+
+  mode = "bad-termination-flag";
   await assert.rejects(Backend.ideWorkspace("org-one", "demo", "outline"), (error) => error.code === "invalid_response");
 });
 

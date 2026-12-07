@@ -725,6 +725,7 @@ export interface HarnessExecutionFact {
   id: string;
   adapter_id: string;
   state: string;
+  termination_unconfirmed?: boolean;
   exit_code: number;
   output?: string;
   output_truncated?: boolean;
@@ -1351,6 +1352,7 @@ export interface IDEExecutionSummary {
   task_id: string;
   adapter_id: string;
   state: string;
+  termination_unconfirmed?: boolean;
   exit_code?: number;
   output?: string;
   output_truncated?: boolean;
