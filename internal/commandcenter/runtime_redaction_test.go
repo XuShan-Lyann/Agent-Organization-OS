@@ -66,6 +66,12 @@ func TestExecutionOutputRedactionRules(t *testing.T) {
 			hide:  []string{"MIIEowIBAAKCAQEA"},
 		},
 		{
+			name:  "ssh user certificate",
+			input: "cert ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29t runner@host",
+			want:  []string{"[REDACTED:ssh_certificate]", "runner@host"},
+			hide:  []string{"AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29t"},
+		},
+		{
 			name:  "ordinary output unchanged",
 			input: "task ready version=1 artifacts=0",
 			want:  []string{"task ready version=1 artifacts=0"},

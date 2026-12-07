@@ -18,9 +18,11 @@
 package commandcenter
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"net"
 	"path/filepath"
@@ -377,5 +379,128 @@ func TestSSHAuthMethodsRequireUsableSecret(t *testing.T) {
 	_, err = sshAuthMethods(Secret{PrivateKey: []byte("not a key")})
 	if err == nil {
 		t.Fatal("invalid private key accepted")
+	}
+}
+
+func TestSSHAdapterCertificateAuthenticationAndValidation(t *testing.T) {
+	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSigner, err := ssh.NewSignerFromKey(caPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, userPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSigner, err := ssh.NewSignerFromKey(userPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userBlock, err := ssh.MarshalPrivateKey(userPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userKeyPEM := pem.EncodeToMemory(userBlock)
+
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, err := ssh.NewSignerFromKey(otherPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	signCert := func(certType uint32, pub ssh.PublicKey, principals []string, after, before time.Time) []byte {
+		t.Helper()
+		cert := &ssh.Certificate{
+			Key:             pub,
+			Serial:          1,
+			CertType:        certType,
+			KeyId:           "runner-cert",
+			ValidPrincipals: principals,
+			ValidAfter:      uint64(after.Unix()),
+			ValidBefore:     uint64(before.Unix()),
+		}
+		if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+			t.Fatal(err)
+		}
+		return ssh.MarshalAuthorizedKey(cert)
+	}
+
+	validCert := signCert(ssh.UserCert, userSigner.PublicKey(), []string{"runner"}, now.Add(-time.Minute), now.Add(time.Hour))
+
+	// In-process SSH server accepting ONLY CA-signed user certificates (no password auth).
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := &ssh.CertChecker{
+		IsUserAuthority: func(auth ssh.PublicKey) bool {
+			return bytes.Equal(auth.Marshal(), caSigner.PublicKey().Marshal())
+		},
+	}
+	server := &sshTestServer{
+		config: &ssh.ServerConfig{
+			PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+				return checker.Authenticate(conn, key)
+			},
+		},
+		fingerprint: ssh.FingerprintSHA256(hostSigner.PublicKey()),
+	}
+	server.config.AddHostKey(hostSigner)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.listener = listener
+	go server.serve()
+	t.Cleanup(func() { _ = listener.Close() })
+
+	s := setupWithSecrets(t, fixedSecrets{
+		"ssh-cert": {PrivateKey: userKeyPEM, Certificate: validCert},
+	})
+	cfg := sshAdapterFor(server.port(), server.fingerprint)
+	cfg.CredentialRef = "ssh-cert"
+	adapter, err := s.RegisterAdapter(ctx, operator, "adapter-ssh-cert", DefaultWorkspace, cfg)
+	adapter = must(t, adapter, err)
+	adapter = checkHealth(t, s, "health-cert", adapter.ID)
+	if adapter.Health != HealthHealthy {
+		t.Fatalf("cert health=%+v", adapter)
+	}
+	task := create(t, s, "ssh-cert-task")
+	running := start(t, s, task)
+	execution, err := s.Execute(ctx, mock, "ssh-cert-exec", "demo", running.ID, executionRequest(running, adapter, "/srv/agent/helper", "echo", "cert-ok"))
+	execution = must(t, execution, err)
+	if execution.State != ExecutionSucceeded || strings.TrimSpace(execution.Output) != "ssh-ok" {
+		t.Fatalf("cert execution=%+v", execution)
+	}
+
+	// Client-side fail-closed checks on malformed, expired, wrong-type, or mismatched certificates.
+	badCases := []struct {
+		name   string
+		secret Secret
+	}{
+		{"certificate_without_private_key", Secret{Certificate: validCert}},
+		{"expired_certificate", Secret{PrivateKey: userKeyPEM, Certificate: signCert(ssh.UserCert, userSigner.PublicKey(), []string{"runner"}, now.Add(-2*time.Hour), now.Add(-time.Minute))}},
+		{"not_yet_valid_certificate", Secret{PrivateKey: userKeyPEM, Certificate: signCert(ssh.UserCert, userSigner.PublicKey(), []string{"runner"}, now.Add(time.Minute), now.Add(time.Hour))}},
+		{"host_certificate_rejected", Secret{PrivateKey: userKeyPEM, Certificate: signCert(ssh.HostCert, userSigner.PublicKey(), []string{"runner"}, now.Add(-time.Minute), now.Add(time.Hour))}},
+		{"wrong_principal_rejected", Secret{PrivateKey: userKeyPEM, Certificate: signCert(ssh.UserCert, userSigner.PublicKey(), []string{"other-user"}, now.Add(-time.Minute), now.Add(time.Hour))}},
+		{"mismatched_key_rejected", Secret{PrivateKey: userKeyPEM, Certificate: signCert(ssh.UserCert, otherSigner.PublicKey(), []string{"runner"}, now.Add(-time.Minute), now.Add(time.Hour))}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sshAuthMethodsAt(tc.secret, now, "runner"); err == nil {
+				t.Fatalf("expected sshAuthMethodsAt(%s) to fail closed", tc.name)
+			}
+		})
 	}
 }

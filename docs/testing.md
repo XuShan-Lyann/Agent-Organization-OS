@@ -1038,6 +1038,17 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - 本机 Edge 三视口与 Windows `-race`：`CHROME_PATH="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"` 运行 `go test -json ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsivePanelsInBrowser$' -count=1 -v` 并通过 `check-command-center-browser-evidence.mjs` 校验（`390px` `1.48s`、`768px` `0.75s`、`1280px` `0.85s`、父 `13.38s`、包 `13.601s`）；`CGO_ENABLED=1 CC=gcc`（`C:\msys64\ucrt64\bin`）运行 `go test -race -tags skipCi -count=1 ./internal/commandcenter` 对 `^(TestMCP|TestCCCTL)` PASS（`29.969s`），28 项核心不变量集合 PASS（`67.908s`），0 data race。
 - **未验证边界**：本机未安装 `golangci-lint`、Python 3.9.25、WSL2 与 Docker/Podman，未在本轮执行远程同 SHA 四流 CI（含 Linux `-race`、CI `Go-Linter` 与 Python 3.9.25 消费）、原始 ZIP 字节核验、真实 Linux OS/容器/SSH 隔离及真机/辅助技术门禁。
 
+### 3.70 FR-051 执行面安全加固：SSH 证书认证、证书脱敏与容器资源/探针回归（2026-12-07）
+
+- **测试先行红灯**：在 `runtime_ssh_test.go`（`TestSSHAdapterCertificateAuthenticationAndValidation`）、`secrets_test.go`（`TestDirectorySecretResolverLoadsSSHCertificateAndRejectsOrphanCert`）、`runtime_redaction_test.go`（`ssh_user_certificate` 子用例）及 `os_isolation_test.go`（`--pids-limit=256`、`--cpus=0.50` 与移除运行时二进制后探针 `HealthUnhealthy`）补齐测试，实现前 `go test` 按预期编译失败（`Certificate` 字段与 `sshAuthMethodsAt` 尚未实现）。
+- **格式化与本地全量实测**：
+  - `gofumpt v0.12.0 -w` / `-l` 对全部 10 个修改 Go 文件零差异；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 退出 `0`。
+  - 定向测试 `go test ./internal/commandcenter -tags skipCi -run "^(TestSSH|TestDirectorySecretResolver|TestExecutionOutputRedaction|TestOSIsolation|TestContainerIsolation|TestContainerExecutionTermination)" -count=1 -v` **17/17 顶层测试（含全部子用例）PASS**（`14.911s`）。
+  - Windows `-race`（`CGO_ENABLED=1 CC=gcc`，`C:\msys64\ucrt64\bin`）：同上专项 PASS（`38.751s`，0 data race）。
+  - 依赖与漏洞门禁：`go run ./tools/dependencyreport -check`（184 模块 current）；`govulncheck v1.10.0 -json ./...` + `go run ./tools/vulnreport -allowlist docs/vulnerability-allowlist.json`（`unique OSVs: 3 (reachable 3, imported-only 0, module-only 0)`、`finding records: 394`、`gate: PASS`）。
+  - 全仓 Go：`go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**916 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `125.805s`、`routers` `11.147s`、`sdk/adapter` `4.75s`、`sdk/conformance/runner` `2.486s`、`tools/ccrace-evidence` `0.573s`、`tools/ccrelease-evidence` `0.734s`）。
+- **未验证边界**：未在本机运行真实 `docker`/`podman` 守护进程与真实低权限 SSH 宿主机联调（本机无 WSL2 / Docker / Podman），亦未推送执行远程同 SHA 四流 CI（含 Linux `-race` 与 CI `Go-Linter`）；`FR-051` 保持 `进行中`。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

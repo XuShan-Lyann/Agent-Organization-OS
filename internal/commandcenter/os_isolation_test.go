@@ -316,6 +316,7 @@ func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
 			Root:             root,
 			Programs:         []string{prog},
 			MemoryLimitBytes: 128 << 20,
+			CpuRatePercent:   50,
 			Isolation: &OSIsolationConfig{
 				Mode:                IsolationContainer,
 				ContainerImage:      "ghcr.io/openagent/runner:1.0",
@@ -359,7 +360,9 @@ func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
 		"--network=none",
 		"--user|10001:10001",
 		"--tmpfs|/tmp:rw,noexec,nosuid,size=64m",
+		"--pids-limit=256",
 		"--memory=134217728",
+		"--cpus=0.50",
 		"ghcr.io/openagent/runner:1.0|/workspace/" + filepath.Base(prog) + "|echo|hello",
 		"CONTAINER_LEAK:\n",
 	} {
@@ -369,6 +372,18 @@ func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
 	}
 	if strings.Contains(normalizedOut, "top-secret-host-token") {
 		t.Fatalf("host secret leaked into container output: %s", normalizedOut)
+	}
+
+	// Removing the container runtime binary must cause health checks to fail closed.
+	if err := os.Remove(runtimeBin); err != nil {
+		t.Fatalf("remove runtime binary: %v", err)
+	}
+	probedRemoved, err := s.CheckAdapterHealth(ctx, operator, "probe-ctr-removed", DefaultWorkspace, adp.ID)
+	if err != nil {
+		t.Fatalf("CheckAdapterHealth(removed) error = %v", err)
+	}
+	if probedRemoved.Health != HealthUnhealthy {
+		t.Fatalf("expected HealthUnhealthy after removing OCI binary, got %+v", probedRemoved)
 	}
 }
 

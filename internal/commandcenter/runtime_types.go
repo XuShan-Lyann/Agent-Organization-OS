@@ -37,6 +37,7 @@ type Secret struct {
 	Password      []byte
 	PrivateKey    []byte
 	Passphrase    []byte
+	Certificate   []byte
 	WebhookSecret []byte
 	// RemoteToken authenticates outbound remote-connector requests. It is a
 	// short-lived bearer material resolved per call, never persisted in adapter
@@ -449,7 +450,7 @@ func normalizeAdapter(in NewAdapter) (NewAdapter, string, string, error) {
 		if err != nil {
 			return NewAdapter{}, "", "", err
 		}
-		// The OCI runtime enforces the container's memory quota independently
+		// The OCI runtime enforces container memory and CPU quotas independently
 		// of the host process tree. Native memory and CPU quotas need Windows.
 		if in.Local.MemoryLimitBytes < 0 || in.Local.MemoryLimitBytes > maxAdapterMemoryLimitBytes {
 			return NewAdapter{}, "", "", ErrInvalid
@@ -463,7 +464,7 @@ func normalizeAdapter(in NewAdapter) (NewAdapter, string, string, error) {
 		if in.Local.CpuRatePercent < 0 || in.Local.CpuRatePercent > 100 {
 			return NewAdapter{}, "", "", ErrInvalid
 		}
-		if in.Local.CpuRatePercent != 0 && runtime.GOOS != "windows" {
+		if in.Local.CpuRatePercent != 0 && runtime.GOOS != "windows" && (isolation == nil || isolation.Mode != IsolationContainer) {
 			return NewAdapter{}, "", "", ErrUnsupported
 		}
 		var runtimeHome string

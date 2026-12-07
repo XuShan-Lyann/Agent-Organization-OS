@@ -140,3 +140,23 @@ func TestDirectorySecretResolverRejectsMalformedDocuments(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectorySecretResolverLoadsSSHCertificateAndRejectsOrphanCert(t *testing.T) {
+	dir := t.TempDir()
+	resolver, err := NewDirectorySecretResolver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSecretDocument(t, dir, "ssh-cert", `{"private_key":"key-pem","certificate":"ssh-ed25519-cert-v01@openssh.com AAAAtestcert"}`)
+	secret, err := resolver.Resolve(ctx, testSecretScope(), "ssh-cert")
+	if err != nil {
+		t.Fatalf("Resolve(ssh-cert) error = %v", err)
+	}
+	if string(secret.PrivateKey) != "key-pem" || string(secret.Certificate) != "ssh-ed25519-cert-v01@openssh.com AAAAtestcert" {
+		t.Fatalf("unexpected secret=%+v", secret)
+	}
+	writeSecretDocument(t, dir, "orphan-cert", `{"certificate":"ssh-ed25519-cert-v01@openssh.com AAAAtestcert"}`)
+	if _, err := resolver.Resolve(ctx, testSecretScope(), "orphan-cert"); err == nil {
+		t.Fatal("orphan certificate without private_key was accepted")
+	}
+}

@@ -127,6 +127,7 @@ func (r *DirectorySecretResolver) Resolve(ctx context.Context, scope SecretScope
 		Password      string `json:"password"`
 		PrivateKey    string `json:"private_key"`
 		Passphrase    string `json:"passphrase"`
+		Certificate   string `json:"certificate"`
 		WebhookSecret string `json:"webhook_secret"`
 		RemoteToken   string `json:"remote_token"`
 	}
@@ -142,8 +143,12 @@ func (r *DirectorySecretResolver) Resolve(ctx context.Context, scope SecretScope
 		Password:      []byte(document.Password),
 		PrivateKey:    []byte(document.PrivateKey),
 		Passphrase:    []byte(document.Passphrase),
+		Certificate:   []byte(document.Certificate),
 		WebhookSecret: []byte(document.WebhookSecret),
 		RemoteToken:   []byte(document.RemoteToken),
+	}
+	if len(secret.Certificate) > 0 && len(secret.PrivateKey) == 0 {
+		return Secret{}, errors.New("certificate requires private_key")
 	}
 	if len(secret.Password) == 0 && len(secret.PrivateKey) == 0 && len(secret.WebhookSecret) == 0 && len(secret.RemoteToken) == 0 {
 		return Secret{}, errors.New("credential reference has no usable secret")

@@ -9,6 +9,9 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Added / Changed
 
+- Hardened `FR-051` execution-plane security (`08-Implementation-Status.md` §3.79, `docs/testing.md` §3.70):
+  - Added OpenSSH user-certificate authentication (`Secret.Certificate`, `DirectorySecretResolver` JSON `certificate` loading, strict `UserCert`/validity-window/principal/key-binding verification in `runtime_ssh.go`, and `[REDACTED:ssh_certificate]` output redaction in `runtime_redaction.go`).
+  - Hardened `IsolationContainer` in `runtime_container.go`, `runtime_types.go`, and `cli_contract.go` with `--pids-limit=256`, `CpuRatePercent` → `--cpus` enforcement (including Linux container registration), and fail-closed container binary liveness checks during `CheckAdapterHealth` (`HealthUnhealthy` when removed or denied).
 - Aligned Phase 7 read-only governance and IDE projections across MCP, `ccctl` CLI, TypeScript/Python SDKs, and live conformance without schema or write-surface changes (`08-Implementation-Status.md` §3.78, `docs/testing.md` §3.69):
   - Added 5 `ScopeRead` MCP tools in `internal/commandcenter/mcp.go` (`ide_workspace.get`, `team_matrix.get`, `policies.list`, `org_proposals.list`, `harness_handoffs.list`; 21 governed MCP tools total: 19 read, 2 write), strict `decodeToolArgs` unknown-field rejection, `projectGuard` cross-workspace `not_found`/audit isolation, and zero domain events.
   - Added matching `ccctl` subcommands (`ide-workspace`, `team-matrix`, `policies`, `org-proposals`, `harness-handoffs`) in `internal/commandcenter/client.go` (`TestMCPPhase7ReadOnlyToolsAndCLI`).

@@ -33,6 +33,7 @@ var executionRedactionRules = []struct {
 	label   string
 }{
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), "private_key"},
+	{regexp.MustCompile(`(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)-cert-v01@openssh\.com\s+[A-Za-z0-9+/=]{16,}`), "ssh_certificate"},
 	{regexp.MustCompile(`(?i)authorization:\s*bearer\s+[A-Za-z0-9._~+/=-]{8,}`), "authorization_header"},
 	{regexp.MustCompile(`ccpat_[A-Za-z0-9_-]{8,}`), "access_token"},
 	{regexp.MustCompile(`ccwhk_[A-Za-z0-9_-]{8,}`), "webhook_token"},

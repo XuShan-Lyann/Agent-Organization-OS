@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (s *Store) dialSSH(ctx context.Context, scope SecretScope, cfg *SSHAdapterC
 	if err != nil {
 		return nil, fmt.Errorf("resolve credential reference: %w", err)
 	}
-	methods, err := sshAuthMethods(secret)
+	methods, err := sshAuthMethodsAt(secret, s.now(), cfg.User)
 	if err != nil {
 		return nil, err
 	}
@@ -87,20 +88,52 @@ func (s *Store) dialSSH(ctx context.Context, scope SecretScope, cfg *SSHAdapterC
 }
 
 func sshAuthMethods(secret Secret) ([]ssh.AuthMethod, error) {
+	return sshAuthMethodsAt(secret, time.Now(), "")
+}
+
+func parsePrivateKeySigner(secret Secret) (ssh.Signer, error) {
+	if len(secret.Passphrase) > 0 {
+		return ssh.ParsePrivateKeyWithPassphrase(secret.PrivateKey, secret.Passphrase)
+	}
+	return ssh.ParsePrivateKey(secret.PrivateKey)
+}
+
+func sshAuthMethodsAt(secret Secret, now time.Time, user string) ([]ssh.AuthMethod, error) {
+	if len(secret.Certificate) > 0 {
+		if len(secret.PrivateKey) == 0 {
+			return nil, errors.New("SSH certificate requires private_key")
+		}
+		signer, err := parsePrivateKeySigner(secret)
+		if err != nil {
+			return nil, fmt.Errorf("parse SSH private key: %w", err)
+		}
+		pubKey, _, _, _, err := ssh.ParseAuthorizedKey(secret.Certificate)
+		if err != nil {
+			return nil, fmt.Errorf("parse SSH certificate: %w", err)
+		}
+		cert, ok := pubKey.(*ssh.Certificate)
+		if !ok || cert.CertType != ssh.UserCert {
+			return nil, errors.New("SSH credential is not a user certificate")
+		}
+		nowUnix := now.Unix()
+		if nowUnix < 0 || cert.ValidAfter > uint64(nowUnix) || (cert.ValidBefore != ssh.CertTimeInfinity && uint64(nowUnix) >= cert.ValidBefore) {
+			return nil, errors.New("SSH user certificate is expired or not yet valid")
+		}
+		if len(cert.ValidPrincipals) > 0 && (user == "" || !slices.Contains(cert.ValidPrincipals, user)) {
+			return nil, errors.New("SSH user certificate principal does not match adapter user")
+		}
+		certSigner, err := ssh.NewCertSigner(cert, signer)
+		if err != nil {
+			return nil, fmt.Errorf("bind SSH certificate to private key: %w", err)
+		}
+		return []ssh.AuthMethod{ssh.PublicKeys(certSigner)}, nil
+	}
 	var methods []ssh.AuthMethod
 	if len(secret.Password) > 0 {
 		methods = append(methods, ssh.Password(string(secret.Password)))
 	}
 	if len(secret.PrivateKey) > 0 {
-		var (
-			signer ssh.Signer
-			err    error
-		)
-		if len(secret.Passphrase) > 0 {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(secret.PrivateKey, secret.Passphrase)
-		} else {
-			signer, err = ssh.ParsePrivateKey(secret.PrivateKey)
-		}
+		signer, err := parsePrivateKeySigner(secret)
 		if err != nil {
 			return nil, fmt.Errorf("parse SSH private key: %w", err)
 		}

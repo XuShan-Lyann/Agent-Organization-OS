@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+const defaultContainerPIDsLimit = 256
+
 // ContainerRuntimeConfig specifies a host-verified OCI container CLI
 // (docker or podman) used only when a LocalAdapterConfig explicitly selects
 // IsolationContainer with read-only rootfs and dropped capabilities.
@@ -73,6 +75,27 @@ func (s *Store) containerRuntimeConfig() *ContainerRuntimeConfig {
 	return &cp
 }
 
+func validateContainerRuntimeBinary(rt *ContainerRuntimeConfig, secretsDir string) error {
+	if rt == nil {
+		return ErrUnsupported
+	}
+	if isDeniedCredentialPath(rt.Binary, secretsDir, "") {
+		return ErrDenied
+	}
+	info, err := os.Stat(rt.Binary)
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrInvalid
+	}
+	resolved, err := filepath.EvalSymlinks(rt.Binary)
+	if err != nil {
+		return ErrInvalid
+	}
+	if isDeniedCredentialPath(resolved, secretsDir, "") {
+		return ErrDenied
+	}
+	return nil
+}
+
 func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, program string, args []string, allowNetwork bool, rt *ContainerRuntimeConfig) ([]string, error) {
 	if cfg == nil || cfg.Isolation == nil || cfg.Isolation.Mode != IsolationContainer || rt == nil {
 		return nil, ErrUnsupported
@@ -105,6 +128,7 @@ func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, p
 		"--network=" + networkMode,
 		"--user", fmt.Sprintf("%d:%d", uid, gid),
 		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+		"--pids-limit=" + strconv.Itoa(defaultContainerPIDsLimit),
 		"--mount", "type=bind,src=" + resolvedRoot + ",dst=/workspace",
 		"--mount", "type=bind,src=" + runtimeHome + ",dst=/home/runner",
 		"-w", "/workspace",
@@ -116,6 +140,9 @@ func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, p
 	}
 	if cfg.MemoryLimitBytes > 0 {
 		out = append(out, "--memory="+strconv.FormatInt(cfg.MemoryLimitBytes, 10))
+	}
+	if cfg.CpuRatePercent > 0 {
+		out = append(out, fmt.Sprintf("--cpus=%.2f", float64(cfg.CpuRatePercent)/100.0))
 	}
 	out = append(out, cfg.Isolation.ContainerImage, containerProg)
 	out = append(out, args...)
