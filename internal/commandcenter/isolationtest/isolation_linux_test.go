@@ -215,12 +215,14 @@ func main() {
 				nonLoopback++
 			}
 		}
+		homeCacheErr := os.WriteFile("/home/runner/.cache/cc-probe.txt", []byte("ok"), 0o600)
 		fmt.Printf("UID=%d GID=%d\n", os.Getuid(), os.Getgid())
 		fmt.Printf("RO_ROOTFS_ERR=%v\n", roErr != nil)
 		fmt.Printf("CAP_EFF=%s\n", capEff)
 		fmt.Printf("NO_NEW_PRIVS=%s\n", noNewPrivs)
 		fmt.Printf("NON_LO_IFACES=%d\n", nonLoopback)
 		fmt.Printf("HOME=%s\n", os.Getenv("HOME"))
+		fmt.Printf("HOME_CACHE_WRITABLE=%v\n", homeCacheErr == nil)
 		fmt.Printf("LEAK=%s\n", os.Getenv("HOST_SECRET_SHOULD_NOT_LEAK"))
 	case "sleep":
 		if len(os.Args) < 3 {
@@ -297,6 +299,7 @@ func main() {
 		"NO_NEW_PRIVS=1",
 		"NON_LO_IFACES=0",
 		"HOME=/home/runner",
+		"HOME_CACHE_WRITABLE=true",
 		"LEAK=\n",
 	} {
 		if !strings.Contains(probeExec.Output, want) {
@@ -692,6 +695,217 @@ func main() {
 		}
 		if !time.Now().Before(deadline) {
 			t.Fatalf("descendant PID %d survived SSH process-group cancellation (last kill(0)=%v)", childPID, killErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestRealLinuxOSUserIsolationAndCancellation(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("real IsolationOSUser UID/GID drop test requires euid 0 (CAP_SETUID)")
+	}
+
+	root, err := os.MkdirTemp("", "cc-osuser-ws-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(root, "work")
+	if err := os.MkdirAll(workDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(workDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	secretDir, err := os.MkdirTemp("", "cc-osuser-rootonly-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(secretDir) })
+	if err := os.Chmod(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(secretDir, "root-only.txt")
+	if err := os.WriteFile(secretFile, []byte("top-secret-root-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prog := filepath.Join(root, "osuser-helper")
+	buildStaticLinuxBinary(t, prog, `package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "probe":
+		if len(os.Args) < 3 {
+			os.Exit(2)
+		}
+		groups, _ := os.Getgroups()
+		tmpErr := os.WriteFile(filepath.Join(os.Getenv("TMPDIR"), "ok.txt"), []byte("ok"), 0o600)
+		cacheErr := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".cache", "ok.txt"), []byte("ok"), 0o600)
+		_, readErr := os.ReadFile(os.Args[2])
+		fmt.Printf("UID=%d EUID=%d GID=%d EGID=%d\n", os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid())
+		fmt.Printf("GROUPS=%d\n", len(groups))
+		fmt.Printf("TMPDIR_WRITABLE=%v\n", tmpErr == nil)
+		fmt.Printf("HOME_CACHE_WRITABLE=%v\n", cacheErr == nil)
+		fmt.Printf("ROOT_FILE_DENIED=%v\n", errors.Is(readErr, os.ErrPermission))
+		fmt.Printf("LEAK=%s\n", os.Getenv("HOST_SECRET_SHOULD_NOT_LEAK"))
+	case "spawn-sleep":
+		if len(os.Args) < 3 {
+			os.Exit(2)
+		}
+		cmd := exec.Command(os.Args[0], "child-sleep")
+		if err := cmd.Start(); err != nil {
+			os.Exit(3)
+		}
+		tmp := os.Args[2] + ".tmp"
+		_ = os.WriteFile(tmp, []byte(fmt.Sprintf("%d %d\n", os.Getpid(), cmd.Process.Pid)), 0o644)
+		_ = os.Rename(tmp, os.Args[2])
+		_ = cmd.Wait()
+	case "child-sleep":
+		time.Sleep(60 * time.Second)
+	default:
+		os.Exit(2)
+	}
+}
+`)
+
+	s, operator, mock := openTestStore(t, nil)
+	ctx := context.Background()
+	adp, err := s.RegisterAdapter(ctx, operator, "reg-osuser", commandcenter.DefaultWorkspace, commandcenter.NewAdapter{
+		ID:      "local-osuser",
+		Kind:    commandcenter.AdapterLocal,
+		Version: "1.0.0",
+		Capabilities: commandcenter.AdapterCapabilities{
+			FileSystem:     "workspace",
+			Network:        false,
+			MaxConcurrency: 2,
+		},
+		Local: &commandcenter.LocalAdapterConfig{
+			Root:     root,
+			Programs: []string{prog},
+			Isolation: &commandcenter.OSIsolationConfig{
+				Mode:     commandcenter.IsolationOSUser,
+				RunAsUID: 65534,
+				RunAsGID: 65534,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterAdapter(os_user): %v", err)
+	}
+	probed, err := s.CheckAdapterHealth(ctx, operator, "probe-osuser", commandcenter.DefaultWorkspace, adp.ID)
+	if err != nil || probed.Health != commandcenter.HealthHealthy {
+		t.Fatalf("CheckAdapterHealth(os_user) err=%v adapter=%+v", err, probed)
+	}
+
+	t.Setenv("HOST_SECRET_SHOULD_NOT_LEAK", "top-secret-host-token")
+	probeTask := startTaskForTest(t, s, operator, mock, "osuser-probe")
+	probeExec, err := s.Execute(ctx, mock, "exec-osuser-probe", "demo", probeTask.ID, commandcenter.ExecutionRequest{
+		Version:        probeTask.Version,
+		LeaseID:        probeTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{prog, "probe", secretFile},
+		TimeoutSeconds: 20,
+	})
+	if err != nil || probeExec.State != commandcenter.ExecutionSucceeded {
+		t.Fatalf("Execute(os_user probe) err=%v exec=%+v", err, probeExec)
+	}
+	for _, want := range []string{
+		"UID=65534 EUID=65534 GID=65534 EGID=65534",
+		"GROUPS=0",
+		"TMPDIR_WRITABLE=true",
+		"HOME_CACHE_WRITABLE=true",
+		"ROOT_FILE_DENIED=true",
+		"LEAK=\n",
+	} {
+		if !strings.Contains(probeExec.Output, want) {
+			t.Fatalf("os_user probe output missing %q:\n%s", want, probeExec.Output)
+		}
+	}
+	if strings.Contains(probeExec.Output, "top-secret-host-token") || strings.Contains(probeExec.Output, "top-secret-root-file") {
+		t.Fatalf("secret leaked into os_user output: %s", probeExec.Output)
+	}
+
+	cancelTask := startTaskForTest(t, s, operator, mock, "osuser-cancel")
+	marker := filepath.Join(workDir, "pids.txt")
+	type execResult struct {
+		ex  commandcenter.Execution
+		err error
+	}
+	done := make(chan execResult, 1)
+	go func() {
+		ex, execErr := s.Execute(ctx, mock, "exec-osuser-cancel", "demo", cancelTask.ID, commandcenter.ExecutionRequest{
+			Version:        cancelTask.Version,
+			LeaseID:        cancelTask.LeaseID,
+			AdapterID:      adp.ID,
+			Argv:           []string{prog, "spawn-sleep", marker},
+			TimeoutSeconds: 30,
+		})
+		done <- execResult{ex: ex, err: execErr}
+	}()
+
+	running := waitForRunningExecution(t, s, operator, cancelTask.ID)
+	var parentPID, childPID int
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		raw, readErr := os.ReadFile(marker)
+		if readErr == nil {
+			fields := strings.Fields(string(raw))
+			if len(fields) == 2 {
+				parentPID, _ = strconv.Atoi(fields[0])
+				childPID, _ = strconv.Atoi(fields[1])
+				if parentPID > 0 && childPID > 0 {
+					break
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("os_user helper never wrote PIDs to %s", marker)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		if childPID > 0 {
+			_ = syscall.Kill(childPID, syscall.SIGKILL)
+		}
+		if parentPID > 0 {
+			_ = syscall.Kill(parentPID, syscall.SIGKILL)
+		}
+	})
+
+	if _, err := s.CancelExecution(ctx, operator, "cancel-osuser", "demo", cancelTask.ID, running.ID, commandcenter.CancelExecution{}); err != nil {
+		t.Fatalf("CancelExecution(os_user): %v", err)
+	}
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("Execute(os_user cancel) err=%v", res.err)
+	}
+	if res.ex.State != commandcenter.ExecutionCancelled {
+		t.Fatalf("expected os_user cancelled, got %+v", res.ex)
+	}
+
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		killErr := syscall.Kill(childPID, 0)
+		if errors.Is(killErr, syscall.ESRCH) {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("descendant PID %d survived os_user process-group cancellation (last kill(0)=%v)", childPID, killErr)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

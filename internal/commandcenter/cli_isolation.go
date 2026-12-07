@@ -325,6 +325,7 @@ func looksLikePath(value string) bool {
 
 func prepareIsolatedRuntimeHome(cfg *LocalAdapterConfig, secretsDir string) (string, func(), error) {
 	var home string
+	ephemeral := false
 	cleanup := func() {}
 	if cfg != nil && cfg.RuntimeHome != "" {
 		resolved, err := validateRuntimeHome(cfg.Root, cfg.RuntimeHome, secretsDir)
@@ -333,6 +334,7 @@ func prepareIsolatedRuntimeHome(cfg *LocalAdapterConfig, secretsDir string) (str
 		}
 		home = resolved
 	} else {
+		ephemeral = true
 		dir, err := os.MkdirTemp("", "cc-runtime-home-*")
 		if err != nil {
 			return "", cleanup, fmt.Errorf("provision runtime home: %w", err)
@@ -350,7 +352,15 @@ func prepareIsolatedRuntimeHome(cfg *LocalAdapterConfig, secretsDir string) (str
 			cleanup()
 			return "", func() {}, errors.New("ephemeral runtime home overlaps secret store")
 		}
-		home = resolved
+		if cfg != nil && cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer {
+			home = filepath.Join(resolved, "home")
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				cleanup()
+				return "", func() {}, fmt.Errorf("prepare container runtime home: %w", err)
+			}
+		} else {
+			home = resolved
+		}
 	}
 	for _, sub := range []string{
 		filepath.Join(home, "tmp"),
@@ -365,6 +375,10 @@ func prepareIsolatedRuntimeHome(cfg *LocalAdapterConfig, secretsDir string) (str
 			cleanup()
 			return "", func() {}, fmt.Errorf("prepare runtime home dir: %w", err)
 		}
+	}
+	if err := prepareIsolatedRuntimeHomeOwnership(home, cfg, ephemeral); err != nil {
+		cleanup()
+		return "", func() {}, fmt.Errorf("prepare runtime home ownership: %w", err)
 	}
 	return home, cleanup, nil
 }

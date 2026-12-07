@@ -13,3 +13,7 @@ func applyOSUserIsolation(_ *exec.Cmd, iso *OSIsolationConfig) error {
 	}
 	return ErrUnsupported
 }
+
+func prepareIsolatedRuntimeHomeOwnership(_ string, _ *LocalAdapterConfig, _ bool) error {
+	return nil
+}

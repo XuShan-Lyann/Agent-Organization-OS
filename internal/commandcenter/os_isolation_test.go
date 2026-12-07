@@ -568,3 +568,44 @@ func TestContainerExecutionTerminationRequiresNormalAttachedExit(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareIsolatedRuntimeHomeContainerAndCleanup(t *testing.T) {
+	home, cleanup, err := prepareIsolatedRuntimeHome(&LocalAdapterConfig{
+		Root: t.TempDir(),
+		Isolation: &OSIsolationConfig{
+			Mode:                IsolationContainer,
+			ContainerImage:      "ghcr.io/openagent/runner:1.0",
+			ReadOnlyRootFS:      true,
+			DropAllCapabilities: true,
+			RunAsUID:            65534,
+			RunAsGID:            65534,
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("prepareIsolatedRuntimeHome(container) error = %v", err)
+	}
+	if filepath.Base(home) != "home" {
+		cleanup()
+		t.Fatalf("expected inner container runtime_home dir named \"home\", got %q", home)
+	}
+	outer := filepath.Dir(home)
+	info, err := os.Stat(outer)
+	if err != nil {
+		cleanup()
+		t.Fatalf("stat outer dir: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		cleanup()
+		t.Fatalf("expected outer dir mode 0700, got %o", info.Mode().Perm())
+	}
+	for _, sub := range []string{filepath.Join(home, ".cache"), filepath.Join(home, "tmp")} {
+		if _, err := os.Stat(sub); err != nil {
+			cleanup()
+			t.Fatalf("missing subdir %s: %v", sub, err)
+		}
+	}
+	cleanup()
+	if _, err := os.Stat(outer); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected outer dir %s removed on cleanup, stat err = %v", outer, err)
+	}
+}
