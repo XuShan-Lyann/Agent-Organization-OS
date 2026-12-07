@@ -831,7 +831,8 @@ func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, 
 	if err != nil {
 		return Execution{}, err
 	}
-	if execution.State == ExecutionRunning {
+	wasRunning := execution.State == ExecutionRunning
+	if wasRunning {
 		now := s.now().Unix()
 		if _, err := tx.ExecContext(ctx, `UPDATE cc_execution SET state=?, error=?, finished_at=? WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`, ExecutionCancelled, "cancelled by "+string(p.Kind)+":"+p.ActorID, now, p.TenantID, project, task, id, ExecutionRunning); err != nil {
 			return Execution{}, err
@@ -868,7 +869,14 @@ func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, 
 	if err := readTx.Commit(); err != nil {
 		return Execution{}, err
 	}
-	if adapter.Kind == AdapterRemote && s.confirmRemoteTermination(readCtx, p.TenantID, execution, adapter) {
+	confirmed := false
+	switch {
+	case adapter.Kind == AdapterRemote:
+		confirmed = s.confirmRemoteTermination(readCtx, p.TenantID, execution, adapter)
+	case !wasRunning && adapter.Kind == AdapterLocal && adapter.Local != nil && adapter.Local.Isolation != nil && adapter.Local.Isolation.Mode == IsolationContainer:
+		confirmed = s.confirmContainerTermination(readCtx, execution, adapter)
+	}
+	if confirmed {
 		if _, err := s.db.ExecContext(readCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning); err != nil {
 			return Execution{}, err
 		}

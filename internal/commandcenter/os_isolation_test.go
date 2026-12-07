@@ -609,3 +609,135 @@ func TestPrepareIsolatedRuntimeHomeContainerAndCleanup(t *testing.T) {
 		t.Fatalf("expected outer dir %s removed on cleanup, stat err = %v", outer, err)
 	}
 }
+
+func buildStatefulMockContainerRuntime(t *testing.T, dir, name, modeFile string) string {
+	t.Helper()
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "main.go")
+	code := `package main
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+const modePath = ` + fmt.Sprintf("%q", modeFile) + `
+func currentMode() string {
+	b, err := os.ReadFile(modePath)
+	if err != nil {
+		return "daemon-down"
+	}
+	return strings.TrimSpace(string(b))
+}
+func main() {
+	if len(os.Args) < 2 {
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "run":
+		if os.Args[len(os.Args)-1] == "fixture-cli-error" {
+			os.Exit(125)
+		}
+		fmt.Println("OK")
+	case "rm":
+		return
+	case "ps":
+		mode := currentMode()
+		if mode == "daemon-down" {
+			os.Exit(1)
+		}
+		if mode == "still-present" {
+			var cname string
+			for _, a := range os.Args[2:] {
+				if strings.HasPrefix(a, "name=") {
+					cname = strings.TrimPrefix(a, "name=")
+				}
+			}
+			fmt.Println(cname)
+		}
+	case "inspect":
+		mode := currentMode()
+		if mode == "still-present" || mode == "spoof-ok" {
+			fmt.Println("[{}]")
+			return
+		}
+		os.Exit(1)
+	default:
+		os.Exit(2)
+	}
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, name+executableSuffix())
+	cmd := exec.Command("go", "build", "-o", bin, src)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build stateful mock container runtime: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func TestContainerCancelExecutionReconfirmsTerminationAndUnblocksTask(t *testing.T) {
+	s := setup(t)
+	root := t.TempDir()
+	prog := filepath.Join(root, "helper"+executableSuffix())
+	copyFile(t, helperProgram(t), prog)
+	modeFile := filepath.Join(t.TempDir(), "oci-mode.txt")
+	runtimeBin := buildStatefulMockContainerRuntime(t, t.TempDir(), "podman", modeFile)
+	if err := s.SetContainerRuntime(ContainerRuntimeConfig{Binary: runtimeBin}); err != nil {
+		t.Fatal(err)
+	}
+	adp := okVal[Adapter](t)(s.RegisterAdapter(ctx, operator, "reg-reconfirm", DefaultWorkspace, NewAdapter{
+		ID:           "ctr-reconfirm",
+		Kind:         AdapterLocal,
+		Version:      "1.0.0",
+		Capabilities: localCapabilities(),
+		Local: &LocalAdapterConfig{
+			Root:     root,
+			Programs: []string{prog},
+			Isolation: &OSIsolationConfig{
+				Mode:                IsolationContainer,
+				ContainerImage:      "ghcr.io/openagent/runner:1.0",
+				ReadOnlyRootFS:      true,
+				DropAllCapabilities: true,
+				RunAsUID:            10001,
+				RunAsGID:            10001,
+			},
+		},
+	}))
+	mustHealth(t, s, "probe-reconfirm", adp)
+
+	running := start(t, s, create(t, s, "reconfirm-task"))
+	errReq := executionRequest(running, adp, prog, "fixture-cli-error")
+	failed := okVal[Execution](t)(s.Execute(ctx, mock, "exec-cli-err", "demo", running.ID, errReq))
+	if failed.State != ExecutionFailed || !failed.TerminationUnconfirmed {
+		t.Fatalf("expected failed with TerminationUnconfirmed=true, got %+v", failed)
+	}
+	_, err := s.Execute(ctx, mock, "exec-blocked", "demo", running.ID, executionRequest(running, adp, prog, "ok"))
+	requireError(t, err, ErrBusy)
+
+	for _, mode := range []string{"daemon-down", "still-present", "spoof-ok"} {
+		if err := os.WriteFile(modeFile, []byte(mode), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := okVal[Execution](t)(s.CancelExecution(ctx, operator, "confirm-"+mode, "demo", running.ID, failed.ID, CancelExecution{}))
+		if !res.TerminationUnconfirmed {
+			t.Fatalf("mode %s must remain TerminationUnconfirmed=true, got %+v", mode, res)
+		}
+		_, err := s.Execute(ctx, mock, "blocked-"+mode, "demo", running.ID, executionRequest(running, adp, prog, "ok"))
+		requireError(t, err, ErrBusy)
+	}
+
+	if err := os.WriteFile(modeFile, []byte("removed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := okVal[Execution](t)(s.CancelExecution(ctx, operator, "confirm-removed", "demo", running.ID, failed.ID, CancelExecution{}))
+	if confirmed.TerminationUnconfirmed {
+		t.Fatalf("mode removed must clear TerminationUnconfirmed, got %+v", confirmed)
+	}
+	nextExec := okVal[Execution](t)(s.Execute(ctx, mock, "exec-after-confirm", "demo", running.ID, executionRequest(running, adp, prog, "ok")))
+	if nextExec.State != ExecutionSucceeded || nextExec.TerminationUnconfirmed {
+		t.Fatalf("expected follow-up execution to succeed cleanly, got %+v", nextExec)
+	}
+}

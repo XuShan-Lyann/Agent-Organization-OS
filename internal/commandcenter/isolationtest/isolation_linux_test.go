@@ -358,6 +358,33 @@ func main() {
 	if out, inspectErr := exec.Command(absDocker, "inspect", containerName).CombinedOutput(); inspectErr == nil {
 		t.Fatalf("expected docker container %s to be force-removed after cancellation, inspect succeeded:\n%s", containerName, out)
 	}
+
+	if _, busyErr := s.Execute(ctx, mock, "exec-docker-blocked", "demo", cancelTask.ID, commandcenter.ExecutionRequest{
+		Version:        cancelTask.Version,
+		LeaseID:        cancelTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{prog, "probe"},
+		TimeoutSeconds: 20,
+	}); !errors.Is(busyErr, commandcenter.ErrBusy) {
+		t.Fatalf("expected ErrBusy while docker termination unconfirmed, got %v", busyErr)
+	}
+	confirmed, err := s.CancelExecution(ctx, operator, "confirm-docker", "demo", cancelTask.ID, res.ex.ID, commandcenter.CancelExecution{})
+	if err != nil {
+		t.Fatalf("CancelExecution(confirm docker): %v", err)
+	}
+	if confirmed.TerminationUnconfirmed {
+		t.Fatalf("expected CancelExecution to confirm docker container removal, got %+v", confirmed)
+	}
+	afterConfirm, err := s.Execute(ctx, mock, "exec-docker-after-confirm", "demo", cancelTask.ID, commandcenter.ExecutionRequest{
+		Version:        cancelTask.Version,
+		LeaseID:        cancelTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{prog, "probe"},
+		TimeoutSeconds: 20,
+	})
+	if err != nil || afterConfirm.State != commandcenter.ExecutionSucceeded || afterConfirm.TerminationUnconfirmed {
+		t.Fatalf("expected execution after docker termination confirmation to succeed, err=%v exec=%+v", err, afterConfirm)
+	}
 }
 
 type syncBuffer struct {

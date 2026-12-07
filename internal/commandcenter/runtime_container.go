@@ -200,3 +200,45 @@ func buildContainerRunArgs(cfg *LocalAdapterConfig, resolvedRoot, runtimeHome, p
 	out = append(out, args...)
 	return out, nil
 }
+
+// confirmContainerTermination verifies against the OCI runtime daemon that a
+// previously unconfirmed container execution no longer exists before releasing
+// the task fence. It never replays the workload and fails closed on daemon
+// errors, matching ps rows, surviving inspect objects, or timeouts.
+func (s *Store) confirmContainerTermination(ctx context.Context, execution Execution, adapter Adapter) bool {
+	if adapter.Local == nil || adapter.Local.Isolation == nil || adapter.Local.Isolation.Mode != IsolationContainer {
+		return false
+	}
+	rt := s.containerRuntimeConfig()
+	if err := validateContainerRuntimeBinary(rt, s.secretsDir()); err != nil {
+		return false
+	}
+	containerName := containerExecutionName(execution.ID)
+	if !validContainerName(containerName) {
+		return false
+	}
+	tmpHome, err := os.MkdirTemp("", "cc-ctr-confirm-*")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmpHome)
+	_ = os.MkdirAll(filepath.Join(tmpHome, "tmp"), 0o700)
+	env := isolatedEnvironment(tmpHome)
+	runOCI := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, rt.Binary, args...)
+		cmd.Env = env
+		cmd.WaitDelay = 2 * time.Second
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	_, _ = runOCI("rm", "-f", containerName)
+	psOut, err := runOCI("ps", "-a", "--filter", "name="+containerName, "--format", "{{.Names}}")
+	if err != nil || ctx.Err() != nil || strings.TrimSpace(psOut) != "" {
+		return false
+	}
+	_, inspectErr := runOCI("inspect", "--type", "container", containerName)
+	if inspectErr == nil || ctx.Err() != nil {
+		return false
+	}
+	return true
+}
