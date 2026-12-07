@@ -287,7 +287,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|audit-archive-export|audit-archive-purge> [flags]")
+		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|ide-workspace|team-matrix|policies|org-proposals|harness-handoffs|audit-archive-export|audit-archive-purge> [flags]")
 		return 2
 	}
 	switch rest[0] {
@@ -490,6 +490,40 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 			return 2
 		}
 		out, err = client.CallMCP(ctx, "attention.get", map[string]any{"project": *project, "limit": *limit})
+	case "ide-workspace":
+		sub := flag.NewFlagSet("ide-workspace", flag.ContinueOnError)
+		sub.SetOutput(stderr)
+		project := sub.String("project", "", "Project id")
+		task := sub.String("task", "", "Optional task id")
+		if err := sub.Parse(rest[1:]); err != nil {
+			return 2
+		}
+		argsMap := map[string]any{"project": *project}
+		if *task != "" {
+			argsMap["task"] = *task
+		}
+		out, err = client.CallMCP(ctx, "ide_workspace.get", argsMap)
+	case "team-matrix":
+		if !parseNoExtraArgs("team-matrix", rest[1:], stderr) {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "team_matrix.get", map[string]any{})
+	case "policies":
+		if !parseNoExtraArgs("policies", rest[1:], stderr) {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "policies.list", map[string]any{})
+	case "org-proposals":
+		if !parseNoExtraArgs("org-proposals", rest[1:], stderr) {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "org_proposals.list", map[string]any{})
+	case "harness-handoffs":
+		project, task, ok := parseProjectTaskFlags("harness-handoffs", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "harness_handoffs.list", map[string]any{"project": project, "task": task})
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
 		return 2
@@ -515,6 +549,19 @@ func parseProjectOnlyFlag(name string, args []string, stderr io.Writer) (string,
 		return "", false
 	}
 	return *project, true
+}
+
+func parseNoExtraArgs(name string, args []string, stderr io.Writer) bool {
+	sub := flag.NewFlagSet(name, flag.ContinueOnError)
+	sub.SetOutput(stderr)
+	if err := sub.Parse(args); err != nil {
+		return false
+	}
+	if sub.NArg() != 0 {
+		fmt.Fprintf(stderr, "%s takes no positional arguments\n", name)
+		return false
+	}
+	return true
 }
 
 func parseProjectTaskFlags(name string, args []string, stderr io.Writer) (string, string, bool) {

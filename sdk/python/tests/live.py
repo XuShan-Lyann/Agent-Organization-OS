@@ -119,6 +119,27 @@ def deliverables():
     recovery = client.recovery_evidence(PROJECT, TASK_ID)
     assert recovery["task_state"] == "ready"
     assert recovery["verified"] is False
+    ide = client.ide_workspace(PROJECT, TASK_ID)
+    assert ide["side_effects"] is False
+    assert ide["project"]["id"] == PROJECT
+    assert ide["task_id"] == TASK_ID
+    assert isinstance(ide["scoped_artifacts"], list)
+    matrix = client.team_matrix()
+    assert matrix["side_effects"] is False
+    assert matrix["authority"] == "human_planning_non_authoritative"
+    assert isinstance(matrix["teams"], list)
+    assert isinstance(matrix["assignments"], list)
+    pols = client.policies()
+    assert pols["side_effects"] is False
+    assert isinstance(pols["policies"], list)
+    props = client.org_proposals()
+    assert props["side_effects"] is False
+    assert isinstance(props["proposals"], list)
+    handoffs = client.harness_handoffs(PROJECT, TASK_ID)
+    assert handoffs["side_effects"] is False
+    assert handoffs["project_id"] == PROJECT
+    assert handoffs["task_id"] == TASK_ID
+    assert isinstance(handoffs["handoffs"], list)
     return {"artifacts": len(result["artifacts"])}
 
 

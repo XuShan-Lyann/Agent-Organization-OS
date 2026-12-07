@@ -546,6 +546,94 @@ function checkedRecoveryEvidence(value: Record<string, unknown>, project: string
   return value;
 }
 
+const FORBIDDEN_CHECKPOINT_FIELDS = [
+  "context_text",
+  "file_snapshot",
+  "agent_claim_in_objective",
+  "execution_lease_id",
+  "control_lease_id",
+  "lease_id",
+];
+
+function checkedHandoffCheckpoints(handoffs: unknown, what: string): Record<string, unknown>[] {
+  const rows = diagnosticRows(handoffs, what);
+  for (const row of rows) {
+    const checkpoint = asObject(row.checkpoint, `${what} checkpoint`);
+    for (const forbidden of FORBIDDEN_CHECKPOINT_FIELDS) {
+      if (forbidden in checkpoint) {
+        throw new CommandCenterError(`forbidden snapshot field ${forbidden} in handoff checkpoint`, {
+          category: "unknown",
+          code: "invalid_response",
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+function checkedIDEWorkspace(value: Record<string, unknown>, project: string, taskID?: string): Record<string, unknown> {
+  if (value.side_effects !== false || value.protocol_version !== PROTOCOL_VERSION) return invalidDiagnostic("IDE workspace");
+  asString(value.workspace_id, "IDE workspace workspace_id");
+  const proj = asObject(value.project, "IDE workspace project");
+  if (proj.id !== project) return invalidDiagnostic("IDE workspace project");
+  if (taskID !== undefined && value.task_id !== taskID) return invalidDiagnostic("IDE workspace task_id");
+  const graph = asObject(value.graph, "IDE workspace graph");
+  if (!Array.isArray(graph.tasks) || !Array.isArray(graph.dependencies)) return invalidDiagnostic("IDE workspace graph");
+  diagnosticRows(value.scoped_artifacts, "IDE workspace artifacts");
+  diagnosticRows(value.transcripts, "IDE workspace transcripts");
+  const adapters = diagnosticRows(value.adapters, "IDE workspace adapters");
+  if (adapters.some((item) => typeof item.credential_ref === "string" && item.credential_ref !== "")) {
+    return invalidDiagnostic("IDE workspace adapter secret");
+  }
+  diagnosticRows(value.executions, "IDE workspace executions");
+  checkedHandoffCheckpoints(value.harness_handoffs, "IDE workspace handoffs");
+  return value;
+}
+
+function checkedTeamMatrix(value: Record<string, unknown>): Record<string, unknown> {
+  if (value.side_effects !== false || value.authority !== "human_planning_non_authoritative") {
+    return invalidDiagnostic("team matrix");
+  }
+  asString(value.workspace_id, "team matrix workspace_id");
+  diagnosticRows(value.teams, "team matrix teams");
+  diagnosticRows(value.assignments, "team matrix assignments");
+  return value;
+}
+
+function checkedTenantPolicies(value: Record<string, unknown>): Record<string, unknown> {
+  if (value.side_effects !== false) return invalidDiagnostic("policies");
+  asString(value.workspace_id, "policies workspace_id");
+  for (const pol of diagnosticRows(value.policies, "policies list")) {
+    asString(pol.id, "policy id");
+    asString(pol.action, "policy action");
+    if ((pol.effect !== "allow" && pol.effect !== "deny") || typeof pol.active !== "boolean" || !safeInteger(pol.version, 1)) {
+      return invalidDiagnostic("policy record");
+    }
+  }
+  return value;
+}
+
+function checkedOrgProposals(value: Record<string, unknown>): Record<string, unknown> {
+  if (value.side_effects !== false) return invalidDiagnostic("org proposals");
+  asString(value.workspace_id, "org proposals workspace_id");
+  for (const prop of diagnosticRows(value.proposals, "org proposals list")) {
+    asString(prop.id, "proposal id");
+    asString(prop.kind, "proposal kind");
+    if ((prop.status !== "pending" && prop.status !== "approved" && prop.status !== "rejected") || !safeInteger(prop.version, 1)) {
+      return invalidDiagnostic("org proposal record");
+    }
+  }
+  return value;
+}
+
+function checkedHarnessHandoffs(value: Record<string, unknown>, project: string, taskID: string): Record<string, unknown> {
+  if (value.side_effects !== false || value.project_id !== project || value.task_id !== taskID) {
+    return invalidDiagnostic("harness handoffs");
+  }
+  checkedHandoffCheckpoints(value.handoffs, "harness handoffs list");
+  return value;
+}
+
 function parseJSON(text: string): unknown {
   if (text.trim() === "") return null;
   try {
@@ -912,6 +1000,46 @@ export class CommandCenterClient {
     }
     const result = await this.callTool<Record<string, unknown>>("recovery_evidence.get", {project, task: taskID});
     return checkedRecoveryEvidence(asObject(result, "recovery evidence"), project, taskID);
+  }
+
+  /** Read the read-only, secret-free IDE multi-panel projection for one project. */
+  async ideWorkspace(project: string, taskID?: string): Promise<Record<string, unknown>> {
+    if (typeof project !== "string" || !project.trim()) {
+      throw new CommandCenterError("project is required", {category: "validation", code: "validation"});
+    }
+    if (taskID !== undefined && (typeof taskID !== "string" || !taskID.trim())) {
+      throw new CommandCenterError("task must be non-empty when provided", {category: "validation", code: "validation"});
+    }
+    const args: Record<string, unknown> = taskID !== undefined ? {project, task: taskID} : {project};
+    const result = await this.callTool<Record<string, unknown>>("ide_workspace.get", args);
+    return checkedIDEWorkspace(asObject(result, "IDE workspace"), project, taskID);
+  }
+
+  /** Read the non-authoritative human planning team matrix for the token's workspace. */
+  async teamMatrix(): Promise<Record<string, unknown>> {
+    const result = await this.callTool<Record<string, unknown>>("team_matrix.get", {});
+    return checkedTeamMatrix(asObject(result, "team matrix"));
+  }
+
+  /** List tenant governance policies applicable to the token's workspace (read-only). */
+  async policies(): Promise<Record<string, unknown>> {
+    const result = await this.callTool<Record<string, unknown>>("policies.list", {});
+    return checkedTenantPolicies(asObject(result, "policies"));
+  }
+
+  /** List organizational learning proposals for the token's workspace (read-only). */
+  async orgProposals(): Promise<Record<string, unknown>> {
+    const result = await this.callTool<Record<string, unknown>>("org_proposals.list", {});
+    return checkedOrgProposals(asObject(result, "org proposals"));
+  }
+
+  /** List recorded cross-harness handoff checkpoints for one task (objective references only). */
+  async harnessHandoffs(project: string, taskID: string): Promise<Record<string, unknown>> {
+    if (typeof project !== "string" || !project.trim() || typeof taskID !== "string" || !taskID.trim()) {
+      throw new CommandCenterError("project and task are required", {category: "validation", code: "validation"});
+    }
+    const result = await this.callTool<Record<string, unknown>>("harness_handoffs.list", {project, task: taskID});
+    return checkedHarnessHandoffs(asObject(result, "harness handoffs"), project, taskID);
   }
 
   private async rpc(method: string, params: unknown): Promise<unknown> {

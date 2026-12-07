@@ -5,6 +5,15 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-07
+
+### Added / Changed
+
+- Aligned Phase 7 read-only governance and IDE projections across MCP, `ccctl` CLI, TypeScript/Python SDKs, and live conformance without schema or write-surface changes (`08-Implementation-Status.md` §3.78, `docs/testing.md` §3.69):
+  - Added 5 `ScopeRead` MCP tools in `internal/commandcenter/mcp.go` (`ide_workspace.get`, `team_matrix.get`, `policies.list`, `org_proposals.list`, `harness_handoffs.list`; 21 governed MCP tools total: 19 read, 2 write), strict `decodeToolArgs` unknown-field rejection, `projectGuard` cross-workspace `not_found`/audit isolation, and zero domain events.
+  - Added matching `ccctl` subcommands (`ide-workspace`, `team-matrix`, `policies`, `org-proposals`, `harness-handoffs`) in `internal/commandcenter/client.go` (`TestMCPPhase7ReadOnlyToolsAndCLI`).
+  - Added fail-closed client methods in `sdk/typescript` (`ideWorkspace`, `teamMatrix`, `policies`, `orgProposals`, `harnessHandoffs`) and `sdk/python` (`ide_workspace`, `team_matrix`, `policies`, `org_proposals`, `harness_handoffs`), validating `side_effects: false`, non-authoritative matrix authority, adapter `credential_ref` absence, and handoff checkpoint snapshot/lease exclusion, and included all 5 tools in `sdk/conformance` (`18` `required_tools`, `8+8` loopback `idempotent: true`).
+
 ## Unreleased — 2026-12-06
 
 ### Added / Changed

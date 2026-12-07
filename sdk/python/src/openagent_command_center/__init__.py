@@ -402,6 +402,89 @@ def _checked_recovery_evidence(value: Dict[str, Any], project: str, task: str) -
     return value
 
 
+_FORBIDDEN_CHECKPOINT_FIELDS = (
+    "context_text",
+    "file_snapshot",
+    "agent_claim_in_objective",
+    "execution_lease_id",
+    "control_lease_id",
+    "lease_id",
+)
+
+
+def _checked_handoff_checkpoints(handoffs: Any, what: str) -> List[Dict[str, Any]]:
+    rows = _diagnostic_rows(handoffs, what)
+    for row in rows:
+        checkpoint = _as_object(row.get("checkpoint"), what + " checkpoint")
+        for forbidden in _FORBIDDEN_CHECKPOINT_FIELDS:
+            if forbidden in checkpoint:
+                raise _invalid("handoff checkpoint snapshot field")
+    return rows
+
+
+def _checked_ide_workspace(value: Dict[str, Any], project: str, task_id: Optional[str] = None) -> Dict[str, Any]:
+    if value.get("side_effects") is not False or value.get("protocol_version") != PROTOCOL_VERSION:
+        raise _invalid("IDE workspace")
+    _as_string(value.get("workspace_id"), "IDE workspace workspace_id")
+    proj = _as_object(value.get("project"), "IDE workspace project")
+    if proj.get("id") != project:
+        raise _invalid("IDE workspace project")
+    if task_id is not None and value.get("task_id") != task_id:
+        raise _invalid("IDE workspace task_id")
+    graph = _as_object(value.get("graph"), "IDE workspace graph")
+    if not isinstance(graph.get("tasks"), list) or not isinstance(graph.get("dependencies"), list):
+        raise _invalid("IDE workspace graph")
+    _diagnostic_rows(value.get("scoped_artifacts"), "IDE workspace artifacts")
+    _diagnostic_rows(value.get("transcripts"), "IDE workspace transcripts")
+    for adapter in _diagnostic_rows(value.get("adapters"), "IDE workspace adapters"):
+        ref = adapter.get("credential_ref")
+        if isinstance(ref, str) and ref != "":
+            raise _invalid("IDE workspace adapter secret")
+    _diagnostic_rows(value.get("executions"), "IDE workspace executions")
+    _checked_handoff_checkpoints(value.get("harness_handoffs"), "IDE workspace handoffs")
+    return value
+
+
+def _checked_team_matrix(value: Dict[str, Any]) -> Dict[str, Any]:
+    if value.get("side_effects") is not False or value.get("authority") != "human_planning_non_authoritative":
+        raise _invalid("team matrix")
+    _as_string(value.get("workspace_id"), "team matrix workspace_id")
+    _diagnostic_rows(value.get("teams"), "team matrix teams")
+    _diagnostic_rows(value.get("assignments"), "team matrix assignments")
+    return value
+
+
+def _checked_tenant_policies(value: Dict[str, Any]) -> Dict[str, Any]:
+    if value.get("side_effects") is not False:
+        raise _invalid("policies")
+    _as_string(value.get("workspace_id"), "policies workspace_id")
+    for pol in _diagnostic_rows(value.get("policies"), "policies list"):
+        _as_string(pol.get("id"), "policy id")
+        _as_string(pol.get("action"), "policy action")
+        if pol.get("effect") not in ("allow", "deny") or not isinstance(pol.get("active"), bool) or not _safe_integer(pol.get("version"), 1):
+            raise _invalid("policy record")
+    return value
+
+
+def _checked_org_proposals(value: Dict[str, Any]) -> Dict[str, Any]:
+    if value.get("side_effects") is not False:
+        raise _invalid("org proposals")
+    _as_string(value.get("workspace_id"), "org proposals workspace_id")
+    for prop in _diagnostic_rows(value.get("proposals"), "org proposals list"):
+        _as_string(prop.get("id"), "proposal id")
+        _as_string(prop.get("kind"), "proposal kind")
+        if prop.get("status") not in ("pending", "approved", "rejected") or not _safe_integer(prop.get("version"), 1):
+            raise _invalid("org proposal record")
+    return value
+
+
+def _checked_harness_handoffs(value: Dict[str, Any], project: str, task_id: str) -> Dict[str, Any]:
+    if value.get("side_effects") is not False or value.get("project_id") != project or value.get("task_id") != task_id:
+        raise _invalid("harness handoffs")
+    _checked_handoff_checkpoints(value.get("handoffs"), "harness handoffs list")
+    return value
+
+
 def _parse_json(text: str) -> Any:
     if text.strip() == "":
         return None
@@ -863,6 +946,37 @@ class CommandCenterClient:
             raise CommandCenterError("project and task_id are required", category="validation", code="validation")
         return _checked_recovery_evidence(
             _as_object(self.call_tool("recovery_evidence.get", {"project": project, "task": task_id}), "recovery evidence"), project, task_id
+        )
+
+    def ide_workspace(self, project: str, task_id: Optional[str] = None) -> Dict[str, Any]:
+        """Read the read-only, secret-free IDE multi-panel projection for one project."""
+        if not isinstance(project, str) or not project.strip():
+            raise CommandCenterError("project is required", category="validation", code="validation")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip()):
+            raise CommandCenterError("task_id must be non-empty when provided", category="validation", code="validation")
+        args: Dict[str, Any] = {"project": project, "task": task_id} if task_id is not None else {"project": project}
+        return _checked_ide_workspace(
+            _as_object(self.call_tool("ide_workspace.get", args), "IDE workspace"), project, task_id
+        )
+
+    def team_matrix(self) -> Dict[str, Any]:
+        """Read the non-authoritative human planning team matrix for the token's workspace."""
+        return _checked_team_matrix(_as_object(self.call_tool("team_matrix.get", {}), "team matrix"))
+
+    def policies(self) -> Dict[str, Any]:
+        """List tenant governance policies applicable to the token's workspace (read-only)."""
+        return _checked_tenant_policies(_as_object(self.call_tool("policies.list", {}), "policies"))
+
+    def org_proposals(self) -> Dict[str, Any]:
+        """List organizational learning proposals for the token's workspace (read-only)."""
+        return _checked_org_proposals(_as_object(self.call_tool("org_proposals.list", {}), "org proposals"))
+
+    def harness_handoffs(self, project: str, task_id: str) -> Dict[str, Any]:
+        """Read recorded cross-harness handoff checkpoints for one task (objective references only)."""
+        if not isinstance(project, str) or not project.strip() or not isinstance(task_id, str) or not task_id.strip():
+            raise CommandCenterError("project and task_id are required", category="validation", code="validation")
+        return _checked_harness_handoffs(
+            _as_object(self.call_tool("harness_handoffs.list", {"project": project, "task": task_id}), "harness handoffs"), project, task_id
         )
 
     # -- transport -------------------------------------------------------

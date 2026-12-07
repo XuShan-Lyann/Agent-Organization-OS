@@ -323,6 +323,59 @@ func (h *MCPHandler) tools() []mcpTool {
 		},
 		{
 			definition: mcpToolDefinition{
+				Name:        "ide_workspace.get",
+				Description: "Read the read-only, secret-free IDE multi-panel projection for a project (and optional task) in the token's workspace. Zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Optional task id filter."),
+				}, "project"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runIDEWorkspaceGet,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "team_matrix.get",
+				Description: "Read the non-authoritative human planning team matrix for the token's workspace. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{}),
+			},
+			scope: ScopeRead,
+			run:   h.runTeamMatrixGet,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "policies.list",
+				Description: "List active and inactive tenant governance policies applicable to the token's workspace. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{}),
+			},
+			scope: ScopeRead,
+			run:   h.runPoliciesList,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "org_proposals.list",
+				Description: "List organizational learning proposals for the token's workspace. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{}),
+			},
+			scope: ScopeRead,
+			run:   h.runOrgProposalsList,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "harness_handoffs.list",
+				Description: "List recorded cross-harness handoff checkpoints for a task (objective references only; no context or file snapshots). Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Task id."),
+				}, "project", "task"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runHarnessHandoffsList,
+		},
+		{
+			definition: mcpToolDefinition{
 				Name:        "task.create",
 				Description: "Create a task in a project. Requires the task.create scope and an idempotency key. Budget is charged by the existing accounting rules; this tool cannot raise a budget.",
 				InputSchema: schemaObject(mergeProperties(commonProperties(), map[string]any{
@@ -709,6 +762,84 @@ func (h *MCPHandler) runCapabilityStatsGet(ctx context.Context, p Principal, tok
 func (h *MCPHandler) runRecoveryEvidenceGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
 	return h.runTaskScopedRead(ctx, p, token, raw, func(ctx context.Context, p Principal, project, task string) (any, error) {
 		return h.store.TaskRecoveryEvidence(ctx, p, project, task)
+	})
+}
+
+func (h *MCPHandler) runIDEWorkspaceGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	var in struct {
+		Project string `json:"project"`
+		Task    string `json:"task"`
+	}
+	if err := decodeToolArgs(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.Task != "" && !validID(in.Task) {
+		return nil, ErrInvalid
+	}
+	if err := h.projectGuard(ctx, p, token, in.Project); err != nil {
+		return nil, err
+	}
+	return h.store.IDEWorkspace(ctx, p, in.Project, in.Task)
+}
+
+func (h *MCPHandler) runTeamMatrixGet(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
+	return h.store.TeamMatrix(ctx, p, token.WorkspaceID)
+}
+
+func (h *MCPHandler) runPoliciesList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
+	items, err := h.store.ListTenantPolicies(ctx, p, token.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []TenantPolicy{}
+	}
+	return map[string]any{
+		"workspace_id": token.WorkspaceID,
+		"side_effects": false,
+		"policies":     items,
+	}, nil
+}
+
+func (h *MCPHandler) runOrgProposalsList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
+	items, err := h.store.OrgProposals(ctx, p, token.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []OrgProposal{}
+	}
+	return map[string]any{
+		"workspace_id": token.WorkspaceID,
+		"side_effects": false,
+		"proposals":    items,
+	}, nil
+}
+
+func (h *MCPHandler) runHarnessHandoffsList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	return h.runTaskScopedRead(ctx, p, token, raw, func(ctx context.Context, p Principal, project, task string) (any, error) {
+		items, err := h.store.ListHarnessHandoffs(ctx, p, project, task)
+		if err != nil {
+			return nil, err
+		}
+		if items == nil {
+			items = []HarnessHandoffRecord{}
+		}
+		return map[string]any{
+			"project_id":   project,
+			"task_id":      task,
+			"side_effects": false,
+			"handoffs":     items,
+		}, nil
 	})
 }
 

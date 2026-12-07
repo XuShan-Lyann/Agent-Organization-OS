@@ -1022,6 +1022,17 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - 容器执行补充（2026-12-07）：`TestContainerExecutionTerminationRequiresNormalAttachedExit` 使用合成 OCI 客户端，覆盖启动前失败、正常成功、容器内命令返回非零退出码、客户端异常、超时和人工取消。命令退出已确认时保持重试行为，终态不确定时拒绝新执行与自动重试。
 - Linux 注册补充（2026-12-07）。`49f7b5b9` 的 Build 在 `TestContainerIsolationCommandAndExecutionHardening` 中发现容器的内存配额被误用宿主 Windows 限制拦截。修复后容器夹具仍声明实际内存上限并断言 OCI 参数。 [Linux Build 日志](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47747124378/job/146391373616)
 
+### 3.69 阶段 7 只读 MCP / `ccctl` / TS & Python SDK / Conformance 对齐回归（2026-12-07）
+
+- **测试先行红灯**：
+  - `internal/commandcenter/mcp_test.go` 新增 `TestMCPPhase7ReadOnlyToolsAndCLI`，实现前运行 `go test ./internal/commandcenter -tags skipCi -run "^TestMCPPhase7ReadOnlyToolsAndCLI$" -count=1 -v` 按预期 FAIL（`unknown_tool`）。
+  - `sdk/typescript/tests/client.test.mjs` 新增 `Phase 7 read-only governance and IDE methods fail closed on side effects, authority, and secret or snapshot leaks`、`sdk/python/tests/test_client.py` 新增 `test_phase7_read_only_governance_and_ide_fail_closed`，实现前运行均按预期 FAIL（`ideWorkspace is not a function` / `has no attribute 'ide_workspace'`）。
+- **实现与全仓本地回归实测**：
+  - Go 专项：`go test ./internal/commandcenter -tags skipCi -run "^(TestMCP|TestCCCTL)" -count=1 -v` **15/15 PASS**（`13.851s`）；`gofmt -w` 格式化、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出 `0`；全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**907 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，其中 `internal/commandcenter` `130.295s`、`routers` `11.302s`、`sdk/adapter` `5.402s`、`sdk/conformance/runner` `1.039s`、`tools/ccrace-evidence` `0.627s`、`tools/ccrelease-evidence` `0.8s`）。
+  - 双语言 SDK 与回环：`npm.cmd --prefix sdk/typescript test` **25/25 PASS**、`tsc.cmd -p sdk/typescript/tsconfig.json --noEmit` 退出 `0`、`test:package`（离线 tarball 安装与导入）**1/1 PASS**；Python 3.12 `unittest` **38/38 OK**（`1.187s` / `1.248s`）；`go test ./sdk/conformance/runner -count=1 -v` PASS（`3.038s`）；`go run ./sdk/conformance/runner -python "C:\Users\15073\AppData\Local\Programs\Python\Python312\python.exe"` 退出 `0`（`typescript_steps:8, python_steps:8, task_count:1, message_count:1, task_version:1, project_events:3, idempotent:true`，已覆盖 18 项 `required_tools` 与 5 个新只读 SDK 方法）。
+  - Web 与格式检查：从 `Set-Location "C:\Users\15073\Desktop\项目\openagent\web"` 执行 `npm.cmd run test:command-center` **155/155 PASS**（0 FAIL / 0 SKIP，`47.575s`；注：在 Windows 上通过小写盘符 `c:\...` 运行 `npm --prefix web` 会因 Node ESM `C:`/`c:` 双重加载 React 触发 6 项 Hook 误报，需以一致盘符进入 `web` 目录执行）；`git diff --check` 退出 `0`。
+- **未验证边界**：本机未安装 `gofumpt`、Python 3.9.25 与 `setuptools`，未在本轮执行远程 Linux `-race`、CI `Go-Linter`、Python wheel 打包、远程同 SHA 四流 CI、原始 ZIP 核验、真实 Linux OS/容器/SSH 隔离及真机/辅助技术门禁。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

@@ -138,7 +138,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		t.Fatalf("ping=%+v", result)
 	}
 	tools := mcpRPC(t, server.URL, secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 16 {
+	if len(tools) != 21 {
 		t.Fatalf("tools=%d", len(tools))
 	}
 
@@ -146,7 +146,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		Name: "read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
 	})
 	tools = mcpRPC(t, server.URL, readOnly.Secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 14 {
+	if len(tools) != 19 {
 		t.Fatalf("read-only tools=%d", len(tools))
 	}
 
@@ -712,5 +712,248 @@ func TestCCCTLReadMCPParity(t *testing.T) {
 	attention := runJSON("attention", "--project", "demo", "--limit", "10")
 	if attention["side_effects"] != false {
 		t.Fatalf("attention=%+v", attention)
+	}
+}
+
+func TestMCPPhase7ReadOnlyToolsAndCLI(t *testing.T) {
+	s, server, secret := newMCPFixture(t)
+	if _, err := s.CreateAgent(ctx, operator, "p7-agent-2", DefaultWorkspace, "mock-2", "Secondary harness"); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	if err := s.RegisterMock(ctx, operator, "p7-reg-mock-2", "demo", "mock-2"); err != nil {
+		t.Fatalf("RegisterMock: %v", err)
+	}
+	adapterA, _ := registerNamedLocalAdapter(t, s, "p7-adapter-a")
+	adapterB, _ := registerNamedLocalAdapter(t, s, "p7-adapter-b")
+	if _, err := s.db.Exec(
+		`UPDATE cc_adapter SET credential_ref=? WHERE tenant_id=? AND workspace_id=? AND id=?`,
+		"secret-ref-do-not-leak", operator.TenantID, DefaultWorkspace, adapterA.ID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindAgentRuntime(ctx, operator, "p7-bind-1", DefaultWorkspace, mock.ActorID, BindAgentRuntimeInput{
+		ActiveAdapterID: adapterA.ID, AllowedAdapters: []string{adapterA.ID},
+	}); err != nil {
+		t.Fatalf("BindAgentRuntime 1: %v", err)
+	}
+	if _, err := s.BindAgentRuntime(ctx, operator, "p7-bind-2", DefaultWorkspace, "mock-2", BindAgentRuntimeInput{
+		ActiveAdapterID: adapterB.ID, AllowedAdapters: []string{adapterB.ID},
+	}); err != nil {
+		t.Fatalf("BindAgentRuntime 2: %v", err)
+	}
+
+	task := start(t, s, create(t, s, "p7-mcp-task"))
+	if _, err := s.HandoffExecution(ctx, operator, "p7-handoff", "demo", task.ID, HarnessHandoffInput{
+		Version:         task.Version,
+		TargetActor:     "mock-2",
+		TargetAdapterID: adapterB.ID,
+		Reason:          "Verify MCP read-only handoff projection",
+	}); err != nil {
+		t.Fatalf("HandoffExecution: %v", err)
+	}
+
+	if _, err := s.UpsertTenantPolicy(ctx, operator, "p7-pol-1", NewTenantPolicy{
+		ID: "pol-p7", WorkspaceID: DefaultWorkspace, Action: PolicyActionTaskCreate,
+		Effect: PolicyEffectAllow, MaxBudgetCents: 500, Priority: 100,
+	}); err != nil {
+		t.Fatalf("UpsertTenantPolicy: %v", err)
+	}
+	if _, err := s.CreateOrgProposal(ctx, operator, "p7-prop-1", DefaultWorkspace, NewOrgProposal{
+		ID: "prop-p7", Kind: OrgProposalKindTenantPolicy, ProjectID: "demo",
+		AdvisoryCode: "high_rework_rate", StatisticsVersion: CapabilityStatisticsVersion,
+		TargetID: "pol-p7-next", Summary: "Cap task creation budget",
+		Policy: &NewTenantPolicy{
+			ID: "pol-p7-next", WorkspaceID: DefaultWorkspace, Action: PolicyActionTaskCreate,
+			Effect: PolicyEffectAllow, MaxBudgetCents: 250,
+		},
+	}); err != nil {
+		t.Fatalf("CreateOrgProposal: %v", err)
+	}
+	role := okVal[AgentRole](t)(s.CreateRole(ctx, operator, "p7-role-1", DefaultWorkspace, NewAgentRole{
+		ID: "p7-planner", Name: "Planner", Objective: "Planning fixture", MaxBudget: 200,
+	}))
+	team := okVal[Team](t)(s.CreateTeam(ctx, operator, "p7-team-1", DefaultWorkspace, NewTeam{
+		ID: "team-p7", Name: "Phase 7 Team",
+	}))
+	active := true
+	if _, err := s.SetTeamAssignment(ctx, operator, "p7-assign-1", DefaultWorkspace, team.ID, SetTeamAssignmentInput{
+		ProjectID: "demo", AgentID: mock.ActorID, RoleID: role.ID, Active: &active,
+	}); err != nil {
+		t.Fatalf("SetTeamAssignment: %v", err)
+	}
+
+	readOnly := createToken(t, s, operator, "mcp-p7-read", NewAccessToken{
+		Name: "p7-read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
+	})
+	beforeEvents, err := s.Events(ctx, operator, "demo", 0, 200)
+	beforeEvents = must(t, beforeEvents, err)
+
+	ideAll := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "ide_workspace.get", map[string]any{
+		"project": "demo",
+	}))
+	if ideAll["side_effects"] != false || ideAll["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("unexpected ide_workspace.get header=%+v", ideAll)
+	}
+	if proj, ok := ideAll["project"].(map[string]any); !ok || proj["id"] != "demo" {
+		t.Fatalf("unexpected ide_workspace.get project=%+v", ideAll["project"])
+	}
+	ideTask := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "ide_workspace.get", map[string]any{
+		"project": "demo",
+		"task":    task.ID,
+	}))
+	if ideTask["task_id"] != task.ID || ideTask["side_effects"] != false {
+		t.Fatalf("unexpected filtered ide_workspace.get=%+v", ideTask)
+	}
+	for _, key := range []string{"graph", "scoped_artifacts", "transcripts", "adapters", "executions", "harness_handoffs"} {
+		if _, ok := ideTask[key]; !ok {
+			t.Fatalf("ide_workspace.get missing %q: %+v", key, ideTask)
+		}
+	}
+	adapters, _ := ideTask["adapters"].([]any)
+	if len(adapters) == 0 {
+		t.Fatalf("expected adapters in ide_workspace.get")
+	}
+	for _, item := range adapters {
+		adp, _ := item.(map[string]any)
+		if ref, _ := adp["credential_ref"].(string); ref != "" {
+			t.Fatalf("ide_workspace.get leaked credential_ref: %+v", adp)
+		}
+	}
+
+	matrix := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "team_matrix.get", map[string]any{}))
+	if matrix["side_effects"] != false || matrix["authority"] != TeamMatrixAuthority || matrix["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("unexpected team_matrix.get=%+v", matrix)
+	}
+	if teams, _ := matrix["teams"].([]any); len(teams) != 1 {
+		t.Fatalf("unexpected teams=%+v", matrix["teams"])
+	}
+	if assigns, _ := matrix["assignments"].([]any); len(assigns) != 1 {
+		t.Fatalf("unexpected assignments=%+v", matrix["assignments"])
+	}
+
+	pols := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "policies.list", map[string]any{}))
+	if pols["side_effects"] != false || pols["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("unexpected policies.list=%+v", pols)
+	}
+	if items, _ := pols["policies"].([]any); len(items) != 1 {
+		t.Fatalf("unexpected policies=%+v", pols["policies"])
+	}
+
+	props := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "org_proposals.list", map[string]any{}))
+	if props["side_effects"] != false || props["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("unexpected org_proposals.list=%+v", props)
+	}
+	if items, _ := props["proposals"].([]any); len(items) != 1 {
+		t.Fatalf("unexpected proposals=%+v", props["proposals"])
+	}
+
+	handoffs := mcpToolData(t, mcpToolCall(t, server.URL, readOnly.Secret, "harness_handoffs.list", map[string]any{
+		"project": "demo",
+		"task":    task.ID,
+	}))
+	if handoffs["side_effects"] != false || handoffs["project_id"] != "demo" || handoffs["task_id"] != task.ID {
+		t.Fatalf("unexpected harness_handoffs.list=%+v", handoffs)
+	}
+	hoffItems, _ := handoffs["handoffs"].([]any)
+	if len(hoffItems) != 1 {
+		t.Fatalf("expected 1 handoff, got %+v", handoffs["handoffs"])
+	}
+	firstHoff, _ := hoffItems[0].(map[string]any)
+	checkpoint, _ := firstHoff["checkpoint"].(map[string]any)
+	for _, forbidden := range []string{"context_text", "file_snapshot", "agent_claim_in_objective", "execution_lease_id", "control_lease_id", "lease_id"} {
+		if _, leaked := checkpoint[forbidden]; leaked {
+			t.Fatalf("harness_handoffs.list leaked %q in checkpoint: %+v", forbidden, checkpoint)
+		}
+	}
+
+	// Negative validation checks: unknown fields and invalid task IDs fail closed.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"ide_workspace.get", map[string]any{"project": "demo", "extra": true}},
+		{"ide_workspace.get", map[string]any{"project": "demo", "task": "bad id"}},
+		{"team_matrix.get", map[string]any{"extra": true}},
+		{"policies.list", map[string]any{"extra": true}},
+		{"org_proposals.list", map[string]any{"extra": true}},
+		{"harness_handoffs.list", map[string]any{"project": "demo", "task": task.ID, "extra": true}},
+	} {
+		if code := mcpToolError(t, mcpToolCall(t, server.URL, readOnly.Secret, tc.tool, tc.args)); code != "validation" {
+			t.Fatalf("%s(%+v) code=%q, want validation", tc.tool, tc.args, code)
+		}
+	}
+
+	// Cross-workspace project reads return not_found and keep audited project empty.
+	if _, err := s.CreateWorkspace(ctx, operator, "p7-other-ws", "p7-other-ws", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProjectInWorkspace(ctx, operator, "p7-other-proj", "p7-other-ws", "p7-other-proj", "Other project"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"ide_workspace.get", map[string]any{"project": "p7-other-proj"}},
+		{"harness_handoffs.list", map[string]any{"project": "p7-other-proj", "task": task.ID}},
+	} {
+		if code := mcpToolError(t, mcpToolCall(t, server.URL, secret, tc.tool, tc.args)); code != "not_found" {
+			t.Fatalf("cross-workspace %s code=%q, want not_found", tc.tool, code)
+		}
+		calls, err := s.MCPCalls(ctx, operator, DefaultWorkspace)
+		if err != nil || len(calls) == 0 || calls[0].ProjectID != "" || calls[0].Tool != tc.tool {
+			t.Fatalf("unauthorized %s leaked into audit: %+v err=%v", tc.tool, calls, err)
+		}
+	}
+
+	afterEvents, err := s.Events(ctx, operator, "demo", 0, 200)
+	afterEvents = must(t, afterEvents, err)
+	if len(afterEvents) != len(beforeEvents) {
+		t.Fatalf("read-only Phase 7 MCP tools mutated event log: before=%d after=%d", len(beforeEvents), len(afterEvents))
+	}
+
+	// Verify ccctl CLI subcommands delegate cleanly to MCP.
+	getenv := func(key string) string {
+		switch key {
+		case "CC_BASE_URL":
+			return server.URL
+		case "CC_TOKEN":
+			return readOnly.Secret
+		default:
+			return ""
+		}
+	}
+	var stdout, stderr strings.Builder
+	runJSON := func(args ...string) map[string]any {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		if code := RunCLI(ctx, args, getenv, &stdout, &stderr, server.Client()); code != 0 {
+			t.Fatalf("RunCLI(%v) failed (%d): %s", args, code, stderr.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(stdout.String()), &out); err != nil {
+			t.Fatalf("RunCLI(%v) bad json=%s err=%v", args, stdout.String(), err)
+		}
+		return out
+	}
+
+	if got := runJSON("ide-workspace", "--project", "demo", "--task", task.ID); got["side_effects"] != false || got["task_id"] != task.ID {
+		t.Fatalf("cli ide-workspace=%+v", got)
+	}
+	if got := runJSON("ide-workspace", "--project", "demo"); got["side_effects"] != false {
+		t.Fatalf("cli ide-workspace unfiltered=%+v", got)
+	}
+	if got := runJSON("team-matrix"); got["side_effects"] != false || got["authority"] != TeamMatrixAuthority {
+		t.Fatalf("cli team-matrix=%+v", got)
+	}
+	if got := runJSON("policies"); got["side_effects"] != false || got["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("cli policies=%+v", got)
+	}
+	if got := runJSON("org-proposals"); got["side_effects"] != false || got["workspace_id"] != DefaultWorkspace {
+		t.Fatalf("cli org-proposals=%+v", got)
+	}
+	if got := runJSON("harness-handoffs", "--project", "demo", "--task", task.ID); got["side_effects"] != false || got["task_id"] != task.ID {
+		t.Fatalf("cli harness-handoffs=%+v", got)
 	}
 }

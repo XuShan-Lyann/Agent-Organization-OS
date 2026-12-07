@@ -450,3 +450,136 @@ test("read-only diagnostic helpers validate inputs and fail closed on authority 
   const leakedRecovery = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: recoveryFixture({context_text: "secret prompt"})}}));
   await assert.rejects(leakedRecovery.client.recoveryEvidence("sample", "task-1"), (error) => error.code === "invalid_response");
 });
+
+test("Phase 7 read-only governance and IDE methods fail closed on side effects, authority, and secret or snapshot leaks", async () => {
+  const handoffFixture = (overrides = {}) => ({
+    tenant_id: "org-1",
+    project_id: "sample",
+    task_id: "task-1",
+    id: "hoff-1",
+    from_actor: "mock-1",
+    from_adapter_id: "adp-1",
+    to_actor: "mock-2",
+    to_adapter_id: "adp-2",
+    prior_state: "running",
+    reason: "Switch harness",
+    control_lease_cleared: true,
+    checkpoint: {
+      schema_version: "openagent.recovery-evidence/v1",
+      project_id: "sample",
+      task_id: "task-1",
+      authority: "diagnostic_only_non_authoritative",
+      side_effects: false,
+      task_state: "ready",
+      task_version: 2,
+      artifact_version: 0,
+      verified: false,
+      control_held: false,
+      quota_deferred: false,
+      audit_refs: ["evt-1"],
+    },
+    task_version: 2,
+    created_by: "operator",
+    created_at: 100,
+    ...overrides,
+  });
+  const ideFixture = (overrides = {}) => ({
+    protocol_version: "1.0",
+    workspace_id: "default",
+    project: {id: "sample", workspace_id: "default", name: "Sample", state: "active", version: 1, created_at: 10},
+    task_id: "task-1",
+    graph: {tasks: [], dependencies: []},
+    scoped_artifacts: [],
+    transcripts: [],
+    adapters: [{workspace_id: "default", id: "adp-1", kind: "local", version: "1.0", enabled: true, health: "healthy"}],
+    executions: [],
+    harness_handoffs: [handoffFixture()],
+    side_effects: false,
+    ...overrides,
+  });
+  const matrixFixture = (overrides = {}) => ({
+    workspace_id: "default",
+    authority: "human_planning_non_authoritative",
+    side_effects: false,
+    teams: [{id: "team-1", workspace_id: "default", name: "Core", active: true, version: 1}],
+    assignments: [{team_id: "team-1", project_id: "sample", agent_id: "mock-1", role_id: "planner", active: true, available_for_planning: true, version: 1}],
+    ...overrides,
+  });
+  const policiesFixture = (overrides = {}) => ({
+    workspace_id: "default",
+    side_effects: false,
+    policies: [{id: "pol-1", workspace_id: "default", action: "task.create", effect: "allow", max_budget_cents: 500, active: true, version: 1}],
+    ...overrides,
+  });
+  const proposalsFixture = (overrides = {}) => ({
+    workspace_id: "default",
+    side_effects: false,
+    proposals: [{id: "prop-1", workspace_id: "default", kind: "tenant_policy", project_id: "sample", target_id: "pol-1", status: "pending", version: 1}],
+    ...overrides,
+  });
+  const handoffsFixture = (overrides = {}) => ({
+    project_id: "sample",
+    task_id: "task-1",
+    side_effects: false,
+    handoffs: [handoffFixture()],
+    ...overrides,
+  });
+
+  const ideHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture()}}));
+  const ide = await ideHarness.client.ideWorkspace("sample", "task-1");
+  assert.equal(ide.task_id, "task-1");
+  assert.equal(ideHarness.calls[0].body.params.name, "ide_workspace.get");
+  assert.deepEqual(ideHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
+
+  const ideUnfiltered = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({task_id: undefined})}}));
+  await ideUnfiltered.client.ideWorkspace("sample");
+  assert.deepEqual(ideUnfiltered.calls[0].body.params.arguments, {project: "sample"});
+
+  const matrixHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: matrixFixture()}}));
+  const matrix = await matrixHarness.client.teamMatrix();
+  assert.equal(matrix.authority, "human_planning_non_authoritative");
+  assert.equal(matrixHarness.calls[0].body.params.name, "team_matrix.get");
+  assert.deepEqual(matrixHarness.calls[0].body.params.arguments, {});
+
+  const polHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: policiesFixture()}}));
+  const pols = await polHarness.client.policies();
+  assert.equal(pols.policies.length, 1);
+  assert.equal(polHarness.calls[0].body.params.name, "policies.list");
+
+  const propHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: proposalsFixture()}}));
+  const props = await propHarness.client.orgProposals();
+  assert.equal(props.proposals.length, 1);
+  assert.equal(propHarness.calls[0].body.params.name, "org_proposals.list");
+
+  const hoffHarness = harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: handoffsFixture()}}));
+  const hoffs = await hoffHarness.client.harnessHandoffs("sample", "task-1");
+  assert.equal(hoffs.handoffs.length, 1);
+  assert.equal(hoffHarness.calls[0].body.params.name, "harness_handoffs.list");
+  assert.deepEqual(hoffHarness.calls[0].body.params.arguments, {project: "sample", task: "task-1"});
+
+  // Parameter validation blocks requests before transport.
+  await assert.rejects(ideHarness.client.ideWorkspace("", "task-1"), (error) => error.code === "validation");
+  await assert.rejects(ideHarness.client.ideWorkspace("sample", " "), (error) => error.code === "validation");
+  await assert.rejects(hoffHarness.client.harnessHandoffs("sample", " "), (error) => error.code === "validation");
+  assert.equal(ideHarness.calls.length, 1);
+  assert.equal(hoffHarness.calls.length, 1);
+
+  // Tampered or leaked responses fail closed with invalid_response.
+  for (const [label, makeHarness, call] of [
+    ["ide side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({side_effects: true})}})), (c) => c.ideWorkspace("sample", "task-1")],
+    ["ide secret leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({adapters: [{id: "adp-1", credential_ref: "secret-ref"}]})}})), (c) => c.ideWorkspace("sample", "task-1")],
+    ["ide checkpoint context leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: ideFixture({harness_handoffs: [handoffFixture({checkpoint: {context_text: "leak"}})]})}})), (c) => c.ideWorkspace("sample", "task-1")],
+    ["matrix authority", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: matrixFixture({authority: "authoritative"})}})), (c) => c.teamMatrix()],
+    ["matrix side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: matrixFixture({side_effects: true})}})), (c) => c.teamMatrix()],
+    ["policies side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: policiesFixture({side_effects: true})}})), (c) => c.policies()],
+    ["policies invalid effect", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: policiesFixture({policies: [{id: "pol-1", action: "task.create", effect: "grant", active: true, version: 1}]})}})), (c) => c.policies()],
+    ["proposals side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: proposalsFixture({side_effects: true})}})), (c) => c.orgProposals()],
+    ["proposals invalid status", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: proposalsFixture({proposals: [{id: "prop-1", kind: "tenant_policy", status: "auto_applied", version: 1}]})}})), (c) => c.orgProposals()],
+    ["handoffs side_effects", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: handoffsFixture({side_effects: true})}})), (c) => c.harnessHandoffs("sample", "task-1")],
+    ["handoffs snapshot leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: handoffsFixture({handoffs: [handoffFixture({checkpoint: {file_snapshot: ["a.go"]}})]})}})), (c) => c.harnessHandoffs("sample", "task-1")],
+    ["handoffs lease leak", () => harness(() => reply(200, {jsonrpc: "2.0", id: 1, result: {content: [], structuredContent: handoffsFixture({handoffs: [handoffFixture({checkpoint: {lease_id: "lease-1"}})]})}})), (c) => c.harnessHandoffs("sample", "task-1")],
+  ]) {
+    const h = makeHarness();
+    await assert.rejects(call(h.client), (error) => error.code === "invalid_response", `expected invalid_response for ${label}`);
+  }
+});

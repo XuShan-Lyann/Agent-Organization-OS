@@ -81,6 +81,27 @@ await step("mcp-task-deliverables", async () => {
   const recovery = await client.recoveryEvidence(project, id);
   assert.equal(recovery.task_state, "ready");
   assert.equal(recovery.verified, false);
+  const ide = await client.ideWorkspace(project, id);
+  assert.equal(ide.side_effects, false);
+  assert.equal(ide.project.id, project);
+  assert.equal(ide.task_id, id);
+  assert.ok(Array.isArray(ide.scoped_artifacts));
+  const matrix = await client.teamMatrix();
+  assert.equal(matrix.side_effects, false);
+  assert.equal(matrix.authority, "human_planning_non_authoritative");
+  assert.ok(Array.isArray(matrix.teams));
+  assert.ok(Array.isArray(matrix.assignments));
+  const pols = await client.policies();
+  assert.equal(pols.side_effects, false);
+  assert.ok(Array.isArray(pols.policies));
+  const props = await client.orgProposals();
+  assert.equal(props.side_effects, false);
+  assert.ok(Array.isArray(props.proposals));
+  const handoffs = await client.harnessHandoffs(project, id);
+  assert.equal(handoffs.side_effects, false);
+  assert.equal(handoffs.project_id, project);
+  assert.equal(handoffs.task_id, id);
+  assert.ok(Array.isArray(handoffs.handoffs));
   return {artifacts: result.artifacts.length};
 });
 

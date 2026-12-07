@@ -768,6 +768,136 @@ class DeprecationTests(unittest.TestCase):
             leaked_recovery.client.recovery_evidence("sample", "task-1")
         self.assertEqual(caught_recovery.exception.code, "invalid_response")
 
+    def test_phase7_read_only_governance_and_ide_fail_closed(self) -> None:
+        handoff_item = {
+            "tenant_id": "org-1",
+            "project_id": "sample",
+            "task_id": "task-1",
+            "id": "hoff-1",
+            "from_actor": "mock-1",
+            "from_adapter_id": "adp-1",
+            "to_actor": "mock-2",
+            "to_adapter_id": "adp-2",
+            "prior_state": "running",
+            "reason": "Switch harness",
+            "control_lease_cleared": True,
+            "checkpoint": {
+                "schema_version": "openagent.recovery-evidence/v1",
+                "project_id": "sample",
+                "task_id": "task-1",
+                "authority": "diagnostic_only_non_authoritative",
+                "side_effects": False,
+                "task_state": "ready",
+                "task_version": 2,
+                "artifact_version": 0,
+                "verified": False,
+                "control_held": False,
+                "quota_deferred": False,
+                "audit_refs": ["evt-1"],
+            },
+            "task_version": 2,
+            "created_by": "operator",
+            "created_at": 100,
+        }
+        ide_payload = {
+            "protocol_version": "1.0",
+            "workspace_id": "default",
+            "project": {"id": "sample", "workspace_id": "default", "name": "Sample", "state": "active", "version": 1, "created_at": 10},
+            "task_id": "task-1",
+            "graph": {"tasks": [], "dependencies": []},
+            "scoped_artifacts": [],
+            "transcripts": [],
+            "adapters": [{"workspace_id": "default", "id": "adp-1", "kind": "local", "version": "1.0", "enabled": True, "health": "healthy"}],
+            "executions": [],
+            "harness_handoffs": [handoff_item],
+            "side_effects": False,
+        }
+        matrix_payload = {
+            "workspace_id": "default",
+            "authority": "human_planning_non_authoritative",
+            "side_effects": False,
+            "teams": [{"id": "team-1", "workspace_id": "default", "name": "Core", "active": True, "version": 1}],
+            "assignments": [{"team_id": "team-1", "project_id": "sample", "agent_id": "mock-1", "role_id": "planner", "active": True, "available_for_planning": True, "version": 1}],
+        }
+        policies_payload = {
+            "workspace_id": "default",
+            "side_effects": False,
+            "policies": [{"id": "pol-1", "workspace_id": "default", "action": "task.create", "effect": "allow", "max_budget_cents": 500, "active": True, "version": 1}],
+        }
+        proposals_payload = {
+            "workspace_id": "default",
+            "side_effects": False,
+            "proposals": [{"id": "prop-1", "workspace_id": "default", "kind": "tenant_policy", "project_id": "sample", "target_id": "pol-1", "status": "pending", "version": 1}],
+        }
+        handoffs_payload = {
+            "project_id": "sample",
+            "task_id": "task-1",
+            "side_effects": False,
+            "handoffs": [handoff_item],
+        }
+
+        ide_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": ide_payload}}))
+        ide = ide_harness.client.ide_workspace("sample", "task-1")
+        self.assertEqual(ide["task_id"], "task-1")
+        ide_body = json.loads(ide_harness.calls[0].body.decode("utf-8"))
+        self.assertEqual(ide_body["params"]["name"], "ide_workspace.get")
+        self.assertEqual(ide_body["params"]["arguments"], {"project": "sample", "task": "task-1"})
+
+        ide_unfiltered_payload = {k: v for k, v in ide_payload.items() if k != "task_id"}
+        ide_unfiltered = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": ide_unfiltered_payload}}))
+        ide_unfiltered.client.ide_workspace("sample")
+        self.assertEqual(json.loads(ide_unfiltered.calls[0].body.decode("utf-8"))["params"]["arguments"], {"project": "sample"})
+
+        matrix_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": matrix_payload}}))
+        matrix = matrix_harness.client.team_matrix()
+        self.assertEqual(matrix["authority"], "human_planning_non_authoritative")
+        self.assertEqual(json.loads(matrix_harness.calls[0].body.decode("utf-8"))["params"]["name"], "team_matrix.get")
+
+        pol_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": policies_payload}}))
+        self.assertEqual(len(pol_harness.client.policies()["policies"]), 1)
+        self.assertEqual(json.loads(pol_harness.calls[0].body.decode("utf-8"))["params"]["name"], "policies.list")
+
+        prop_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": proposals_payload}}))
+        self.assertEqual(len(prop_harness.client.org_proposals()["proposals"]), 1)
+        self.assertEqual(json.loads(prop_harness.calls[0].body.decode("utf-8"))["params"]["name"], "org_proposals.list")
+
+        hoff_harness = Harness(lambda index, request: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": handoffs_payload}}))
+        self.assertEqual(len(hoff_harness.client.harness_handoffs("sample", "task-1")["handoffs"]), 1)
+        hoff_body = json.loads(hoff_harness.calls[0].body.decode("utf-8"))
+        self.assertEqual(hoff_body["params"]["name"], "harness_handoffs.list")
+        self.assertEqual(hoff_body["params"]["arguments"], {"project": "sample", "task": "task-1"})
+
+        for invalid_call in (
+            lambda: ide_harness.client.ide_workspace("", "task-1"),
+            lambda: ide_harness.client.ide_workspace("sample", " "),
+            lambda: hoff_harness.client.harness_handoffs("sample", " "),
+        ):
+            with self.assertRaises(CommandCenterError) as caught:
+                invalid_call()
+            self.assertEqual(caught.exception.code, "validation")
+        self.assertEqual(len(ide_harness.calls), 1)
+        self.assertEqual(len(hoff_harness.calls), 1)
+
+        bad_cases = [
+            ({**ide_payload, "side_effects": True}, lambda c: c.ide_workspace("sample", "task-1")),
+            ({**ide_payload, "adapters": [{"id": "adp-1", "credential_ref": "secret-ref"}]}, lambda c: c.ide_workspace("sample", "task-1")),
+            ({**ide_payload, "harness_handoffs": [{**handoff_item, "checkpoint": {"context_text": "leak"}}]}, lambda c: c.ide_workspace("sample", "task-1")),
+            ({**matrix_payload, "authority": "authoritative"}, lambda c: c.team_matrix()),
+            ({**matrix_payload, "side_effects": True}, lambda c: c.team_matrix()),
+            ({**policies_payload, "side_effects": True}, lambda c: c.policies()),
+            ({**policies_payload, "policies": [{"id": "pol-1", "action": "task.create", "effect": "grant", "active": True, "version": 1}]}, lambda c: c.policies()),
+            ({**proposals_payload, "side_effects": True}, lambda c: c.org_proposals()),
+            ({**proposals_payload, "proposals": [{"id": "prop-1", "kind": "tenant_policy", "status": "auto_applied", "version": 1}]}, lambda c: c.org_proposals()),
+            ({**handoffs_payload, "side_effects": True}, lambda c: c.harness_handoffs("sample", "task-1")),
+            ({**handoffs_payload, "handoffs": [{**handoff_item, "checkpoint": {"file_snapshot": ["a.go"]}}]}, lambda c: c.harness_handoffs("sample", "task-1")),
+            ({**handoffs_payload, "handoffs": [{**handoff_item, "checkpoint": {"lease_id": "lease-1"}}]}, lambda c: c.harness_handoffs("sample", "task-1")),
+        ]
+        for bad_payload, invoke in bad_cases:
+            bad_harness = Harness(lambda index, request, payload=bad_payload: reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "structuredContent": payload}}))
+            with self.assertRaises(CommandCenterError) as caught:
+                invoke(bad_harness.client)
+            self.assertEqual(caught.exception.code, "invalid_response")
+
 
 if __name__ == "__main__":
     unittest.main()

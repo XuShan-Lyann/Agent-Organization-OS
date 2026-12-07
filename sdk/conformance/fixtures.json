@@ -24,6 +24,11 @@
     "replay.get",
     "task.facts",
     "capability_stats.get",
-    "recovery_evidence.get"
+    "recovery_evidence.get",
+    "ide_workspace.get",
+    "team_matrix.get",
+    "policies.list",
+    "org_proposals.list",
+    "harness_handoffs.list"
   ]
 }
