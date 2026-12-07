@@ -1061,6 +1061,16 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - SDK 与回环：TS SDK **25/25 PASS**、`tsc --noEmit` PASS、`test:package`（离线 tarball）**1/1 PASS**（`9.269s`）；Python 3.12（`1.314s`）与 3.14（`1.271s`）`unittest` 各 **38/38 OK**；`go run ./sdk/conformance/runner` 退出 `0`（`typescript_steps:8, python_steps:8, task_count:1, message_count:1, task_version:1, project_events:3, idempotent:true`）；`git diff --check` 退出 `0`。
 - **未验证边界**：未在本轮推送执行远程同 SHA 四流 CI（含 Linux `-race`、CI `Go-Linter` 与 Python 3.9.25 消费）、原始 ZIP 字节核验、真实 Linux 容器/SSH 隔离及真机/辅助技术验收。
 
+### 3.72 候选提交 b626b26a 远程同 SHA 四流与原始 ZIP 归档核验（2026-12-07）
+
+- **远程四流实测（同 SHA `b626b26aa53836663bb802e5fa9d9ae983465df2157681999da37df8f3213d39`）**：推送至 `XuShan-Lyann/Agent-Organization-OS` `main` 后四条 `push` 工作流全绿：`Build` `47777629737`（attempt `1`）、`sdk-conformance` `47777629726`（attempt `2`；attempt `1` 中 `typescript` 作业 `146488598538` 虽 `conclusion: success` 与 `completed_at` 已落盘，但 GitHub API 作业 `status` 滞留 `in_progress`，不放宽门禁直接重跑取得干净 attempt `2`）、`Command Center browser acceptance` `47777629834`（attempt `1`）、`dependency-audit` `47777629709`（attempt `1`）。
+- **元数据与原始 ZIP 字节核验**：
+  - `node web/scripts/check-command-center-release-metadata.mjs <manifest.json> --artifacts-dir <artifacts>` 退出 `0`：`schema: "openagent.release-metadata/v2"`、`metadata_consistent: true`、`artifact_contents_verified: true`。
+  - `go run ./tools/ccrelease-evidence <manifest.json> <artifacts>` 退出 `0`：`schema: "openagent.release-evidence/v1"`、`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`。
+  - `command-center-race-evidence.zip`（ID `16041424698`，`37349` bytes，`sha256:cf8807bfaa8aa28c3ea13571ba69c7e6e33802f7ab6d1059ed6ce020e40ce720`，`verified_from_file: true`）：Linux `-race` `internal/commandcenter` `required_passed: 28`、`passed: 485`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence.zip`（ID `16041501653`，`971` bytes，`sha256:7477bd418869f111cb2aabc22732fc32ef75c701605ad1c251416952847442b7`，`verified_from_file: true`）：`TestCommandCenterResponsivePanelsInBrowser` `viewports: [390, 768, 1280]` PASS。
+- **未验证边界**：真实 Linux 宿主机容器守护进程 / OS UID 降权 / 真实 SSH 主机联调、物理设备与屏幕阅读器无障碍验收、外部生产 OTLP/Connector 部署、实模 Benchmark 评估与正式发包门禁仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

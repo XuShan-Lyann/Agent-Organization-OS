@@ -767,6 +767,18 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **Web 校验与可访问告警提示**：在 [command-center.ts](web/src/lib/command-center.ts) 与 [CommandCenterBackend.ts](web/src/backend/CommandCenterBackend.ts) 补齐类型及 fail-closed 布尔校验；在 [command-center-ide-workbench.tsx](web/src/lib/command-center-ide-workbench.tsx) `Runtime console` 渲染 `Termination unconfirmed` 徽章与 `role="status"` 阻断说明（并保留可选 `initialView` 供 SSR 单测），在 [CommandCenterPage.tsx](web/src/pages/CommandCenterPage.tsx) 任务详情 `2. Harness & platform events` 卡片渲染未确认计数与 `role="status"` 告警。
 - **本地实测与待验证边界**：`gofumpt -w/-l` 零差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、Windows `-race`（`TestTaskFacts*` `12.937s`）、全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1`（**917 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 SKIP**，`internal/commandcenter` `123.977s`、`routers` `11.133s`）、Web **156/156 PASS** + `typecheck` + `lint` + 隔离 Vite 生产（`15.31s`）/夹具（`13.76s`）构建、本机 Edge `TestCommandCenterResponsivePanelsInBrowser` **390/768/1280 PASS**（`11.78s`，通过 `check-command-center-browser-evidence.mjs`）、TS SDK **25/25 PASS** + `tsc` + 离线 tarball `test:package`（**1/1 PASS**）、Python 3.12 & 3.14 SDK **38/38 OK**、`go run ./sdk/conformance/runner`（`typescript_steps:8, python_steps:8, idempotent:true`）及 `git diff --check` 全部退出 0。新候选远程同 SHA 四流 CI、Linux `-race`、原始 ZIP 核验、真机/辅助技术及真实 Linux 容器/SSH 隔离门禁仍待闭环。
 
+## 3.81 候选提交 b626b26a 远程同 SHA 四流验收与原始 ZIP 归档字节核验（2026-12-07）
+
+- **同 SHA 四流远程全绿**：已将候选 `b626b26aa53836663bb802e5fa9d9ae983465df2157681999da37df8f3213d39`（覆盖 `352a6ffb`、`08f50450`、`715b3f24`、`b626b26a`）推送至 `XuShan-Lyann/Agent-Organization-OS` `main`，四条 `push` 工作流在同 SHA 上全部 `completed | success`：
+  - `Build`：`47777629737`（attempt `1`；`Running Go tests` `146488598827`、`Windows smoke` `146488598315`、`Front-end` `146494635271`、`Back-end` `146494635350`、`Go-Linter` `146494635575`）
+  - `sdk-conformance`：`47777629726`（attempt `2`；`typescript` `146497193158`、`python` `146497193543`、`go-contract` `146497193575`。注：attempt `1` 工作流级虽为 `completed | success`，但 `typescript` 作业 `146488598538` 出现 GitHub API 状态字段滞留为 `in_progress` 而 `conclusion` 为 `success` 的异常；在不放宽 `check-command-center-release-metadata.mjs` 门禁的前提下重跑 attempt `2` 取得干净元数据）
+  - `Command Center browser acceptance`：`47777629834`（attempt `1`；`rendered-viewports` `146488599288`）
+  - `dependency-audit`：`47777629709`（attempt `1`；`License matrix and vulnerability gate` `146488598467`）
+- **元数据与原始 ZIP 归档实字节核验（`artifact_contents_verified: true`）**：两份远程归档 ZIP 原字节成功拉取并与 `openagent.release-metadata/v2`（`--artifacts-dir`）及 `go run ./tools/ccrelease-evidence`（`openagent.release-evidence/v1`）联合通过：`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`。
+  - `command-center-race-evidence`（ID `16041424698`，run `47777629737`，`37349` bytes，`sha256:cf8807bfaa8aa28c3ea13571ba69c7e6e33802f7ab6d1059ed6ce020e40ce720`，`verified_from_file: true`）：Linux `-race` 实测 `internal/commandcenter` **28/28** 必需测试与 **485** 项总 PASS（仅 1 个规定的 Windows 专属 `TestLocalAdapterMemoryQuotaTerminatesRealProcess` SKIP）。
+  - `command-center-browser-evidence`（ID `16041501653`，run `47777629834`，`971` bytes，`sha256:7477bd418869f111cb2aabc22732fc32ef75c701605ad1c251416952847442b7`，`verified_from_file: true`）：`TestCommandCenterResponsivePanelsInBrowser` 覆盖 `[390, 768, 1280]` 三视口全部 PASS。
+- **仍开放的外部/发布门禁**：真实 Linux 容器守护进程 / OS UID 降权 / 真实 SSH 宿主机联调（`FR-051` 保持 `进行中`）、真机与屏幕阅读器无障碍验收、外部生产 OTLP/Connector 部署验证、实模凭证 Benchmark 评估，以及 npm / PyPI / Go module 正式发包决策。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |
