@@ -23,8 +23,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
+	"testing"
 )
 
 func processAliveForTest(pid int) bool {
@@ -38,4 +40,22 @@ func processAliveForTest(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func TestApplyOSUserIsolationClearsSupplementaryGroups(t *testing.T) {
+	cmd := &exec.Cmd{}
+	if err := applyOSUserIsolation(cmd, &OSIsolationConfig{
+		Mode:     IsolationOSUser,
+		RunAsUID: 65534,
+		RunAsGID: 65534,
+	}); err != nil {
+		t.Fatalf("applyOSUserIsolation error = %v", err)
+	}
+	if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
+		t.Fatalf("expected SysProcAttr.Credential to be populated")
+	}
+	cred := cmd.SysProcAttr.Credential
+	if cred.Uid != 65534 || cred.Gid != 65534 || len(cred.Groups) != 0 || cred.NoSetGroups {
+		t.Fatalf("unexpected credential %+v: want Uid=65534 Gid=65534 Groups=[] NoSetGroups=false", cred)
+	}
 }

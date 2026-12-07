@@ -63,10 +63,13 @@ func applyOSUserIsolation(cmd *exec.Cmd, iso *OSIsolationConfig) error {
 		if cmd.SysProcAttr == nil {
 			cmd.SysProcAttr = &syscall.SysProcAttr{}
 		}
+		// NoSetGroups must remain false so Go invokes setgroups(0, NULL)
+		// before setgid/setuid, clearing inherited root supplementary groups.
 		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid:         uint32(iso.RunAsUID),
 			Gid:         uint32(iso.RunAsGID),
-			NoSetGroups: true,
+			Groups:      []uint32{},
+			NoSetGroups: false,
 		}
 		return nil
 	}

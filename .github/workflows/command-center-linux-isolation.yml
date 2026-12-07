@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -json -count=1 -v -timeout 5m -run '^(TestRealDockerContainerIsolationAndCancellation|TestRealOpenSSHUserCertAndProcessGroupCancellation)$' ./internal/commandcenter/isolationtest | tee "$RUNNER_TEMP/command-center-linux-isolation.jsonl"
-          sudo -E env "PATH=$PATH" go test -json -count=1 -v -timeout 5m -run '^TestRealLinuxOSUserIsolationAndCancellation$' ./internal/commandcenter/isolationtest | tee "$RUNNER_TEMP/command-center-linux-osuser-isolation.jsonl"
+          sudo env "PATH=$PATH" "GOPATH=$(go env GOPATH)" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$(go env GOCACHE)" go test -json -count=1 -v -timeout 5m -run '^TestRealLinuxOSUserIsolationAndCancellation$' ./internal/commandcenter/isolationtest | tee "$RUNNER_TEMP/command-center-linux-osuser-isolation.jsonl"
           python3 - "$RUNNER_TEMP/command-center-linux-isolation.jsonl" "$RUNNER_TEMP/command-center-linux-osuser-isolation.jsonl" <<'PY'
           import json, sys
           pkg = "github.com/the-open-agent/openagent/internal/commandcenter/isolationtest"
