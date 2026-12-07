@@ -509,15 +509,13 @@ LogLevel VERBOSE
 		_ = sshdCmd.Wait()
 	})
 
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	listenBanner := "Server listening on 127.0.0.1 port " + strconv.Itoa(port)
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		conn, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
+		if strings.Contains(sshdLog.String(), listenBanner) {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("sshd did not listen on %s: %v\nsshd log:\n%s", addr, dialErr, sshdLog.String())
+			t.Fatalf("sshd did not listen on 127.0.0.1:%d\nsshd log:\n%s", port, sshdLog.String())
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -530,7 +528,11 @@ LogLevel VERBOSE
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secretsDir, "ssh-cert-1.json"), secretPayload, 0o600); err != nil {
+	scopeDir := filepath.Join(secretsDir, "org-a", commandcenter.DefaultWorkspace)
+	if err := os.MkdirAll(scopeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scopeDir, "ssh-cert-1.json"), secretPayload, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resolver, err := commandcenter.NewDirectorySecretResolver(secretsDir)
