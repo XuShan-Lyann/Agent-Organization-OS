@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOSIsolationValidationRejectsRootAndWeakContainerConfig(t *testing.T) {
@@ -234,8 +235,22 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "run" {
+		switch os.Args[len(os.Args)-1] {
+		case "fixture-cli-error":
+			os.Exit(125)
+		case "fixture-workload-exit":
+			os.Exit(3)
+		case "fixture-cli-block":
+			if err := os.WriteFile(os.Args[len(os.Args)-2], []byte("started"), 0600); err != nil {
+				os.Exit(125)
+			}
+			time.Sleep(30 * time.Second)
+		}
+	}
 	fmt.Println("CONTAINER_ARGS:" + strings.Join(os.Args[1:], "|"))
 	fmt.Println("CONTAINER_HOME:" + os.Getenv("HOME"))
 	fmt.Println("CONTAINER_USERPROFILE:" + os.Getenv("USERPROFILE"))
@@ -354,5 +369,124 @@ func TestContainerIsolationCommandAndExecutionHardening(t *testing.T) {
 	}
 	if strings.Contains(normalizedOut, "top-secret-host-token") {
 		t.Fatalf("host secret leaked into container output: %s", normalizedOut)
+	}
+}
+
+func TestContainerExecutionTerminationRequiresNormalAttachedExit(t *testing.T) {
+	s := setup(t)
+	root := t.TempDir()
+	program := filepath.Join(root, "helper"+executableSuffix())
+	copyFile(t, helperProgram(t), program)
+	runtimeBin := buildMockContainerRuntime(t, t.TempDir(), "podman")
+	if err := s.SetContainerRuntime(ContainerRuntimeConfig{Binary: runtimeBin}); err != nil {
+		t.Fatal(err)
+	}
+	adapter := okVal[Adapter](t)(s.RegisterAdapter(ctx, operator, "register-termination-fixture", DefaultWorkspace, NewAdapter{
+		ID: "container-termination", Kind: AdapterLocal, Version: "1.0.0", Capabilities: localCapabilities(),
+		Local: &LocalAdapterConfig{
+			Root: root, Programs: []string{program},
+			Isolation: &OSIsolationConfig{
+				Mode: IsolationContainer, ContainerImage: "ghcr.io/openagent/runner:1.0",
+				ReadOnlyRootFS: true, DropAllCapabilities: true, RunAsUID: 10001, RunAsGID: 10001,
+			},
+		},
+	}))
+	mustHealth(t, s, "probe-termination-fixture", adapter)
+
+	t.Run("prelaunch error is settled", func(t *testing.T) {
+		missing := filepath.Join(root, "missing-podman"+executableSuffix())
+		outcome := runLocalWithOptions(ctx, adapter.Local, []string{program, "fixture"}, 1024, "", &ContainerRuntimeConfig{Binary: missing}, false)
+		if outcome.State != ExecutionFailed || outcome.TerminationUnknown {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+	})
+
+	for _, tc := range []struct {
+		name        string
+		want        ExecutionState
+		unconfirmed bool
+	}{
+		{name: "normal", want: ExecutionSucceeded},
+		{name: "workload-exit", want: ExecutionFailed},
+		{name: "cli-error", want: ExecutionFailed, unconfirmed: true},
+		{name: "timeout", want: ExecutionTimedOut, unconfirmed: true},
+		{name: "cancel", want: ExecutionCancelled, unconfirmed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "ctr-termination-" + tc.name
+			running := start(t, s, mustTask(t)(s.CreateTask(ctx, operator, "create-"+id, "demo", NewTask{
+				ID: id, Title: "OCI termination fixture", Objective: "Run fixture", Acceptance: "Check outcome", Budget: 10, MaxAttempts: 3, Idempotent: true,
+			})))
+			request := executionRequest(running, adapter, program, "fixture")
+			marker := filepath.Join(root, id+".started")
+			switch tc.name {
+			case "cli-error":
+				request.Argv = []string{program, "fixture-cli-error"}
+			case "workload-exit":
+				request.Argv = []string{program, "fixture-workload-exit"}
+			case "timeout":
+				request.Argv = []string{program, marker, "fixture-cli-block"}
+				request.TimeoutSeconds = 2
+			case "cancel":
+				request.Argv = []string{program, marker, "fixture-cli-block"}
+				request.TimeoutSeconds = 15
+			}
+
+			var outcome Execution
+			if tc.name == "cancel" {
+				type result struct {
+					execution Execution
+					err       error
+				}
+				finished := make(chan result, 1)
+				go func() {
+					item, err := s.Execute(ctx, mock, "execute-"+id, "demo", id, request)
+					finished <- result{execution: item, err: err}
+				}()
+				admitted := waitForRunning(t, s, id)
+				defer s.signalExecution(admitted.ID)
+				for deadline := time.Now().Add(5 * time.Second); ; {
+					if _, err := os.Stat(marker); err == nil {
+						break
+					}
+					if !time.Now().Before(deadline) {
+						t.Fatal("OCI CLI did not start")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				okVal[Execution](t)(s.CancelExecution(ctx, operator, "cancel-"+id, "demo", id, admitted.ID, CancelExecution{}))
+				select {
+				case item := <-finished:
+					outcome = must(t, item.execution, item.err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("OCI CLI did not return after cancellation")
+				}
+			} else {
+				outcome = okVal[Execution](t)(s.Execute(ctx, mock, "execute-"+id, "demo", id, request))
+			}
+			if outcome.State != tc.want || outcome.TerminationUnconfirmed != tc.unconfirmed {
+				t.Fatalf("outcome=%+v, want state=%q unconfirmed=%v", outcome, tc.want, tc.unconfirmed)
+			}
+			if tc.name == "timeout" {
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatalf("verify OCI CLI had started before timeout: %v", err)
+				}
+			}
+			if !tc.unconfirmed {
+				okVal[Execution](t)(s.Execute(ctx, mock, "ordinary-next-"+id, "demo", id, request))
+				return
+			}
+			_, err := s.Execute(ctx, mock, "blocked-next-"+id, "demo", id, request)
+			requireError(t, err, ErrBusy)
+			mustTask(t)(s.FailTask(ctx, mock, "report-"+id, "demo", id, FailureReport{
+				LeaseCommand: LeaseCommand{Version: running.Version, LeaseID: running.LeaseID},
+				Reason:       "OCI client exit was ambiguous",
+				Retryable:    true,
+			}))
+			report := okVal[AutoRecoveryReport](t)(s.ReconcileAutoRecoveryOnce(ctx))
+			if report.RetriedTasks != 0 {
+				t.Fatalf("recovery=%+v", report)
+			}
+		})
 	}
 }

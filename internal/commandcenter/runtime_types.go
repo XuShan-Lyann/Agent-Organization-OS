@@ -103,11 +103,9 @@ type LocalAdapterConfig struct {
 	// operators and the UI can see the path the runner actually resolves to.
 	ResolvedRoot string   `json:"resolved_root,omitempty"`
 	Programs     []string `json:"programs"`
-	// MemoryLimitBytes is an optional OS-enforced cap on the whole process
-	// tree. It is enforced deterministically on Windows (Job Object memory
-	// limits apply from the first byte); on platforms without a deterministic
-	// in-process mechanism the declaration is rejected instead of being
-	// silently ignored.
+	// MemoryLimitBytes is an optional cap on execution memory. The OCI
+	// runtime enforces it for containers. Native execution uses a Windows
+	// Job Object and rejects the setting on other platforms.
 	MemoryLimitBytes int64 `json:"memory_limit_bytes"`
 	// CpuRatePercent is an optional Windows CPU rate cap (1-100) for the
 	// process tree. It throttles rather than kills: the OS schedules the tree
@@ -447,16 +445,19 @@ func normalizeAdapter(in NewAdapter) (NewAdapter, string, string, error) {
 		if err != nil {
 			return NewAdapter{}, "", "", err
 		}
-		// The quota must be either absent or inside the enforceable band, and
-		// a platform without deterministic attachment rejects it outright
-		// instead of running an unbounded tree.
+		isolation, err := normalizeOSIsolation(in.Local.Isolation)
+		if err != nil {
+			return NewAdapter{}, "", "", err
+		}
+		// The OCI runtime enforces the container's memory quota independently
+		// of the host process tree. Native memory and CPU quotas need Windows.
 		if in.Local.MemoryLimitBytes < 0 || in.Local.MemoryLimitBytes > maxAdapterMemoryLimitBytes {
 			return NewAdapter{}, "", "", ErrInvalid
 		}
 		if in.Local.MemoryLimitBytes != 0 && in.Local.MemoryLimitBytes < minAdapterMemoryLimitBytes {
 			return NewAdapter{}, "", "", ErrInvalid
 		}
-		if in.Local.MemoryLimitBytes != 0 && runtime.GOOS != "windows" {
+		if in.Local.MemoryLimitBytes != 0 && runtime.GOOS != "windows" && (isolation == nil || isolation.Mode != IsolationContainer) {
 			return NewAdapter{}, "", "", ErrUnsupported
 		}
 		if in.Local.CpuRatePercent < 0 || in.Local.CpuRatePercent > 100 {
@@ -471,10 +472,6 @@ func normalizeAdapter(in NewAdapter) (NewAdapter, string, string, error) {
 			if err != nil {
 				return NewAdapter{}, "", "", err
 			}
-		}
-		isolation, err := normalizeOSIsolation(in.Local.Isolation)
-		if err != nil {
-			return NewAdapter{}, "", "", err
 		}
 		normalized.Local = &LocalAdapterConfig{Root: root, ResolvedRoot: resolvedRoot, Programs: programs, MemoryLimitBytes: in.Local.MemoryLimitBytes, CpuRatePercent: in.Local.CpuRatePercent, RuntimeHome: runtimeHome, Isolation: isolation}
 	case AdapterSSH:

@@ -1014,11 +1014,13 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - **测试先行与容器强隔离实测**：在 `internal/commandcenter/os_isolation_test.go` 新增 `TestContainerIsolationCommandAndExecutionHardening`（合成 `podman` 可执行文件端到端验证 `--read-only`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、`--network=none`、`--user 10001:10001`、`--memory` 与宿主环境变量不泄露），实现后 `go test ./internal/commandcenter -tags skipCi -run "^(TestOSIsolation|TestContainerIsolation)" -count=1 -v` **3/3 PASS**（`15.203s`，保留未配置运行时返回 `ErrUnsupported` 契约）。
 - **全仓回归（含 schema v36 合并收口）**：同步接入 `execution_termination.go`（schema v36 `termination_confirmed` 跨 Store 终止确认与 `watchExecutionCancellation`）、`auto_recovery_test.go`、Web 策略/提案/团队矩阵收口及 `review_regression_test.go:59` 终态夹具列对齐后，实测 `gofmt -w`、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、`go run ./sdk/conformance/runner -python "C:\Users\15073\AppData\Local\Programs\Python\Python312\python.exe"`（`typescript_steps:8, python_steps:8, idempotent:true`）、Web `npm.cmd run test:command-center` **155/155 PASS**（`25.00s`）+ `typecheck` + `lint`、本机 Edge `TestCommandCenterResponsivePanelsInBrowser` **390/768/1280 PASS**（`14.26s`）与全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1`（**899 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `148.96s`、`routers` `3.899s`）均退出 0。新提交待推送触发同 SHA 四流远程验收，原始 ZIP、真实 Linux 容器守护进程/OS UID 强隔离与真实 SSH 联调、真机/屏幕阅读器与实模评估门禁保持开放。
 
-### 3.67 阶段 7 审查缺陷回归（2026-12-06）
+### 3.68 阶段 7 审查缺陷回归（2026-12-06）
 
 - `TestTenantPolicyScopeIsImmutable` 覆盖直接保存和批准提案时对已存在策略作用域的保护。`TestTeamMatrixTerminalLifecycleKeepsAssignmentsReadOnly` 覆盖归档、取消与暂停时分工退出行为。`TestHarnessHandoffRequiresTargetRuntimeBinding` 验证无绑定时拒绝交接且不影响任务和审计记录。
 - `TestAutoRecoveryWaitsForDurableTerminationAcrossStores` 用两个连接同一 SQLite 文件的 Store 核验取消后仍需等待持久化终止确认。`TestAutoRecoveryRetainsRedactedAttemptFailure` 核验重试审计保留失败原因且去除凭证内容。`TestExecutionTerminationMigrationKeepsUnsettledLegacyCancellationBlocked` 覆盖 v35 升级后仍有未确认取消的记录。`TestRemoteCancellationAcknowledgmentDoesNotReleaseExecution` 覆盖连接器仅确认已收到取消请求，以及随后查到签名终态两种路径。
 - Web 回归覆盖省略零值限额的响应、带版本更新和明确停用、审批前展示经校验的变更，以及角色目录刷新和终态矩阵的可访问操作。暂存副本 Web 155 项通过，类型检查和 ESLint 通过。Edge 使用只读合成夹具通过 390、768、1280 三个视口。
+- 容器执行补充（2026-12-07）：`TestContainerExecutionTerminationRequiresNormalAttachedExit` 使用合成 OCI 客户端，覆盖启动前失败、正常成功、容器内命令返回非零退出码、客户端异常、超时和人工取消。命令退出已确认时保持重试行为，终态不确定时拒绝新执行与自动重试。
+- Linux 注册补充（2026-12-07）。`49f7b5b9` 的 Build 在 `TestContainerIsolationCommandAndExecutionHardening` 中发现容器的内存配额被误用宿主 Windows 限制拦截。修复后容器夹具仍声明实际内存上限并断言 OCI 参数。 [Linux Build 日志](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/47747124378/job/146391373616)
 
 ## 4. 仍属集成层的测试
 

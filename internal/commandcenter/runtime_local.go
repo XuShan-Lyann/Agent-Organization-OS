@@ -483,7 +483,8 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
 	}
 	var command *exec.Cmd
-	if cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer {
+	containerized := cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer
+	if containerized {
 		if containerRT == nil {
 			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: ErrUnsupported.Error()}
 		}
@@ -519,11 +520,16 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		_ = command.Process.Kill()
 		_ = command.Wait()
 		tree.release()
-		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
+		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err), TerminationUnknown: containerized}
 	}
 	runErr := command.Wait()
 	tree.release()
-	outcome := executionOutcome{Output: output.String(), Truncated: output.Truncated()}
+	// A canceled host CLI can leave the container daemon running its workload.
+	// Only an ordinary attached exit can confirm termination after start.
+	outcome := executionOutcome{
+		Output: output.String(), Truncated: output.Truncated(),
+		TerminationUnknown: containerized && ctx.Err() != nil,
+	}
 	if runErr == nil {
 		outcome.State = ExecutionSucceeded
 		return outcome
@@ -533,11 +539,17 @@ func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 		outcome.State = ExecutionFailed
 		outcome.ExitCode = exitErr.ExitCode()
 		outcome.Error = "process exited with code " + strconv.Itoa(outcome.ExitCode)
+		// Both OCI CLIs report runtime errors as 125, rather than a
+		// workload exit. Out-of-range codes are host process failures.
+		if containerized && (outcome.ExitCode < 0 || outcome.ExitCode > 255 || outcome.ExitCode == 125) {
+			outcome.TerminationUnknown = true
+		}
 		return outcome
 	}
 	outcome.State = ExecutionFailed
 	outcome.ExitCode = -1
 	outcome.Error = boundedError(runErr)
+	outcome.TerminationUnknown = containerized
 	return outcome
 }
 
