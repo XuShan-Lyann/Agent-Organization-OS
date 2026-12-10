@@ -579,6 +579,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -605,6 +607,22 @@ func main() {
 		_ = os.Rename(tmp, os.Args[2])
 		_ = cmd.Wait()
 	case "child-sleep":
+		time.Sleep(60 * time.Second)
+	case "spawn-trap-term":
+		if len(os.Args) < 3 {
+			os.Exit(2)
+		}
+		signal.Ignore(syscall.SIGTERM)
+		cmd := exec.Command(os.Args[0], "child-trap-term")
+		if err := cmd.Start(); err != nil {
+			os.Exit(3)
+		}
+		tmp := os.Args[2] + ".tmp"
+		_ = os.WriteFile(tmp, []byte(fmt.Sprintf("%d %d\n", os.Getpid(), cmd.Process.Pid)), 0o644)
+		_ = os.Rename(tmp, os.Args[2])
+		_ = cmd.Wait()
+	case "child-trap-term":
+		signal.Ignore(syscall.SIGTERM)
 		time.Sleep(60 * time.Second)
 	default:
 		os.Exit(2)
@@ -724,6 +742,145 @@ func main() {
 			t.Fatalf("descendant PID %d survived SSH process-group cancellation (last kill(0)=%v)", childPID, killErr)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, busyErr := s.Execute(ctx, mock, "exec-ssh-blocked", "demo", cancelTask.ID, commandcenter.ExecutionRequest{
+		Version:        cancelTask.Version,
+		LeaseID:        cancelTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{remoteProg, "echo", "blocked"},
+		TimeoutSeconds: 20,
+	}); !errors.Is(busyErr, commandcenter.ErrBusy) {
+		t.Fatalf("expected ErrBusy while SSH termination unconfirmed, got %v", busyErr)
+	}
+	execPidPath := filepath.Join(remoteDir, ".cc-exec-"+res.ex.ID+".pid")
+	execNoncePath := filepath.Join(remoteDir, ".cc-exec-"+res.ex.ID+".nonce")
+	if _, statErr := os.Stat(execPidPath); statErr != nil {
+		t.Fatalf("expected pidfile %s to remain until SSH termination confirmation: %v", execPidPath, statErr)
+	}
+	confirmed, err := s.CancelExecution(ctx, operator, "confirm-ssh", "demo", cancelTask.ID, res.ex.ID, commandcenter.CancelExecution{})
+	if err != nil {
+		t.Fatalf("CancelExecution(confirm ssh): %v", err)
+	}
+	if confirmed.TerminationUnconfirmed {
+		t.Fatalf("expected CancelExecution to confirm SSH process-group exit, got %+v", confirmed)
+	}
+	if _, statErr := os.Stat(execPidPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected pidfile %s to be removed after confirmation, stat err=%v", execPidPath, statErr)
+	}
+	if _, statErr := os.Stat(execNoncePath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected noncefile %s to be removed after confirmation, stat err=%v", execNoncePath, statErr)
+	}
+	afterConfirm, err := s.Execute(ctx, mock, "exec-ssh-after-confirm", "demo", cancelTask.ID, commandcenter.ExecutionRequest{
+		Version:        cancelTask.Version,
+		LeaseID:        cancelTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{remoteProg, "echo", "after-confirm"},
+		TimeoutSeconds: 20,
+	})
+	if err != nil || afterConfirm.State != commandcenter.ExecutionSucceeded || afterConfirm.TerminationUnconfirmed {
+		t.Fatalf("expected execution after SSH confirmation to succeed, err=%v exec=%+v", err, afterConfirm)
+	}
+
+	// Verify SIGTERM-ignoring workloads survive initial CancelExecution (kept fenced)
+	// and are terminated via SIGKILL escalation on follow-up CancelExecution.
+	trapTask := startTaskForTest(t, s, operator, mock, "ssh-cancel-trap")
+	trapMarker := filepath.Join(remoteDir, "ssh-trap-pids.txt")
+	trapDone := make(chan execResult, 1)
+	go func() {
+		ex, execErr := s.Execute(ctx, mock, "exec-ssh-cancel-trap", "demo", trapTask.ID, commandcenter.ExecutionRequest{
+			Version:        trapTask.Version,
+			LeaseID:        trapTask.LeaseID,
+			AdapterID:      adp.ID,
+			Argv:           []string{remoteProg, "spawn-trap-term", trapMarker},
+			TimeoutSeconds: 30,
+		})
+		trapDone <- execResult{ex: ex, err: execErr}
+	}()
+
+	trapRunning := waitForRunningExecution(t, s, operator, trapTask.ID)
+	var trapParentPID, trapChildPID int
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		raw, readErr := os.ReadFile(trapMarker)
+		if readErr == nil {
+			fields := strings.Fields(string(raw))
+			if len(fields) == 2 {
+				trapParentPID, _ = strconv.Atoi(fields[0])
+				trapChildPID, _ = strconv.Atoi(fields[1])
+				if trapParentPID > 0 && trapChildPID > 0 {
+					break
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("ssh trap helper never wrote PIDs to %s\nsshd log:\n%s", trapMarker, sshdLog.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		if trapChildPID > 0 {
+			_ = syscall.Kill(trapChildPID, syscall.SIGKILL)
+		}
+		if trapParentPID > 0 {
+			_ = syscall.Kill(trapParentPID, syscall.SIGKILL)
+		}
+	})
+
+	if _, err := s.CancelExecution(ctx, operator, "cancel-ssh-trap", "demo", trapTask.ID, trapRunning.ID, commandcenter.CancelExecution{}); err != nil {
+		t.Fatalf("CancelExecution(ssh-trap): %v", err)
+	}
+	trapRes := <-trapDone
+	if trapRes.err != nil {
+		t.Fatalf("Execute(ssh-trap cancel) err=%v", trapRes.err)
+	}
+	if trapRes.ex.State != commandcenter.ExecutionCancelled || !trapRes.ex.TerminationUnconfirmed {
+		t.Fatalf("expected ssh-trap cancelled with termination_unconfirmed=true, got %+v", trapRes.ex)
+	}
+	if killErr := syscall.Kill(trapChildPID, 0); killErr != nil {
+		t.Fatalf("expected SIGTERM-ignoring child PID %d to still be alive before SIGKILL confirmation, kill(0)=%v", trapChildPID, killErr)
+	}
+	if _, busyErr := s.Execute(ctx, mock, "exec-ssh-trap-blocked", "demo", trapTask.ID, commandcenter.ExecutionRequest{
+		Version:        trapTask.Version,
+		LeaseID:        trapTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{remoteProg, "echo", "trap-blocked"},
+		TimeoutSeconds: 20,
+	}); !errors.Is(busyErr, commandcenter.ErrBusy) {
+		t.Fatalf("expected ErrBusy while SIGTERM-ignoring SSH group alive, got %v", busyErr)
+	}
+
+	trapConfirmed, err := s.CancelExecution(ctx, operator, "confirm-ssh-trap", "demo", trapTask.ID, trapRes.ex.ID, commandcenter.CancelExecution{})
+	if err != nil {
+		t.Fatalf("CancelExecution(confirm ssh-trap): %v", err)
+	}
+	if trapConfirmed.TerminationUnconfirmed {
+		t.Fatalf("expected SIGKILL confirmation to clear TerminationUnconfirmed, got %+v", trapConfirmed)
+	}
+	for _, pid := range []int{trapParentPID, trapChildPID} {
+		for deadline := time.Now().Add(3 * time.Second); ; {
+			killErr := syscall.Kill(pid, 0)
+			if errors.Is(killErr, syscall.ESRCH) {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("SIGTERM-ignoring PID %d survived SSH SIGKILL confirmation (last kill(0)=%v)", pid, killErr)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	trapPidPath := filepath.Join(remoteDir, ".cc-exec-"+trapRes.ex.ID+".pid")
+	if _, statErr := os.Stat(trapPidPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected pidfile %s removed after SIGKILL confirmation, stat err=%v", trapPidPath, statErr)
+	}
+	trapAfterConfirm, err := s.Execute(ctx, mock, "exec-ssh-trap-after-confirm", "demo", trapTask.ID, commandcenter.ExecutionRequest{
+		Version:        trapTask.Version,
+		LeaseID:        trapTask.LeaseID,
+		AdapterID:      adp.ID,
+		Argv:           []string{remoteProg, "echo", "after-trap-confirm"},
+		TimeoutSeconds: 20,
+	})
+	if err != nil || trapAfterConfirm.State != commandcenter.ExecutionSucceeded || trapAfterConfirm.TerminationUnconfirmed {
+		t.Fatalf("expected execution after SIGKILL confirmation to succeed, err=%v exec=%+v", err, trapAfterConfirm)
 	}
 }
 

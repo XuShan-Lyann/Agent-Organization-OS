@@ -1120,6 +1120,13 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - `command-center-linux-isolation-evidence.zip`（`16048493415`，`1107` bytes，`sha256:d7cb477b4615a0d6531285603e34564980f0c9540a8a012745d2c3289faf3d6f`，`verified_from_file: true`）：`command-center-linux-isolation.jsonl` 通过 `TestRealDockerContainerIsolationAndCancellation`（`3.07s`）与 `TestRealOpenSSHUserCertAndProcessGroupCancellation`（`0.67s`，包 `3.749s`）；`command-center-linux-osuser-isolation.jsonl` 通过 `TestRealLinuxOSUserIsolationAndCancellation`（`0.31s`，包 `0.318s`），0 SKIP / 0 FAIL。
 - **未验证边界**：多主机生产 SSH 联调、真实 CLI 厂商人工重登录与版本锁定兼容性、真机与屏幕阅读器、外部生产 OTLP/Connector 部署、实模评估及正式发包门禁仍开放。
 
+### 3.77 FR-051 SSH 进程组 `CancelExecution` 二次终态确认与 `SIGKILL` 升级回归（2026-12-10）
+
+- **测试先行（红灯 → 绿灯）**：在 `internal/commandcenter/runtime_ssh_test.go` 新增 `TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask`，未实现确认前 `go test -v ./internal/commandcenter -run TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask -count=1` 按预期失败（`pid-missing: expected 1 confirm probes, got 0`）；实现 `confirmSSHTermination` 与 `CancelExecution` SSH 分支后，`go test -v ./internal/commandcenter -run "TestSSH|TestContainerCancelExecution" -count=1` 全部 11 个用例 + 6 个子用例 PASS（`8.582s`）。
+- **格式、交叉编译与 Windows `-race`**：`C:\Users\15073\go\bin\gofumpt.exe -w/-l` 修改的 4 个 Go 文件零差异；`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c ./internal/commandcenter/isolationtest -o <scratch>\isolationtest.linux.test`（验证后立即删除临时二进制）及 `go vet ./internal/commandcenter/isolationtest` 退出 `0`（未在 Windows 宿主机实际运行 Linux 隔离用例）；Windows `-race`（`CGO_ENABLED=1 CC=gcc`，`TestSSH|TestContainerCancelExecution|TestRemoteCancellationAcknowledgment`）PASS（`27.752s`，0 data race）。
+- **全仓构建与 CI 等价回归**：`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出 `0`；全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**`921` PASS / `0` FAIL / `31` pkg ok / `28` no test files / `1` 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `129.784s`、`routers` `11.059s`）。
+- **未验证边界**：新提交尚未推送目标分支完成同 SHA 五流远程 CI 与真实 Linux `/usr/sbin/sshd` `spawn-trap-term` `SIGKILL` 升级实测；多主机生产 SSH、真实 CLI 厂商人工重登录、真机与屏幕阅读器、外部 OTLP/Connector、实模评估及发包门禁仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

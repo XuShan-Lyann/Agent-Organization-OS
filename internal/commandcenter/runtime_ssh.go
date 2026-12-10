@@ -19,9 +19,12 @@ package commandcenter
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path"
 	"slices"
@@ -156,9 +159,11 @@ func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
 	}
 }
 
+const sshConfirmAttempts = 3
+
 // runSSH starts one remote command in a fresh session, collects bounded output
 // and closes the session. No agent forwarding, subsystem or PTY is requested.
-func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *SSHAdapterConfig, reference string, argv []string, maxOutput int64) executionOutcome {
+func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *SSHAdapterConfig, reference string, argv []string, maxOutput int64) (outcome executionOutcome) {
 	client, err := s.dialSSH(ctx, scope, cfg, reference)
 	if err != nil {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
@@ -173,7 +178,11 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 	session.Stdout, session.Stderr = output, output
 	pidfile := path.Join(cfg.RemoteDir, ".cc-exec-"+id+".pid")
 	nonceFile := path.Join(cfg.RemoteDir, ".cc-exec-"+id+".nonce")
-	defer s.cleanupSSHProcessGroup(client, pidfile, nonceFile)
+	defer func() {
+		if !outcome.TerminationUnknown {
+			s.cleanupSSHProcessGroup(client, pidfile, nonceFile)
+		}
+	}()
 	if err := session.Start(sshCommand(cfg.RemoteDir, argv, pidfile, nonceFile)); err != nil {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Output: output.String(), Truncated: output.Truncated(), Error: boundedError(err), TerminationUnknown: true}
 	}
@@ -181,7 +190,7 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 	go func() { done <- session.Wait() }()
 	select {
 	case waitErr := <-done:
-		outcome := executionOutcome{Output: output.String(), Truncated: output.Truncated(), TerminationUnknown: ctx.Err() != nil}
+		outcome = executionOutcome{Output: output.String(), Truncated: output.Truncated(), TerminationUnknown: ctx.Err() != nil}
 		if waitErr == nil {
 			outcome.State = ExecutionSucceeded
 			return outcome
@@ -202,7 +211,9 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 		// Signal the whole remote process group before the session itself. The
 		// wrapper records its session leader PID in a server-generated pidfile;
 		// a negative PID in kill addresses every descendant, not just the exec
-		// target. The session signal remains as a bounded fallback.
+		// target. The session signal remains as a bounded fallback. The pidfile
+		// stays on the remote host when termination is unconfirmed so a later
+		// CancelExecution can escalate to SIGKILL and verify exit.
 		s.terminateSSHProcessGroup(client, pidfile, nonceFile)
 		_ = session.Signal(ssh.SIGKILL)
 		_ = session.Close()
@@ -215,9 +226,10 @@ func (s *Store) runSSH(ctx context.Context, scope SecretScope, id string, cfg *S
 }
 
 // terminateSSHProcessGroup sends TERM to the remote session leader's process
-// group and removes the pidfile. It uses a separate SSH session so it still
-// works when the original command session is unresponsive. Every value in the
-// command is either fixed or server-generated; no caller text is interpolated.
+// group and removes the nonce marker, keeping pidfile for later confirmation.
+// It uses a separate SSH session so it still works when the original command
+// session is unresponsive. Every value in the command is either fixed or
+// server-generated; no caller text is interpolated.
 func (s *Store) terminateSSHProcessGroup(client *ssh.Client, pidfile, nonceFile string) {
 	if client == nil || pidfile == "" {
 		return
@@ -227,7 +239,93 @@ func (s *Store) terminateSSHProcessGroup(client *ssh.Client, pidfile, nonceFile 
 		return
 	}
 	defer session.Close()
-	_ = session.Run("kill -TERM -$(cat " + posixQuote(pidfile) + ") 2>/dev/null; rm -f " + posixQuote(pidfile) + " " + posixQuote(nonceFile))
+	_ = session.Run("kill -TERM -$(cat " + posixQuote(pidfile) + ") 2>/dev/null; rm -f " + posixQuote(nonceFile))
+}
+
+// sshConfirmTerminationCommand escalates SIGKILL to the recorded process group,
+// verifies no member remains alive via kill -0, removes the pid/nonce markers,
+// and prints a unique per-probe challenge token on stdout only after all checks
+// pass. Invalid, empty, root/init (<=1), zero-prefixed, or symlinked pidfiles
+// fail closed before signaling.
+func sshConfirmTerminationCommand(pidfile, nonceFile, challenge string) string {
+	return "sh -c '" +
+		`if [ ! -f "$1" ] || [ -L "$1" ]; then exit 2; fi; ` +
+		`pgid=$(cat "$1" 2>/dev/null | tr -d "[:space:]"); ` +
+		`case "$pgid" in ""|1|0*|*[!0-9]*) exit 3 ;; esac; ` +
+		`kill -KILL -"$pgid" 2>/dev/null || true; ` +
+		`if kill -0 -"$pgid" 2>/dev/null; then exit 4; fi; ` +
+		`rm -f "$1" "$2" || exit 5; ` +
+		`printf "CC_SSH_TERMINATED %s\n" "$3"` +
+		"' sh " + posixQuote(pidfile) + " " + posixQuote(nonceFile) + " " + posixQuote(challenge)
+}
+
+// confirmSSHTermination verifies against the remote SSH host that a previously
+// unconfirmed process group has exited after SIGKILL before clearing the task
+// fence. It never replays the command and fails closed on missing credentials,
+// missing/invalid pidfiles, surviving processes, spoofed output, or timeouts.
+func (s *Store) confirmSSHTermination(ctx context.Context, tenant string, execution Execution, adapter Adapter) bool {
+	if adapter.Kind != AdapterSSH || adapter.SSH == nil || !validID(execution.ID) {
+		return false
+	}
+	requester, ok := strings.CutPrefix(execution.RequestedBy, string(Mock)+":")
+	if !ok || !validID(requester) {
+		return false
+	}
+	scope := SecretScope{TenantID: tenant, WorkspaceID: execution.WorkspaceID, ActorID: requester}
+	client, err := s.dialSSH(ctx, scope, adapter.SSH, adapter.CredentialRef)
+	if err != nil {
+		return false
+	}
+	defer client.Close()
+
+	pidfile := path.Join(adapter.SSH.RemoteDir, ".cc-exec-"+execution.ID+".pid")
+	nonceFile := path.Join(adapter.SSH.RemoteDir, ".cc-exec-"+execution.ID+".nonce")
+
+	for attempt := 0; attempt < sshConfirmAttempts; attempt++ {
+		if attempt > 0 {
+			delay := time.Duration(attempt) * 150 * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(delay):
+			}
+		}
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return false
+		}
+		challenge := hex.EncodeToString(nonce[:])
+		session, err := client.NewSession()
+		if err != nil {
+			return false
+		}
+		output := &boundedBuffer{limit: 256}
+		session.Stdout = output
+		session.Stderr = io.Discard
+		runDone := make(chan error, 1)
+		go func() {
+			runDone <- session.Run(sshConfirmTerminationCommand(pidfile, nonceFile, challenge))
+		}()
+		var runErr error
+		select {
+		case runErr = <-runDone:
+			_ = session.Close()
+		case <-ctx.Done():
+			_ = session.Close()
+			_ = client.Close()
+			<-runDone
+			return false
+		}
+		if runErr == nil && ctx.Err() == nil && !output.Truncated() && strings.TrimSpace(output.String()) == "CC_SSH_TERMINATED "+challenge {
+			return true
+		}
+		var exitErr *ssh.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitStatus() == 4 {
+			continue
+		}
+		return false
+	}
+	return false
 }
 
 // cleanupSSHProcessGroup removes a completed execution's pidfile and nonce

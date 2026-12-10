@@ -5,6 +5,14 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-10
+
+### Added / Changed
+
+- Added fail-closed SSH process-group termination re-confirmation and `SIGKILL` escalation on `CancelExecution` to unblock `termination_unconfirmed` tasks (`08-Implementation-Status.md` §3.86, `docs/testing.md` §3.77):
+  - Retained remote `.cc-exec-<id>.pid` (while cleaning the one-time nonce marker and skipping post-exit `cleanupSSHProcessGroup`) when `runSSH` exits with `TerminationUnknown`, added `sshConfirmTerminationCommand` + `Store.confirmSSHTermination` in `internal/commandcenter/runtime_ssh.go`, and wired `!wasRunning` SSH confirmation into `CancelExecution` (`runtime_store.go`) using bounded retry probes (`SIGKILL -pgid`, `kill -0` check, isolated stdout random-challenge verification, and marker cleanup) before setting `termination_confirmed=1`.
+  - Added `TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask` in `internal/commandcenter/runtime_ssh_test.go` covering fail-closed rejection (`pid-missing`, `pid-invalid`, `still-alive`, `rm-failed`, `spoof-ok`, `wrong-token`, `missing-secret`), retry confirmation, `TaskFacts`, and follow-up unblock, and extended `TestRealOpenSSHUserCertAndProcessGroupCancellation` in `internal/commandcenter/isolationtest/isolation_linux_test.go` with `spawn-trap-term` `SIGTERM`-ignoring process-group `SIGKILL` escalation checks (Linux cross-compiled locally; pending remote Linux isolation CI run).
+
 ## Unreleased — 2026-12-07
 
 ### Added / Changed

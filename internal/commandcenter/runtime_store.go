@@ -875,6 +875,8 @@ func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, 
 		confirmed = s.confirmRemoteTermination(readCtx, p.TenantID, execution, adapter)
 	case !wasRunning && adapter.Kind == AdapterLocal && adapter.Local != nil && adapter.Local.Isolation != nil && adapter.Local.Isolation.Mode == IsolationContainer:
 		confirmed = s.confirmContainerTermination(readCtx, execution, adapter)
+	case !wasRunning && adapter.Kind == AdapterSSH && adapter.SSH != nil:
+		confirmed = s.confirmSSHTermination(readCtx, p.TenantID, execution, adapter)
 	}
 	if confirmed {
 		if _, err := s.db.ExecContext(readCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning); err != nil {
