@@ -1127,6 +1127,17 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - **全仓构建与 CI 等价回归**：`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 均退出 `0`；全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 退出 `0`（**`921` PASS / `0` FAIL / `31` pkg ok / `28` no test files / `1` 环境 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`，`internal/commandcenter` `129.784s`、`routers` `11.059s`）。
 - **未验证边界**：新提交尚未推送目标分支完成同 SHA 五流远程 CI 与真实 Linux `/usr/sbin/sshd` `spawn-trap-term` `SIGKILL` 升级实测；多主机生产 SSH、真实 CLI 厂商人工重登录、真机与屏幕阅读器、外部 OTLP/Connector、实模评估及发包门禁仍开放。
 
+### 3.78 候选提交 0fd57c31 / v0.3 远程 CI、原始 ZIP 核验与 `dependency-audit` OSV 阻断（2026-12-12）
+
+- **远程工作流运行（Commit `0fd57c31529800625aec973420f39f8b8fcfc94be38efe9384fa9b3d930cdbd0`，attempt `1`）**：
+  - `main` 分支：`Build` `48946517526`、`sdk-conformance` `48946517472`、`Command Center browser acceptance` `48946517442`、`Command Center Linux isolation` `48946517482`（`linux-isolation` `150543514445`）均 `completed | success`；`dependency-audit` `48946517515`（`License matrix and vulnerability gate` `150543514772`）**`completed | failure`**。
+  - 标签 `v0.3`：`Build` `48946517432`、`sdk-conformance` `48946517420`、`Command Center browser acceptance` `48946517485`（产物 `16604920945`、`1021` bytes、`sha256:417623f3b88ac2da4a00baccc6cd981bad3ccf22a762c4c76776acfc5cb3bbe0`）、`Command Center Linux isolation` `48946517507`（产物 `16605225886`、`1106` bytes、`sha256:9e798ed6dba6447a72166eabca62de0d3ac2cc60c91d28c90ff3046310b357a8`）均 `completed | success`（`Docker Release` 与 `GitHub Release` 按上游仓库守卫 `skipped`）。
+- **下载原始 ZIP 字节与本地验证（均精确匹配 GitHub `digest`，SHA-256 一致）**：
+  - `command-center-race-evidence.zip`（`16604832324`，`37257` bytes，`sha256:21d47d8781d705bc4464252286d13715d8914b17587a91825bdf3043e49eb87e`）：`go run ./tools/ccrace-evidence` 退出 `0`：`required_passed: 28`、`passed: 489`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence.zip`（`16605156260`，`1036` bytes，`sha256:610241304198f435dd1ad61501644155f04dc50119b53a8f5dd37332fb618682`）：`node web/scripts/check-command-center-browser-evidence.mjs` 退出 `0`：`viewports: [390, 768, 1280]`、`TestCommandCenterResponsivePanelsInBrowser`。
+  - `command-center-linux-isolation-evidence.zip`（`16605330973`，`1111` bytes，`sha256:c8cf7a7155ad7f98e13c926a1899e346bd2a202c64b88b6c516f291abcbc9cc1`）：`command-center-linux-isolation.jsonl` 通过 `TestRealDockerContainerIsolationAndCancellation`（`3.62s`）与 `TestRealOpenSSHUserCertAndProcessGroupCancellation`（`0.75s`，实测真实 `/usr/sbin/sshd` 下 `pidfile` 留存确认与忽略 `SIGTERM` 进程组 `SIGKILL` 升级解阻，包 `4.372s`）；`command-center-linux-osuser-isolation.jsonl` 通过 `TestRealLinuxOSUserIsolationAndCancellation`（`0.20s`，包 `0.205s`），0 SKIP / 0 FAIL。
+- **`dependency-audit` 失败明细与未关闭边界**：`Enforce vulnerability allowlist` 读取 `govulncheck v1.10.0`（`go1.26.11`、`db_last_modified 2026-12-11T21:51:05Z`）检出 7 个未在 `docs/vulnerability-allowlist.json` 中的新增可达漏洞阻断项（`GO-2026-7037`、`GO-2026-7039`、`GO-2026-7049`、`GO-2026-7051`、`GO-2026-7052`，分别修复于 `stdlib v1.26.12` 与 `golang.org/x/net v0.64.0`）。在完成依赖/工具链升级并重跑五流全绿前，`f4983869` 保持为最近五流全绿同 SHA 基线；多主机生产 SSH、真实 CLI 厂商人工重登录、真机与屏幕阅读器、外部 OTLP/Connector、实模评估及发包门禁仍开放。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

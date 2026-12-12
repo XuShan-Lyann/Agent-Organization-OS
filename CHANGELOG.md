@@ -5,13 +5,21 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-12
+
+### Added / Changed
+
+- Recorded remote CI and SHA-256 raw-artifact verification for commit `0fd57c31` / tag `v0.3` on `XuShan-Lyann/Agent-Organization-OS` (`08-Implementation-Status.md` §3.87, `docs/testing.md` §3.78):
+  - `Build` (`48946517526` / `48946517432`), `sdk-conformance` (`48946517472` / `48946517420`), `Command Center browser acceptance` (`48946517442` / `48946517485`), and `Command Center Linux isolation` (`48946517482` / `48946517507`) succeeded on both `main` and `v0.3`, with real Linux `/usr/sbin/sshd` `spawn-trap-term` `SIGKILL` escalation and task unblock passing (`0.75s`) alongside `TestRealDockerContainerIsolationAndCancellation` (`3.62s`) and `TestRealLinuxOSUserIsolationAndCancellation` (`0.20s`), Linux `-race` (`28/28` required, `489` total PASS), and `[390, 768, 1280]` Chromium rendering.
+  - `dependency-audit` on `main` (`48946517515`) failed due to 7 newly disclosed un-allowlisted OSVs (`GO-2026-7037`, `GO-2026-7039`, `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052` fixed in Go `v1.26.12` and `golang.org/x/net v0.64.0`); `f4983869` remains the latest 5/5 green baseline pending dependency/toolchain upgrade.
+
 ## Unreleased — 2026-12-10
 
 ### Added / Changed
 
 - Added fail-closed SSH process-group termination re-confirmation and `SIGKILL` escalation on `CancelExecution` to unblock `termination_unconfirmed` tasks (`08-Implementation-Status.md` §3.86, `docs/testing.md` §3.77):
   - Retained remote `.cc-exec-<id>.pid` (while cleaning the one-time nonce marker and skipping post-exit `cleanupSSHProcessGroup`) when `runSSH` exits with `TerminationUnknown`, added `sshConfirmTerminationCommand` + `Store.confirmSSHTermination` in `internal/commandcenter/runtime_ssh.go`, and wired `!wasRunning` SSH confirmation into `CancelExecution` (`runtime_store.go`) using bounded retry probes (`SIGKILL -pgid`, `kill -0` check, isolated stdout random-challenge verification, and marker cleanup) before setting `termination_confirmed=1`.
-  - Added `TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask` in `internal/commandcenter/runtime_ssh_test.go` covering fail-closed rejection (`pid-missing`, `pid-invalid`, `still-alive`, `rm-failed`, `spoof-ok`, `wrong-token`, `missing-secret`), retry confirmation, `TaskFacts`, and follow-up unblock, and extended `TestRealOpenSSHUserCertAndProcessGroupCancellation` in `internal/commandcenter/isolationtest/isolation_linux_test.go` with `spawn-trap-term` `SIGTERM`-ignoring process-group `SIGKILL` escalation checks (Linux cross-compiled locally; pending remote Linux isolation CI run).
+  - Added `TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask` in `internal/commandcenter/runtime_ssh_test.go` covering fail-closed rejection (`pid-missing`, `pid-invalid`, `still-alive`, `rm-failed`, `spoof-ok`, `wrong-token`, `missing-secret`), retry confirmation, `TaskFacts`, and follow-up unblock, and extended `TestRealOpenSSHUserCertAndProcessGroupCancellation` in `internal/commandcenter/isolationtest/isolation_linux_test.go` with `spawn-trap-term` `SIGTERM`-ignoring process-group `SIGKILL` escalation checks (`48946517482` real Linux OpenSSH CI verified).
 
 ## Unreleased — 2026-12-07
 
