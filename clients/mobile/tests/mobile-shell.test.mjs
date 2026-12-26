@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import { MobileShell, sanitizeDeepLinkPath } from "../src/shell.ts";
+import { InMemorySecretStorage } from "../../shared/src/surface-client.ts";
 
 function startMockServer(handler) {
   const server = http.createServer(handler);
@@ -83,4 +84,60 @@ test("sanitizeDeepLinkPath rejects external URLs and scheme injections", () => {
   assert.throws(() => sanitizeDeepLinkPath("//evil.example/phish"), /unsafe deep link/);
   assert.throws(() => sanitizeDeepLinkPath("javascript:alert(1)"), /unsafe deep link/);
   assert.equal(sanitizeDeepLinkPath("/projects/p1/tasks/t1?tab=review"), "/projects/p1/tasks/t1?tab=review");
+});
+
+test("MobileShell inspects delivery pointers live and delegates governed triage actions with SecretStorageBridge", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, idempotency: req.headers["idempotency-key"], body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/v1/projects/proj-1/tasks/task-9/facts") {
+      res.end(JSON.stringify({
+        project_id: "proj-1",
+        task_id: "task-9",
+        task_state: "awaiting_review",
+        task_version: 5,
+        generated_at: 10,
+        side_effects: false,
+        agent_claims: { trust: "untrusted_agent_claim", artifact_claims: [], message_claims: [] },
+        harness_events: { trust: "platform_harness_event", events: [], executions: [] },
+        objective_evidence: { trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: [] },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({ id: "task-9", project_id: "proj-1", state: "awaiting_review", version: 5, artifact_version: 1, attempt_no: 1, max_attempts: 2 }));
+  });
+
+  try {
+    const secrets = new InMemorySecretStorage();
+    secrets.setSecret("mob-key", "mob-secret-9");
+    const shell = new MobileShell({
+      baseUrl: server.baseUrl,
+      credentialRef: "mob-key",
+      secretStore: secrets,
+      workspaceId: "ws-1",
+      deviceId: "mob-2",
+      deviceLabel: "Pixel",
+    });
+
+    const inspected = await shell.inspectDeliveryPointer({ project_id: "proj-1", task_id: "task-9" });
+    assert.equal(inspected.task.id, "task-9");
+    assert.equal(inspected.facts.side_effects, false);
+
+    await shell.requestTaskCancel("proj-1", "task-9", 5, "idem-mob-cr");
+    await shell.retryTask("proj-1", "task-9", 6, "idem-mob-rt");
+    const mutations = calls.filter((c) => c.method === "POST");
+    assert.deepEqual(
+      mutations.map((c) => [c.url, c.idempotency, c.body]),
+      [
+        ["/v1/projects/proj-1/tasks/task-9/cancel-request", "idem-mob-cr", { version: 5 }],
+        ["/v1/projects/proj-1/tasks/task-9/retry", "idem-mob-rt", { version: 6 }],
+      ],
+    );
+  } finally {
+    await server.close();
+  }
 });

@@ -5,11 +5,23 @@ import {
   SurfaceClient,
   requireNonEmptyId,
   type Attention,
+  type ConnectEventStreamOptions,
+  type Deliverables,
   type Delivery,
   type DeliveryAck,
   type Device,
   type DeviceDeliveries,
+  type EventStreamHandlers,
+  type EventStreamSubscription,
+  type ReassignTaskInput,
+  type ReleaseControlInput,
+  type ReviewTaskInput,
   type SurfaceClientConfig,
+  type TakeControlInput,
+  type Task,
+  type TaskFactModel,
+  type VerificationRecord,
+  type VerifyTaskInput,
 } from "../../shared/src/surface-client.ts";
 
 export interface DesktopHostBridge {
@@ -26,7 +38,7 @@ export interface DesktopShellConfig extends Omit<SurfaceClientConfig, "platform"
 
 /**
  * Native desktop shell adapter.
- * Wraps the shared Web workbench and /v1/ delivery/attention APIs without local orchestration.
+ * Wraps the shared Web workbench and /v1/ delivery, stream, and triage APIs without local orchestration.
  */
 export class DesktopShell {
   readonly client: SurfaceClient;
@@ -43,20 +55,26 @@ export class DesktopShell {
     this.#bridge = config.bridge;
   }
 
-  /** Builds the shared Web workbench URL for the embedded OS WebView. */
-  workbenchUrl(projectId?: string): string {
+  /** Builds the shared Web workbench URL for the embedded OS WebView (never embeds credentials). */
+  workbenchUrl(projectId?: string, taskId?: string): string {
+    if (taskId !== undefined && projectId === undefined) {
+      throw new Error("projectId is required when taskId is provided");
+    }
     const url = new URL(this.client.baseUrl);
     url.pathname = "/command-center";
     url.searchParams.set("workspace", this.client.workspaceId);
     if (projectId !== undefined) {
       url.searchParams.set("project", requireNonEmptyId(projectId, "projectId"));
     }
+    if (taskId !== undefined) {
+      url.searchParams.set("task", requireNonEmptyId(taskId, "taskId"));
+    }
     return url.toString();
   }
 
-  async bootstrap(projectId?: string): Promise<{ device: Device; workbenchUrl: string }> {
+  async bootstrap(projectId?: string, taskId?: string): Promise<{ device: Device; workbenchUrl: string }> {
     const device = await this.client.registerDevice(this.deviceLabel);
-    const url = this.workbenchUrl(projectId);
+    const url = this.workbenchUrl(projectId, taskId);
     if (this.#bridge) {
       await this.#bridge.navigateWebView(url);
     }
@@ -86,7 +104,99 @@ export class DesktopShell {
     return this.client.fetchAttention(projectId, limit);
   }
 
-  buildStreamUrl(projectId: string, after?: number): string {
-    return this.client.buildStreamUrl(projectId, after);
+  buildStreamUrl(projectId: string, after?: number, options?: { taskId?: string }): string {
+    return this.client.buildStreamUrl(projectId, after, options);
+  }
+
+  watchProjectStream(
+    projectId: string,
+    handlers: EventStreamHandlers,
+    options?: ConnectEventStreamOptions,
+  ): EventStreamSubscription {
+    return this.client.connectEventStream(projectId, handlers, options);
+  }
+
+  getTask(projectId: string, taskId: string): Promise<Task> {
+    return this.client.getTask(projectId, taskId);
+  }
+
+  getTaskDeliverables(projectId: string, taskId: string): Promise<Deliverables> {
+    return this.client.getTaskDeliverables(projectId, taskId);
+  }
+
+  getTaskFacts(projectId: string, taskId: string): Promise<TaskFactModel> {
+    return this.client.getTaskFacts(projectId, taskId);
+  }
+
+  verifyTask(
+    projectId: string,
+    taskId: string,
+    input: VerifyTaskInput,
+    idempotencyKey: string,
+  ): Promise<VerificationRecord> {
+    return this.client.verifyTask(projectId, taskId, input, idempotencyKey);
+  }
+
+  reviewTask(
+    projectId: string,
+    taskId: string,
+    input: ReviewTaskInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.reviewTask(projectId, taskId, input, idempotencyKey);
+  }
+
+  takeTaskControl(
+    projectId: string,
+    taskId: string,
+    input: TakeControlInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.takeControl(projectId, taskId, input, idempotencyKey);
+  }
+
+  releaseTaskControl(
+    projectId: string,
+    taskId: string,
+    input: ReleaseControlInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.releaseControl(projectId, taskId, input, idempotencyKey);
+  }
+
+  requestTaskCancel(
+    projectId: string,
+    taskId: string,
+    version: number,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.requestCancelTask(projectId, taskId, version, idempotencyKey);
+  }
+
+  forceTaskCancel(
+    projectId: string,
+    taskId: string,
+    version: number,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.forceCancelTask(projectId, taskId, version, idempotencyKey);
+  }
+
+  retryTask(
+    projectId: string,
+    taskId: string,
+    version: number,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.retryTask(projectId, taskId, version, idempotencyKey);
+  }
+
+  reassignTask(
+    projectId: string,
+    taskId: string,
+    input: ReassignTaskInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.reassignTask(projectId, taskId, input, idempotencyKey);
   }
 }

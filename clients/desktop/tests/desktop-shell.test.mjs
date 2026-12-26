@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import { DesktopShell } from "../src/shell.ts";
-import { SurfaceClientError } from "../../shared/src/surface-client.ts";
+import { InMemorySecretStorage, SurfaceClientError } from "../../shared/src/surface-client.ts";
 
 function startMockServer(handler) {
   const server = http.createServer(handler);
@@ -115,6 +115,64 @@ test("DesktopShell rejects remote insecure http and surfaces HTTP errors", async
       deviceLabel: "Desktop",
     });
     await assert.rejects(() => shell.fetchAttention("proj-1"), (err) => err instanceof SurfaceClientError && err.status === 401 && err.code === "unauthorized");
+  } finally {
+    await server.close();
+  }
+});
+
+test("DesktopShell supports SecretStorageBridge, task workbench URLs, and 1-to-1 governed triage commands", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, idempotency: req.headers["idempotency-key"], body });
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ id: "t-1", project_id: "proj-1", state: "ok", version: 2, artifact_version: 1, attempt_no: 1, max_attempts: 2, passed: true }));
+  });
+
+  try {
+    const secrets = new InMemorySecretStorage();
+    secrets.setSecret("desktop-key", "desk-secret-1");
+    const shell = new DesktopShell({
+      baseUrl: server.baseUrl,
+      credentialRef: "desktop-key",
+      secretStore: secrets,
+      workspaceId: "ws-1",
+      deviceId: "desk-2",
+      deviceLabel: "Workstation",
+    });
+
+    assert.equal(
+      shell.workbenchUrl("proj-1", "task-7"),
+      `${server.baseUrl}/command-center?workspace=ws-1&project=proj-1&task=task-7`,
+    );
+    assert.throws(() => shell.workbenchUrl(undefined, "task-7"), /projectId is required/);
+    assert.equal(JSON.stringify(shell.client.describe()).includes("desk-secret-1"), false);
+
+    await shell.verifyTask("proj-1", "t-1", { version: 2, artifact_version: 1, artifact_hash: "sha256:abc" }, "idem-v");
+    await shell.reviewTask("proj-1", "t-1", { version: 2, artifact_version: 1, artifact_hash: "sha256:abc", approve: true, reason: "looks good" }, "idem-r");
+    await shell.takeTaskControl("proj-1", "t-1", { version: 3, reason: "inspect" }, "idem-tc");
+    await shell.releaseTaskControl("proj-1", "t-1", { version: 4, lease_id: "lease-1", reason: "done" }, "idem-rc");
+    await shell.requestTaskCancel("proj-1", "t-1", 5, "idem-cr");
+    await shell.forceTaskCancel("proj-1", "t-1", 6, "idem-fc");
+    await shell.retryTask("proj-1", "t-1", 7, "idem-rt");
+    await shell.reassignTask("proj-1", "t-1", { version: 8, target_actor: "mock-2", reason: "reroute" }, "idem-ra");
+
+    assert.deepEqual(
+      calls.map((c) => [c.method, c.url, c.idempotency, c.body]),
+      [
+        ["POST", "/v1/projects/proj-1/tasks/t-1/verify", "idem-v", { version: 2, artifact_version: 1, artifact_hash: "sha256:abc" }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/review", "idem-r", { version: 2, artifact_version: 1, artifact_hash: "sha256:abc", approve: true, reason: "looks good" }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/control", "idem-tc", { version: 3, reason: "inspect" }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/control/release", "idem-rc", { version: 4, lease_id: "lease-1", reason: "done" }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/cancel-request", "idem-cr", { version: 5 }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/cancel", "idem-fc", { version: 6 }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/retry", "idem-rt", { version: 7 }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/reassign", "idem-ra", { version: 8, target_actor: "mock-2", reason: "reroute" }],
+      ],
+    );
+    assert.ok(calls.every((c) => c.auth === "Bearer desk-secret-1"));
   } finally {
     await server.close();
   }

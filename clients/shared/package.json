@@ -1,0 +1,15 @@
+{
+  "name": "@openagent/command-center-surface-shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency shared /v1/ REST, HostRoutes session, secret-storage and WebSocket stream client for OpenAgent Command Center surfaces",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/shared-surface.test.mjs",
+    "typecheck": "tsc --noEmit"
+  }
+}

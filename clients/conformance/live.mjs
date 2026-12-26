@@ -1,0 +1,389 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { DesktopShell } from "../desktop/src/shell.ts";
+import { MobileShell } from "../mobile/src/shell.ts";
+import {
+  InMemorySecretStorage,
+  STREAM_POLICY_VIOLATION_CODE,
+  SurfaceClient,
+  SurfaceClientError,
+} from "../shared/src/surface-client.ts";
+
+const env = process.env;
+const bearerBaseUrl = env.CC_BEARER_BASE_URL;
+const bearerToken = env.CC_BEARER_TOKEN;
+const bearerTokenRotated = env.CC_BEARER_TOKEN_ROTATED;
+const hostBaseUrl = env.CC_HOST_BASE_URL;
+const hostOrigin = env.CC_HOST_ORIGIN;
+const hostCookie = env.CC_HOST_COOKIE;
+const hostOrg = env.CC_HOST_ORG;
+const controlUrl = env.CC_CONTROL_URL;
+const workspaceId = env.CC_WORKSPACE_ID;
+const projectId = env.CC_PROJECT_ID;
+const verifyTaskId = env.CC_VERIFY_TASK_ID;
+const verifyArtifactHash = env.CC_VERIFY_ARTIFACT_HASH;
+const controlTaskId = env.CC_CONTROL_TASK_ID;
+const retryTaskId = env.CC_RETRY_TASK_ID;
+
+assert.ok(bearerBaseUrl && bearerToken && bearerTokenRotated && hostBaseUrl && hostOrigin && hostCookie && hostOrg && controlUrl);
+
+async function controlPost(path, body = {}) {
+  const res = await fetch(`${controlUrl}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  assert.equal(res.ok, true, `control ${path} failed (${res.status}): ${text}`);
+  return text ? JSON.parse(text) : {};
+}
+
+function waitFor(predicate, label, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      if (Date.now() >= deadline) {
+        reject(new Error(`timed out waiting for ${label}`));
+        return;
+      }
+      setTimeout(check, 20);
+    };
+    check();
+  });
+}
+
+function checkNoSecretLeaks(value, secrets) {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  let leaks = 0;
+  for (const s of secrets) {
+    if (s && serialized.includes(s)) {
+      leaks += 1;
+    }
+  }
+  return leaks;
+}
+
+const allSecrets = [bearerToken, bearerTokenRotated, hostCookie];
+const results = [];
+let secretLeaks = 0;
+
+// Secret store shared by Desktop and Mobile test instances.
+const secrets = new InMemorySecretStorage();
+secrets.setSecret("bearer-tok", bearerToken);
+secrets.setSecret("host-sid", hostCookie);
+
+const desktop = new DesktopShell({
+  baseUrl: bearerBaseUrl,
+  credentialRef: "bearer-tok",
+  secretStore: secrets,
+  workspaceId,
+  deviceId: "desk-live-1",
+  deviceLabel: "Desktop Conformance",
+});
+
+const mobile = new MobileShell({
+  baseUrl: bearerBaseUrl,
+  credentialRef: "bearer-tok",
+  secretStore: secrets,
+  workspaceId,
+  deviceId: "mob-live-1",
+  deviceLabel: "Mobile Conformance",
+});
+
+// Scenario 1: Bearer device registration & delivery pointer polling.
+{
+  const boot = await desktop.bootstrap(projectId, verifyTaskId);
+  assert.equal(boot.device.platform, "desktop");
+  assert.equal(boot.workbenchUrl.includes("token="), false);
+  const mobDev = await mobile.register();
+  assert.equal(mobDev.platform, "mobile");
+
+  const deliveries = await mobile.onAppForeground(20);
+  assert.equal(deliveries.side_effects, false);
+  assert.ok(deliveries.items.some((item) => item.task_id === verifyTaskId));
+
+  secretLeaks += checkNoSecretLeaks(desktop.client.describe(), allSecrets);
+  secretLeaks += checkNoSecretLeaks(mobile.client.describe(), allSecrets);
+  secretLeaks += checkNoSecretLeaks(secrets, allSecrets);
+
+  results.push({
+    name: "bearer-device-and-delivery",
+    status: "pass",
+    detail: { delivery_count: deliveries.items.length },
+  });
+}
+
+// Scenario 2: Verifier gate (409 before VerifyTask) -> VerifyTask -> Review(approve) -> Ack.
+{
+  const deliveries = await mobile.onAppForeground(20);
+  const ptr = deliveries.items.find((item) => item.task_id === verifyTaskId);
+  assert.ok(ptr, "missing delivery pointer for verify task");
+
+  const inspected = await mobile.inspectDeliveryPointer(ptr);
+  assert.equal(inspected.task.state, "awaiting_review");
+  assert.equal(inspected.facts.side_effects, false);
+  assert.equal(inspected.facts.agent_claims.trust, "untrusted_agent_claim");
+  assert.equal(inspected.facts.objective_evidence.trust, "verified_objective_evidence");
+
+  // Approving before verification must fail closed with HTTP 409 verification_failed.
+  await assert.rejects(
+    () =>
+      mobile.reviewTask(
+        projectId,
+        verifyTaskId,
+        {
+          version: inspected.task.version,
+          artifact_version: inspected.task.artifact_version,
+          artifact_hash: verifyArtifactHash,
+          approve: true,
+          reason: "premature approve",
+        },
+        "mob-premature-review",
+      ),
+    (err) => err instanceof SurfaceClientError && err.status === 409 && err.code === "verification_failed",
+  );
+
+  const verification = await mobile.verifyTask(
+    projectId,
+    verifyTaskId,
+    {
+      version: inspected.task.version,
+      artifact_version: inspected.task.artifact_version,
+      artifact_hash: verifyArtifactHash,
+    },
+    "mob-verify-1",
+  );
+  assert.equal(verification.passed, true);
+
+  const completed = await mobile.reviewTask(
+    projectId,
+    verifyTaskId,
+    {
+      version: inspected.task.version,
+      artifact_version: inspected.task.artifact_version,
+      artifact_hash: verifyArtifactHash,
+      approve: true,
+      reason: "verified and approved",
+    },
+    "mob-review-approve",
+  );
+  assert.equal(completed.state, "completed");
+
+  const ack = await mobile.ackDeliveryPointers([ptr.id], "mob-ack-1");
+  assert.equal(ack.acknowledged, 1);
+
+  results.push({
+    name: "bearer-verifier-and-review-gate",
+    status: "pass",
+    detail: { final_state: completed.state, verified: verification.passed },
+  });
+}
+
+// Scenario 3: Single-writer human control lease blocks mock writes until explicit release.
+{
+  const before = await desktop.getTask(projectId, controlTaskId);
+  assert.equal(before.state, "running");
+
+  const taken = await desktop.takeTaskControl(
+    projectId,
+    controlTaskId,
+    { version: before.version, reason: "human inspection" },
+    "desk-take-control",
+  );
+  assert.equal(taken.state, "handoff");
+  assert.ok(taken.control_lease_id);
+
+  // Confirm Go store rejects mock SubmitResult while human holds session control lease.
+  const mockAttempt = await controlPost("/assert-mock-blocked");
+  assert.equal(mockAttempt.blocked, true);
+
+  const released = await desktop.releaseTaskControl(
+    projectId,
+    controlTaskId,
+    { version: taken.version, lease_id: taken.control_lease_id, reason: "resume" },
+    "desk-release-control",
+  );
+  assert.equal(released.state, "running");
+
+  results.push({
+    name: "bearer-single-writer-control-lease",
+    status: "pass",
+    detail: { mock_blocked: mockAttempt.blocked, restored_state: released.state },
+  });
+}
+
+// Scenario 4: Idempotent retry on failed_retryable task transitions back to ready.
+{
+  const before = await mobile.getTask(projectId, retryTaskId);
+  assert.equal(before.state, "failed_retryable");
+  const retried = await mobile.retryTask(projectId, retryTaskId, before.version, "mob-retry-1");
+  assert.equal(retried.state, "ready");
+  assert.equal(retried.version > before.version, true);
+
+  results.push({
+    name: "bearer-retry-idempotent-task",
+    status: "pass",
+    detail: { new_state: retried.state, new_version: retried.version },
+  });
+}
+
+// Scenario 5: Live Gorilla WebSocket /stream reconnect with rotated secret and event_id dedup.
+{
+  const socketsSeen = [];
+  const events = [];
+  const reconnects = [];
+  let readyCount = 0;
+
+  const sub = desktop.watchProjectStream(
+    projectId,
+    {
+      onReady: () => {
+        readyCount += 1;
+      },
+      onEvent: (ev) => {
+        events.push(ev);
+      },
+      onReconnectScheduled: (info) => {
+        reconnects.push(info);
+      },
+    },
+    {
+      after: 0,
+      baseRetryDelayMs: 25,
+      readyTimeoutMs: 5000,
+      idleTimeoutMs: 15000,
+      webSocketFactory: (url, headers) => {
+        const ws = new WebSocket(url, { headers });
+        socketsSeen.push(ws);
+        return ws;
+      },
+    },
+  );
+
+  await waitFor(() => readyCount >= 1 && events.length >= 1, "initial WS ready and events");
+  const cursorBeforeDrop = sub.cursor;
+  assert.ok(cursorBeforeDrop >= 1);
+
+  // Rotate token in SecretStorageBridge and force-drop the first socket using a valid client-side close code (3000-4999).
+  await desktop.client.rotateStoredSecret(bearerTokenRotated);
+  socketsSeen[0].close(4000, "simulated drop");
+
+  await waitFor(() => readyCount >= 2 && reconnects.length >= 1, "WS reconnect after drop");
+  assert.equal(reconnects[0].cursor, cursorBeforeDrop);
+
+  // Trigger a new message event after reconnect.
+  const sent = await controlPost("/append-event", { text: "post-reconnect-event" });
+  await waitFor(() => events.some((ev) => ev.type === "message.sent"), "post-reconnect message event");
+
+  const uniqueIds = new Set(events.map((ev) => ev.event_id));
+  assert.equal(uniqueIds.size, events.length, "duplicate event_id delivered across reconnect");
+  sub.close();
+
+  results.push({
+    name: "bearer-ws-stream-reconnect-and-dedup",
+    status: "pass",
+    detail: { events_received: events.length, reconnects: reconnects.length, message_id: sent.message_id },
+  });
+}
+
+// Scenario 6: NewHostHTTPHandler session mode + live WS revocation (1008 halts reconnect).
+{
+  const hostClient = new SurfaceClient({
+    baseUrl: hostBaseUrl,
+    authMode: "session",
+    sessionCookieRef: "host-sid",
+    secretStore: secrets,
+    organizationId: hostOrg,
+    origin: hostOrigin,
+    workspaceId,
+    deviceId: "desk-host-1",
+    platform: "desktop",
+  });
+
+  const me = await hostClient.getMe();
+  assert.equal(me.organization_id, hostOrg);
+  const workspaces = await hostClient.listWorkspaces();
+  assert.ok(workspaces.some((w) => w.id === workspaceId));
+  const notifications = await hostClient.listNotifications({ limit: 10 });
+  assert.equal(notifications.workspace_id, workspaceId);
+  const pref = await hostClient.updateNotificationPreference(
+    projectId,
+    { mode: "requests", version: 0 },
+    "host-pref-1",
+  );
+  assert.equal(pref.mode, "requests");
+
+  const taskBefore = await hostClient.getTask(projectId, controlTaskId);
+  const hostTaken = await hostClient.takeControl(
+    projectId,
+    controlTaskId,
+    { version: taskBefore.version, reason: "host session takeover" },
+    "host-tc-1",
+  );
+  assert.equal(hostTaken.state, "handoff");
+  const hostReleased = await hostClient.releaseControl(
+    projectId,
+    controlTaskId,
+    { version: hostTaken.version, lease_id: hostTaken.control_lease_id, reason: "host release" },
+    "host-rc-1",
+  );
+  assert.equal(hostReleased.state, "running");
+
+  let hostReady = false;
+  let revokedInfo = null;
+  let hostReconnects = 0;
+
+  const hostSub = hostClient.connectEventStream(
+    projectId,
+    {
+      onReady: () => {
+        hostReady = true;
+      },
+      onAuthRevoked: (info) => {
+        revokedInfo = info;
+      },
+      onReconnectScheduled: () => {
+        hostReconnects += 1;
+      },
+    },
+    {
+      after: 0,
+      baseRetryDelayMs: 25,
+      readyTimeoutMs: 5000,
+      idleTimeoutMs: 15000,
+    },
+  );
+
+  await waitFor(() => hostReady, "host WS ready");
+  await controlPost("/revoke-host-member");
+  await waitFor(() => revokedInfo !== null, "host WS revocation close");
+  assert.equal(revokedInfo.code, STREAM_POLICY_VIOLATION_CODE);
+
+  // Allow enough time to prove no reconnect attempt is scheduled after 1008.
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(hostReconnects, 0);
+  hostSub.close();
+
+  secretLeaks += checkNoSecretLeaks(hostClient.describe(), allSecrets);
+
+  results.push({
+    name: "host-session-routes-and-ws-revocation",
+    status: "pass",
+    detail: { revoked_code: revokedInfo.code, reconnects_after_revoke: hostReconnects },
+  });
+}
+
+console.log(
+  JSON.stringify({
+    suite: "clients-surface-loopback/v1",
+    side_effects_respected: true,
+    secret_leaks: secretLeaks,
+    results,
+  }),
+);
