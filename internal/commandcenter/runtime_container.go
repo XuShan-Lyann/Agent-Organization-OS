@@ -224,21 +224,47 @@ func (s *Store) confirmContainerTermination(ctx context.Context, execution Execu
 	defer os.RemoveAll(tmpHome)
 	_ = os.MkdirAll(filepath.Join(tmpHome, "tmp"), 0o700)
 	env := isolatedEnvironment(tmpHome)
-	runOCI := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, rt.Binary, args...)
+	// Confirmation must not inherit a tight request/read deadline that would
+	// expire mid-check or right before persisting the confirmed fence, nor run
+	// unboundedly. Bound the whole probe and each CLI call independently.
+	confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancelConfirm()
+	type ociResult struct {
+		stdout     string
+		stderr     string
+		err        error
+		callCtxErr error
+	}
+	runOCI := func(args ...string) ociResult {
+		callCtx, cancelCall := context.WithTimeout(confirmCtx, 5*time.Second)
+		defer cancelCall()
+		cmd := exec.CommandContext(callCtx, rt.Binary, args...)
 		cmd.Env = env
 		cmd.WaitDelay = 2 * time.Second
-		out, err := cmd.Output()
-		return string(out), err
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		runErr := cmd.Run()
+		return ociResult{stdout: stdout.String(), stderr: stderr.String(), err: runErr, callCtxErr: callCtx.Err()}
 	}
-	_, _ = runOCI("rm", "-f", containerName)
-	psOut, err := runOCI("ps", "-a", "--filter", "name="+containerName, "--format", "{{.Names}}")
-	if err != nil || ctx.Err() != nil || strings.TrimSpace(psOut) != "" {
+	// rm -f may exit non-zero when the container is already gone; absence is
+	// established by ps plus an explicit container-not-found inspect error below.
+	_ = runOCI("rm", "-f", containerName)
+	ps := runOCI("ps", "-a", "--filter", "name="+containerName, "--format", "{{.Names}}")
+	if ps.err != nil || ps.callCtxErr != nil || confirmCtx.Err() != nil || strings.TrimSpace(ps.stdout) != "" {
 		return false
 	}
-	_, inspectErr := runOCI("inspect", "--type", "container", containerName)
-	if inspectErr == nil || ctx.Err() != nil {
+	ins := runOCI("inspect", "--type", "container", containerName)
+	if ins.err == nil || ins.callCtxErr != nil || confirmCtx.Err() != nil {
 		return false
 	}
-	return true
+	// A bare non-zero exit is ambiguous: daemon/socket failure, permission
+	// denial, and timeouts all exit non-zero too. Release the fence only when
+	// the runtime explicitly reports that this container object does not exist.
+	return containerInspectNotFound(ins.stderr)
+}
+
+func containerInspectNotFound(stderr string) bool {
+	text := strings.ToLower(stderr)
+	return strings.Contains(text, "no such container") || strings.Contains(text, "no such object")
 }

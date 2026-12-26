@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -393,6 +394,12 @@ func (s *Store) Execute(ctx context.Context, p Principal, key, project, task str
 		return Execution{}, err
 	}
 	started, err := s.beginExecution(ctx, p, key, fingerprint, project, task, request)
+	if err != nil && errors.Is(err, ErrBusy) && s.reconcileLocalNonContainerTerminations(ctx, p.TenantID, project, task) > 0 {
+		// A prior non-container local execution may have exited after cancel or
+		// server crash before persisting termination_confirmed. Reconcile only
+		// runs for executions whose OS lifetime lock is provably released.
+		started, err = s.beginExecution(ctx, p, key, fingerprint, project, task, request)
+	}
 	if err != nil {
 		return Execution{}, err
 	}
@@ -637,7 +644,20 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	if err := s.event(ctx, tx, p, project, task, "task.execution_started", t.State, t.Version); err != nil {
 		return executionStart{}, err
 	}
+	var lifetimePath string
+	if plan.kind == AdapterLocal && !localExecutionUsesContainer(plan.local) && s.lifetimeDir != "" {
+		// Create the lock file before the execution row becomes visible. The
+		// runner must acquire this exact inode before starting the child, and
+		// recovery must never confirm rows whose lock file is absent.
+		lifetimePath, err = s.prepareLocalLifetimeLock(id)
+		if err != nil {
+			return executionStart{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
+		if lifetimePath != "" {
+			_ = os.Remove(lifetimePath)
+		}
 		return executionStart{}, err
 	}
 	handoff = true
@@ -763,6 +783,9 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 	if err := tx.Commit(); err != nil {
 		return Execution{}, err
 	}
+	if started.Plan.kind == AdapterLocal && !localExecutionUsesContainer(started.Plan.local) && !final.TerminationUnconfirmed {
+		_ = os.Remove(s.localLifetimeLockPath(final.ID))
+	}
 	return final, nil
 }
 
@@ -872,14 +895,38 @@ func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, 
 	confirmed := false
 	switch {
 	case adapter.Kind == AdapterRemote:
-		confirmed = s.confirmRemoteTermination(readCtx, p.TenantID, execution, adapter)
-	case !wasRunning && adapter.Kind == AdapterLocal && adapter.Local != nil && adapter.Local.Isolation != nil && adapter.Local.Isolation.Mode == IsolationContainer:
-		confirmed = s.confirmContainerTermination(readCtx, execution, adapter)
-	case !wasRunning && adapter.Kind == AdapterSSH && adapter.SSH != nil:
-		confirmed = s.confirmSSHTermination(readCtx, p.TenantID, execution, adapter)
+		confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		confirmed = s.confirmRemoteTermination(confirmCtx, p.TenantID, execution, adapter)
+		cancelConfirm()
+	case adapter.Kind == AdapterLocal && adapter.Local != nil && localExecutionUsesContainer(adapter.Local):
+		if !wasRunning {
+			confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			confirmed = s.confirmContainerTermination(confirmCtx, execution, adapter)
+			cancelConfirm()
+		}
+	case adapter.Kind == AdapterLocal && adapter.Local != nil:
+		// Non-container local termination is proven by the OS lifetime lock,
+		// regardless of whether the runner was seen by this Store.
+		confirmed = s.confirmLocalNonContainerTermination(ctx, p.TenantID, execution.ID)
+	case adapter.Kind == AdapterSSH && adapter.SSH != nil:
+		if execution.State == ExecutionFailed && execution.ExitCode > 0 {
+			// Positive exit status comes only from *ssh.ExitError: the remote
+			// command exited. Do not depend on surviving pidfile/nonces left by
+			// normal cleanup to re-confirm an already-exited remote process.
+			confirmed = true
+		} else if !wasRunning {
+			confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			confirmed = s.confirmSSHTermination(confirmCtx, p.TenantID, execution, adapter)
+			cancelConfirm()
+		}
 	}
 	if confirmed {
-		if _, err := s.db.ExecContext(readCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning); err != nil {
+		// Use a fresh detached budget so a near-expired read/confirm context
+		// cannot roll back a proven termination confirmation.
+		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, err := s.db.ExecContext(writeCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning)
+		cancelWrite()
+		if err != nil {
 			return Execution{}, err
 		}
 		execution.TerminationUnconfirmed = false

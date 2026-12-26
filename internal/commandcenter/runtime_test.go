@@ -389,11 +389,35 @@ func TestAdapterHealthFailsWhenProgramRemoved(t *testing.T) {
 	}
 }
 
+// symlinkForTest creates a symlink and guarantees the link itself is unlinked
+// before TempDir cleanup. On Windows CreateSymbolicLinkW can leave a reparse
+// entry behind even when it fails with a privilege error; removing only the
+// link with non-recursive os.Remove avoids RemoveAll following a half-created
+// directory symlink into its target (or a filesystem root).
+func symlinkForTest(t *testing.T, oldname, newname string) error {
+	t.Helper()
+	t.Cleanup(func() { _ = os.Remove(newname) })
+	err := os.Symlink(oldname, newname)
+	if err != nil {
+		_ = os.Remove(newname)
+	}
+	return err
+}
+
 func TestAdapterRejectsSymlinkedRootAndEscapingProgram(t *testing.T) {
 	s := setup(t)
 	root := t.TempDir()
+	// The target must be an actual volume root: the security rule under test is
+	// that a symlink resolving to a filesystem/volume root (not just lexical root)
+	// is rejected. symlinkForTest registers its non-recursive os.Remove cleanup
+	// after root's TempDir cleanup, so LIFO unlink runs strictly before RemoveAll
+	// and a failed CreateSymbolicLinkW half-link is also removed immediately.
+	volumeRoot := string(filepath.Separator)
+	if vol := filepath.VolumeName(root); vol != "" {
+		volumeRoot = vol + string(filepath.Separator)
+	}
 	link := filepath.Join(root, "root-link")
-	if err := os.Symlink(string(filepath.Separator), link); err != nil {
+	if err := symlinkForTest(t, volumeRoot, link); err != nil {
 		t.Logf("symlink unavailable: %v", err)
 	} else {
 		_, err := s.RegisterAdapter(ctx, operator, "adapter-root-link", DefaultWorkspace, NewAdapter{
@@ -411,7 +435,7 @@ func TestAdapterRejectsSymlinkedRootAndEscapingProgram(t *testing.T) {
 	realProgram := filepath.Join(realRoot, "helper"+executableSuffix())
 	copyFile(t, helperProgram(t), realProgram)
 	rootLink := filepath.Join(t.TempDir(), "root-link")
-	if err := os.Symlink(realRoot, rootLink); err != nil {
+	if err := symlinkForTest(t, realRoot, rootLink); err != nil {
 		t.Logf("directory symlink unavailable: %v", err)
 	} else {
 		linked, err := s.RegisterAdapter(ctx, operator, "adapter-root-symlink", DefaultWorkspace, NewAdapter{
@@ -433,7 +457,7 @@ func TestAdapterRejectsSymlinkedRootAndEscapingProgram(t *testing.T) {
 	copyFile(t, helperProgram(t), outside)
 	workspace := t.TempDir()
 	inside := filepath.Join(workspace, "helper"+executableSuffix())
-	if err := os.Symlink(outside, inside); err != nil {
+	if err := symlinkForTest(t, outside, inside); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	adapter, err := s.RegisterAdapter(ctx, operator, "adapter-escape", DefaultWorkspace, NewAdapter{

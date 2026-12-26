@@ -61,10 +61,20 @@ func (s *Store) runPlan(ctx context.Context, scope SecretScope, id string, plan 
 	return s.runPlanWithLifecycle(ctx, scope, id, plan, argv, timeout, maxOutput, true)
 }
 
-func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64) executionOutcome {
+func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64, durable bool) executionOutcome {
 	switch plan.kind {
 	case AdapterLocal:
-		return runLocalWithExecution(runCtx, id, plan.local, argv, maxOutput, s.secretsDir(), s.containerRuntimeConfig(), plan.network)
+		var guard *localLifetimeGuard
+		if durable && id != "" && s.lifetimeDir != "" && !localExecutionUsesContainer(plan.local) {
+			guard = &localLifetimeGuard{
+				path: s.localLifetimeLockPath(id),
+				beforeStart: func() bool {
+					state, err := s.durableExecutionState(context.WithoutCancel(runCtx), id)
+					return err == nil && state == ExecutionRunning
+				},
+			}
+		}
+		return runLocalWithExecution(runCtx, id, plan.local, argv, maxOutput, s.secretsDir(), s.containerRuntimeConfig(), plan.network, guard)
 	case AdapterSSH:
 		return s.runSSH(runCtx, scope, id, plan.ssh, plan.credentialRef, argv, maxOutput)
 	case AdapterRemote:
@@ -142,7 +152,7 @@ func (s *Store) runTrackedPlan(ctx context.Context, scope SecretScope, id string
 				<-watcherDone
 			}()
 		}
-		return s.dispatchPlan(runCtx, scope, id, plan, argv, maxOutput)
+		return s.dispatchPlan(runCtx, scope, id, plan, argv, maxOutput, durable)
 	})
 	outcome.Duration = time.Since(started)
 	// Redact before the outcome crosses into the durable store or any API
@@ -460,10 +470,10 @@ func runLocalWithSecrets(ctx context.Context, cfg *LocalAdapterConfig, argv []st
 }
 
 func runLocalWithOptions(ctx context.Context, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool) executionOutcome {
-	return runLocalWithExecution(ctx, "", cfg, argv, maxOutput, secretsDir, containerRT, allowNetwork)
+	return runLocalWithExecution(ctx, "", cfg, argv, maxOutput, secretsDir, containerRT, allowNetwork, nil)
 }
 
-func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool) executionOutcome {
+func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAdapterConfig, argv []string, maxOutput int64, secretsDir string, containerRT *ContainerRuntimeConfig, allowNetwork bool, guard *localLifetimeGuard) executionOutcome {
 	if isDeniedCredentialPath(cfg.Root, secretsDir, cfg.RuntimeHome) {
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "workspace root is denied"}
 	}
@@ -488,7 +498,7 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 	}
 	var command *exec.Cmd
 	var containerName string
-	containerized := cfg.Isolation != nil && cfg.Isolation.Mode == IsolationContainer
+	containerized := localExecutionUsesContainer(cfg)
 	if containerized {
 		if containerRT == nil {
 			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: ErrUnsupported.Error()}
@@ -516,6 +526,41 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 	prepareProcessTree(command, cfg.MemoryLimitBytes, cfg.CpuRatePercent)
 	tree := newProcessTree(cfg.MemoryLimitBytes, cfg.CpuRatePercent)
 	command.Cancel = tree.kill
+
+	// Hold the OS lifetime lock before starting a durable non-container child.
+	// On Unix the child inherits this descriptor; on Windows the child is held
+	// suspended until attached to its KILL_ON_JOB_CLOSE Job Object and this
+	// process holds LockFileEx until after Wait and job release.
+	var lifetimeFile *os.File
+	if !containerized && guard != nil {
+		f, err := os.OpenFile(guard.path, os.O_RDWR, 0)
+		if err != nil {
+			tree.release()
+			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "execution lifetime lock unavailable: " + boundedError(err)}
+		}
+		locked, err := tryLockLifetimeFile(f)
+		if err != nil || !locked {
+			closeLifetimeLockFile(f)
+			tree.release()
+			msg := "execution lifetime lock is already held by another runner"
+			if err != nil {
+				msg = "execution lifetime lock failed: " + boundedError(err)
+			}
+			return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: msg}
+		}
+		lifetimeFile = f
+		// Re-check durable state while holding the exclusive lock so a cancel
+		// that committed before lock acquisition always prevents process start.
+		if guard.beforeStart != nil && !guard.beforeStart() {
+			closeLifetimeLockFile(lifetimeFile)
+			lifetimeFile = nil
+			tree.release()
+			return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: "execution cancelled before process start"}
+		}
+		command.ExtraFiles = lifetimeLockExtraFiles(lifetimeFile)
+	}
+	defer closeLifetimeLockFile(lifetimeFile)
+
 	if err := command.Start(); err != nil {
 		tree.release()
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err)}
@@ -533,6 +578,18 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 	}
 	runErr := command.Wait()
 	tree.release()
+
+	lifetimeTreeGone := true
+	if lifetimeFile != nil {
+		// Close only the parent's descriptor (never LOCK_UN on Unix, which
+		// would release child-inherited descriptors too) and then probe the
+		// lock with a fresh handle: the lock is free only once every process
+		// holding the inherited/open description has exited.
+		closeLifetimeLockFile(lifetimeFile)
+		lifetimeFile = nil
+		lifetimeTreeGone = waitForLifetimeLockReleased(guard.path, 2*time.Second)
+	}
+
 	// A canceled host CLI can leave the container daemon running its workload.
 	// Only an ordinary attached exit can confirm termination after start.
 	outcome := executionOutcome{
@@ -557,6 +614,14 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 		outcome.ExitCode = -1
 		outcome.Error = boundedError(runErr)
 		outcome.TerminationUnknown = containerized
+	}
+	if !containerized && !lifetimeTreeGone {
+		// A surviving descendant still holds the inherited lifetime lock;
+		// keep the fence up until a later lock-based check proves it exited.
+		outcome.TerminationUnknown = true
+		if outcome.Error == "" {
+			outcome.Error = "local process tree still holds execution lifetime lock after exit"
+		}
 	}
 	if containerized && outcome.TerminationUnknown {
 		cleanupContainerExecution(containerRT.Binary, runtimeHome, containerName)

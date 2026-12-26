@@ -53,6 +53,29 @@ CREATE INDEX IF NOT EXISTS cc_execution_by_id ON cc_execution(id)`)
 	return err
 }
 
+// migrateExecutionTerminationV37 repairs databases already stamped v36 whose
+// historical SSH executions failed with an explicit positive remote exit code.
+// runSSH only assigns exit_code>0 from *ssh.ExitError (ExitStatus), which proves
+// the remote command exited; transport loss, signals, and local cancellation
+// record exit_code=-1 and intentionally remain unconfirmed until reconfirmed.
+func migrateExecutionTerminationV37(tx *sql.Tx) error {
+	present, err := tableExists(tx, "cc_execution")
+	if err != nil || !present {
+		return err
+	}
+	hasCol, err := tableHasColumn(tx, "cc_execution", "termination_confirmed")
+	if err != nil || !hasCol {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE cc_execution AS e SET termination_confirmed=1
+WHERE e.termination_confirmed=0 AND e.state=? AND COALESCE(e.exit_code,0)>0 AND EXISTS (
+  SELECT 1 FROM cc_adapter a
+  WHERE a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id
+    AND a.id=e.adapter_id AND a.kind='ssh'
+)`, ExecutionFailed)
+	return err
+}
+
 // A cancellation issued by a different Store only updates the database. The
 // owning runner also observes that update so it can stop and settle its work.
 func (s *Store) watchExecutionCancellation(ctx context.Context, id string, cancel context.CancelCauseFunc) {

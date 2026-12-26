@@ -660,6 +660,17 @@ func main() {
 			fmt.Println("[{}]")
 			return
 		}
+		cname := os.Args[len(os.Args)-1]
+		switch mode {
+		case "inspect-daemon-down":
+			fmt.Fprintln(os.Stderr, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+		case "inspect-permission-denied":
+			fmt.Fprintln(os.Stderr, "permission denied while trying to connect to the Docker daemon socket")
+		case "inspect-silent-failure":
+			// Non-zero exit with empty stderr: ambiguous failure, never confirm.
+		default:
+			fmt.Fprintf(os.Stderr, "Error: No such container: %s\n", cname)
+		}
 		os.Exit(1)
 	default:
 		os.Exit(2)
@@ -717,7 +728,7 @@ func TestContainerCancelExecutionReconfirmsTerminationAndUnblocksTask(t *testing
 	_, err := s.Execute(ctx, mock, "exec-blocked", "demo", running.ID, executionRequest(running, adp, prog, "ok"))
 	requireError(t, err, ErrBusy)
 
-	for _, mode := range []string{"daemon-down", "still-present", "spoof-ok"} {
+	for _, mode := range []string{"daemon-down", "still-present", "spoof-ok", "inspect-daemon-down", "inspect-permission-denied", "inspect-silent-failure"} {
 		if err := os.WriteFile(modeFile, []byte(mode), 0o600); err != nil {
 			t.Fatal(err)
 		}

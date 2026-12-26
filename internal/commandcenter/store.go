@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,9 @@ type Store struct {
 	// containerRuntime optionally configures a host-verified OCI CLI
 	// (docker/podman) for IsolationContainer local adapters.
 	containerRuntime *ContainerRuntimeConfig
+	// lifetimeDir stores per-execution OS lifetime lock files for durable
+	// non-container local executions so orphaned runs can be confirmed safely.
+	lifetimeDir string
 	// mu guards in-process executions only. Event readers have a separate
 	// bounded, process-local admission/wakeup registry.
 	mu      sync.Mutex
@@ -109,7 +113,11 @@ func OpenWithSecrets(path string, secrets SecretResolver) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, now: time.Now, secrets: secrets, running: make(map[string]*runningExecution), adapterRunning: make(map[string]int), adapterWaiters: make(map[string]int), adapterMetrics: make(map[string]*adapterMetric), queueChanged: make(map[string]chan struct{}), subRunning: make(map[string]int), subWaiters: make(map[string]int), subChanged: make(map[string]chan struct{}), done: make(chan struct{})}, nil
+	lifetimeDir := ""
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		lifetimeDir = filepath.Join(filepath.Dir(path), "cc-lifetime-locks")
+	}
+	return &Store{db: db, now: time.Now, secrets: secrets, lifetimeDir: lifetimeDir, running: make(map[string]*runningExecution), adapterRunning: make(map[string]int), adapterWaiters: make(map[string]int), adapterMetrics: make(map[string]*adapterMetric), queueChanged: make(map[string]chan struct{}), subRunning: make(map[string]int), subWaiters: make(map[string]int), subChanged: make(map[string]chan struct{}), done: make(chan struct{})}, nil
 }
 
 func migrate(db *sql.DB) error {
@@ -490,6 +498,11 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 36 {
 		if err := migrateExecutionTermination(tx); err != nil {
+			return err
+		}
+	}
+	if version < 37 {
+		if err := migrateExecutionTerminationV37(tx); err != nil {
 			return err
 		}
 	}
