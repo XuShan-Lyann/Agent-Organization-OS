@@ -63,6 +63,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
+          check-latest: true
       - name: Build the governed surfaces the SDKs call
         run: go build ./...
       - name: Verify Go Adapter SDK external module consumption

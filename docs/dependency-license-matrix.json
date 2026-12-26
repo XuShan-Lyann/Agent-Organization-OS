@@ -685,7 +685,7 @@
     },
     {
       "path": "github.com/gobwas/ws",
-      "version": "v1.5.0",
+      "version": "v1.6.1",
       "license": "MIT",
       "license_files": [
         "LICENSE"
@@ -1635,7 +1635,7 @@
     },
     {
       "path": "golang.org/x/crypto",
-      "version": "v0.58.1-0.20261009181718-2f1f834330b2",
+      "version": "v0.61.0",
       "license": "BSD-3-Clause",
       "license_files": [
         "LICENSE"
@@ -1655,7 +1655,7 @@
     },
     {
       "path": "golang.org/x/net",
-      "version": "v0.62.0",
+      "version": "v0.65.0",
       "license": "BSD-3-Clause",
       "license_files": [
         "LICENSE"
@@ -1675,7 +1675,7 @@
     },
     {
       "path": "golang.org/x/sync",
-      "version": "v0.24.0",
+      "version": "v0.25.0",
       "license": "BSD-3-Clause",
       "license_files": [
         "LICENSE"
@@ -1685,7 +1685,7 @@
     },
     {
       "path": "golang.org/x/sys",
-      "version": "v0.49.0",
+      "version": "v0.51.0",
       "license": "BSD-3-Clause",
       "license_files": [
         "LICENSE"
@@ -1695,7 +1695,7 @@
     },
     {
       "path": "golang.org/x/text",
-      "version": "v0.43.0",
+      "version": "v0.45.0",
       "license": "BSD-3-Clause",
       "license_files": [
         "LICENSE"

@@ -86,7 +86,7 @@ An `UNKNOWN` license or a missing license file blocks a release review until a h
 | `github.com/go-logr/stdr` | v1.2.2 | Apache-2.0 | LICENSE | no | no |
 | `github.com/go-sql-driver/mysql` | v1.6.0 | MPL-2.0 | LICENSE | no | yes |
 | `github.com/gobwas/httphead` | v0.1.0 | MIT | LICENSE | no | no |
-| `github.com/gobwas/ws` | v1.5.0 | MIT | LICENSE | no | no |
+| `github.com/gobwas/ws` | v1.6.1 | MIT | LICENSE | no | no |
 | `github.com/golang-jwt/jwt/v4` | v4.5.2 | MIT | LICENSE | no | no |
 | `github.com/golang-sql/civil` | v0.0.0-20190719163853-cb61b32ac6fe | Apache-2.0 | LICENSE | no | no |
 | `github.com/golang/groupcache` | v0.0.0-20241129210726-2c02b8208cf8 | Apache-2.0 | LICENSE | no | no |
@@ -180,13 +180,13 @@ An `UNKNOWN` license or a missing license file blocks a release review until a h
 | `go.opentelemetry.io/otel/metric` | v1.47.0 | Apache-2.0 OR BSD-3-Clause | LICENSE | no | no |
 | `go.opentelemetry.io/otel/trace` | v1.47.0 | Apache-2.0 OR BSD-3-Clause | LICENSE | no | no |
 | `go.uber.org/mock` | v0.4.0 | Apache-2.0 | LICENSE | no | no |
-| `golang.org/x/crypto` | v0.58.1-0.20261009181718-2f1f834330b2 | BSD-3-Clause | LICENSE | no | yes |
+| `golang.org/x/crypto` | v0.61.0 | BSD-3-Clause | LICENSE | no | yes |
 | `golang.org/x/image` | v0.45.0 | BSD-3-Clause | LICENSE | no | yes |
-| `golang.org/x/net` | v0.62.0 | BSD-3-Clause | LICENSE | no | yes |
+| `golang.org/x/net` | v0.65.0 | BSD-3-Clause | LICENSE | no | yes |
 | `golang.org/x/oauth2` | v0.36.0 | BSD-3-Clause | LICENSE | no | yes |
-| `golang.org/x/sync` | v0.24.0 | BSD-3-Clause | LICENSE | no | yes |
-| `golang.org/x/sys` | v0.49.0 | BSD-3-Clause | LICENSE | no | yes |
-| `golang.org/x/text` | v0.43.0 | BSD-3-Clause | LICENSE | no | yes |
+| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause | LICENSE | no | yes |
+| `golang.org/x/sys` | v0.51.0 | BSD-3-Clause | LICENSE | no | yes |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause | LICENSE | no | yes |
 | `golang.org/x/time` | v0.14.0 | BSD-3-Clause | LICENSE | no | no |
 | `google.golang.org/genai` | v1.10.0 | Apache-2.0 | LICENSE | no | yes |
 | `google.golang.org/genproto/googleapis/rpc` | v0.0.0-20260526163538-3dc84a4a5aaa | Apache-2.0 | LICENSE | no | no |
