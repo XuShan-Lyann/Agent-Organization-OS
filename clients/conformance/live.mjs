@@ -379,6 +379,74 @@ const mobile = new MobileShell({
   });
 }
 
+// Scenario 7: DesktopShell.fromProfile, FR-005 IDEWorkspace, openDeliveryPointer, and live attention watcher.
+{
+  const navigated = [];
+  const notified = [];
+  const streamStates = [];
+  const desktopFromProfile = DesktopShell.fromProfile(
+    {
+      id: "profile-live-1",
+      label: "Loopback Desktop",
+      baseUrl: bearerBaseUrl,
+      workspaceId,
+      authMode: "bearer",
+      credentialRef: "bearer-tok",
+      deviceId: "desk-live-profile",
+      deviceLabel: "Desktop Profile Conformance",
+      defaultProjectId: projectId,
+    },
+    secrets,
+    {
+      navigateWebView: (url) => {
+        navigated.push(url);
+      },
+      notifyPointer: (ptr) => {
+        notified.push(ptr);
+      },
+      onStreamStateChange: (state) => {
+        streamStates.push(state);
+      },
+    },
+  );
+
+  await desktopFromProfile.bootstrap(projectId, controlTaskId);
+  const ide = await desktopFromProfile.getIDEWorkspace(projectId, controlTaskId);
+  assert.equal(ide.protocol_version, "1.0");
+  assert.equal(ide.side_effects, false);
+  assert.equal(ide.task_id, controlTaskId);
+
+  const opened = await desktopFromProfile.openDeliveryPointer({
+    id: "ptr-live-control",
+    path: `/projects/${projectId}/tasks/${controlTaskId}`,
+  });
+  assert.equal(opened.url, `${bearerBaseUrl}/command-center?project=${projectId}&task=${controlTaskId}`);
+  assert.ok(navigated.includes(opened.url));
+
+  const watcher = desktopFromProfile.startLiveAttentionWatcher(projectId, {
+    after: 0,
+    pollLimit: 10,
+    baseRetryDelayMs: 25,
+    readyTimeoutMs: 5000,
+    idleTimeoutMs: 15000,
+  });
+
+  await waitFor(() => watcher.state === "ready", "desktop live attention watcher ready");
+  await controlPost("/append-event", { key: "msg-desktop-live-attention", text: "desktop-live-attention-event" });
+  await waitFor(() => watcher.cursor > 0, "desktop live attention cursor advance");
+  watcher.close();
+  assert.ok(streamStates.includes("ready"));
+  assert.equal(watcher.state, "closed");
+
+  secretLeaks += checkNoSecretLeaks(desktopFromProfile.client.describe(), allSecrets);
+
+  results.push({
+    name: "desktop-profile-ide-workspace-and-live-attention",
+    status: "pass",
+    detail: { ide_side_effects: ide.side_effects, navigated_count: navigated.length, notified_count: notified.length },
+  });
+}
+
 console.log(
   JSON.stringify({
     suite: "clients-surface-loopback/v1",

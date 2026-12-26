@@ -387,6 +387,9 @@ test("SDK CI runs both language clients against the isolated Go loopback fixture
   assert.match(go, /^      - uses: actions\/setup-node@v4\n        with:\n          node-version: 22$/m);
   assert.match(go, /^      - uses: actions\/setup-python@v5\n        with:\n          python-version: "3\.12"$/m);
   assert.match(go, /^      - name: Verify both client SDKs against isolated loopback handlers\n        run: \|\n          go test \.\/sdk\/conformance\/runner -tags skipCi -count=1 -timeout 2m\n          go run \.\/sdk\/conformance\/runner$/m);
+  assert.match(go, /^      - name: Verify surface clients and desktop host against isolated loopback handlers\n        run: \|\n          go test \.\/clients\/conformance -tags skipCi -count=1 -timeout 2m\n          go test \.\/clients\/conformance -count=1 -timeout 2m\n          go test \.\/cmd\/cc-desktop -count=1 -timeout 2m$/m);
+  const ts = ciJobBlock(readCIWorkflow("sdk-conformance.yml"), "typescript");
+  assert.match(ts, /^      - name: Run shared, desktop and mobile surface client tests and type check\n        run: \|\n          for dir in clients\/shared clients\/desktop clients\/mobile; do\n            npm --prefix "\$dir" test\n            npx --yes --package typescript@5\.7\.2 -c "npm --prefix \$dir run typecheck"\n          done$/m);
   assert.doesNotMatch(go, /continue-on-error:|if: false/);
 });
 
@@ -402,9 +405,9 @@ const releaseJobSteps = {
     "Go-Linter": ["Sync vendor tree", "golangci-lint"],
   },
   sdk: {
-    typescript: ["Run unit tests and type check"],
+    typescript: ["Run unit tests and type check", "Run shared, desktop and mobile surface client tests and type check"],
     python: ["Set up minimum supported Python", "Run minimum version unit tests", "Run unit tests", "Prepare declared wheel build backend", "Verify offline wheel installation"],
-    "go-contract": ["Build the governed surfaces the SDKs call", "Verify Go Adapter SDK external module consumption", "Verify both client SDKs against isolated loopback handlers"],
+    "go-contract": ["Build the governed surfaces the SDKs call", "Verify Go Adapter SDK external module consumption", "Verify both client SDKs against isolated loopback handlers", "Verify surface clients and desktop host against isolated loopback handlers"],
   },
   browser: {
     "rendered-viewports": ["Require an installed Chromium-family browser", "Install locked frontend dependencies", "Verify fail-closed acceptance evidence parser", "Render all three browser viewports (integration layer)", "Retain browser test evidence"],
@@ -546,7 +549,9 @@ test("release metadata requires successful checkout, race, wheel, loopback and r
     ["build", "Front-end", "Run yarn test:command-center"],
     ["sdk-conformance", "python", "Run minimum version unit tests"],
     ["sdk-conformance", "python", "Verify offline wheel installation"],
+    ["sdk-conformance", "typescript", "Run shared, desktop and mobile surface client tests and type check"],
     ["sdk-conformance", "go-contract", "Verify both client SDKs against isolated loopback handlers"],
+    ["sdk-conformance", "go-contract", "Verify surface clients and desktop host against isolated loopback handlers"],
     ["command-center-browser", "rendered-viewports", "Render all three browser viewports (integration layer)"],
     ["command-center-browser", "rendered-viewports", "Retain browser test evidence"],
     ["dependency-audit", "License matrix and vulnerability gate", "Verify Beego compensating controls"],

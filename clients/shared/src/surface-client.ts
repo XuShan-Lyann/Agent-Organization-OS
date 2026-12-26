@@ -312,6 +312,29 @@ export interface TaskFactModel {
   };
 }
 
+export interface IDEArtifactRef {
+  task_id: string;
+  version: number;
+  hash: string;
+  size: number;
+  content_type: string;
+  created_at: number;
+}
+
+export interface IDEWorkspaceView {
+  protocol_version: string;
+  workspace_id: string;
+  project: Project;
+  task_id?: string;
+  graph: Record<string, unknown>;
+  scoped_artifacts: IDEArtifactRef[];
+  transcripts: Array<Record<string, unknown>>;
+  adapters: Array<Record<string, unknown>>;
+  executions: Array<Record<string, unknown>>;
+  harness_handoffs: Array<Record<string, unknown>>;
+  side_effects: false;
+}
+
 export interface VerifyTaskInput {
   version: number;
   artifact_version: number;
@@ -751,6 +774,52 @@ export class SurfaceClient {
       `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/facts`,
     );
     return validateTaskFactModel(data, pid, tid);
+  }
+
+  async getIDEWorkspace(projectId: string, taskId?: string): Promise<IDEWorkspaceView> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const params = new URLSearchParams();
+    if (taskId !== undefined) {
+      params.set("task", requireNonEmptyId(taskId, "taskId"));
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    const data = await this.#request<unknown>(
+      "GET",
+      `/v1/projects/${encodeURIComponent(pid)}/ide-workspace${query}`,
+    );
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new SurfaceClientError("invalid ide-workspace response", 502, "invalid_ide_workspace");
+    }
+    const view = data as Partial<IDEWorkspaceView>;
+    if (view.protocol_version !== "1.0") {
+      throw new SurfaceClientError(
+        `unexpected ide-workspace protocol_version: ${String(view.protocol_version)}`,
+        502,
+        "invalid_ide_workspace",
+      );
+    }
+    if (view.side_effects !== false) {
+      throw new SurfaceClientError(
+        "ide-workspace response must declare side_effects: false",
+        502,
+        "invalid_ide_workspace",
+      );
+    }
+    if (
+      typeof view.workspace_id !== "string" ||
+      !view.project ||
+      typeof view.project !== "object" ||
+      !view.graph ||
+      typeof view.graph !== "object" ||
+      !Array.isArray(view.scoped_artifacts) ||
+      !Array.isArray(view.transcripts) ||
+      !Array.isArray(view.adapters) ||
+      !Array.isArray(view.executions) ||
+      !Array.isArray(view.harness_handoffs)
+    ) {
+      throw new SurfaceClientError("incomplete ide-workspace response", 502, "invalid_ide_workspace");
+    }
+    return view as IDEWorkspaceView;
   }
 
   listEvents(projectId: string, options?: { after?: number; limit?: number }): Promise<ProjectEvent[]> {

@@ -26,6 +26,12 @@ jobs:
         run: |
           npm test
           npx --yes --package typescript@5.7.2 -c 'npm run typecheck && npm run test:package'
+      - name: Run shared, desktop and mobile surface client tests and type check
+        run: |
+          for dir in clients/shared clients/desktop clients/mobile; do
+            npm --prefix "$dir" test
+            npx --yes --package typescript@5.7.2 -c "npm --prefix $dir run typecheck"
+          done
 
   python:
     runs-on: ubuntu-24.04
@@ -78,3 +84,8 @@ jobs:
         run: |
           go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m
           go run ./sdk/conformance/runner
+      - name: Verify surface clients and desktop host against isolated loopback handlers
+        run: |
+          go test ./clients/conformance -tags skipCi -count=1 -timeout 2m
+          go test ./clients/conformance -count=1 -timeout 2m
+          go test ./cmd/cc-desktop -count=1 -timeout 2m

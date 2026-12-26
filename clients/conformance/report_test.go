@@ -43,7 +43,7 @@ func TestValidateReportFailsClosed(t *testing.T) {
 		"missing scenario":  func(r *SurfaceConformanceReport) { r.Results = r.Results[:len(r.Results)-1] },
 		"failed scenario":   func(r *SurfaceConformanceReport) { r.Results[2].Status = "fail" },
 		"reordered":         func(r *SurfaceConformanceReport) { r.Results[0], r.Results[1] = r.Results[1], r.Results[0] },
-		"duplicate renamed": func(r *SurfaceConformanceReport) { r.Results[5].Name = r.Results[0].Name },
+		"duplicate renamed": func(r *SurfaceConformanceReport) { r.Results[len(r.Results)-1].Name = r.Results[0].Name },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

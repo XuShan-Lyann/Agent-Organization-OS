@@ -1,6 +1,6 @@
 # ADR-0036: Deliver Web/PWA as the primary v1 interactive surface with shared APIs and delivery skeletons
 
-- Status: Accepted
+- Status: Partially superseded for desktop by [ADR-0037](0037-desktop-client-architecture.md) (Web/PWA primary workbench, mobile skeleton, and external OS store signing gates remain in force)
 - Date: 2026-12-06
 - Deciders: OpenAgent maintainers (per user direction on FR-045 and `AGENTS.md` §7)
 - Related: `01-PRD.md` FR-045, `ROADMAP.md` near-term release gate #1, `08-Implementation-Status.md` §1.5 / §3.66–§3.67, `clients/desktop/`, `clients/mobile/`, `web/src/lib/command-center-app-shell.tsx`

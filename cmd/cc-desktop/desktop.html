@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRF}}">
+  <title>OpenAgent Desktop Companion</title>
+  <link rel="stylesheet" href="/desktop.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <h1>OpenAgent Desktop Companion</h1>
+        <p class="subtitle">Zero-dependency loopback host · Shared /v1/ governance · No local task state machine</p>
+      </div>
+      <div class="badges">
+        <span class="badge" id="vault-badge">Vault: loading</span>
+        <span class="badge" id="stream-badge">Stream: idle</span>
+      </div>
+    </header>
+
+    <section class="panel">
+      <h2>Connection Profile</h2>
+      <form id="profile-form" class="grid">
+        <label>Profile ID <input name="id" required placeholder="work-default"></label>
+        <label>Label <input name="label" required placeholder="Workstation"></label>
+        <label>Server Base URL <input name="baseUrl" required placeholder="https://cc.example.com"></label>
+        <label>Workspace ID <input name="workspaceId" required value="default"></label>
+        <label>Default Project ID <input name="defaultProjectId" placeholder="demo"></label>
+        <label>Credential Ref <input name="credentialRef" required value="desktop-default"></label>
+        <label>Device ID <input name="deviceId" required value="desktop-host-1"></label>
+        <label>Device Label <input name="deviceLabel" required value="OpenAgent Desktop"></label>
+        <label>Local Workspace Root <input name="localWorkspaceRoot" placeholder="C:\path\to\repo"></label>
+        <label>SSH Target Hint <input name="sshTargetHint" placeholder="ops@build-host"></label>
+        <label class="full">Bearer Token (write-only, sealed into OS vault) <input name="secret" type="password" autocomplete="off" placeholder="ccpat_..."></label>
+        <div class="actions full">
+          <button type="submit">Save Profile &amp; Register Device</button>
+          <button type="button" id="open-wb-btn" class="secondary">Open Shared Web Workbench</button>
+          <button type="button" id="poll-btn" class="secondary">Poll Attention Pointers</button>
+        </div>
+      </form>
+      <p id="status-msg" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="two-col">
+      <div class="panel">
+        <h2>Pointer-Only Attention Deliveries</h2>
+        <ul id="deliveries-list" class="list"></ul>
+      </div>
+      <div class="panel">
+        <h2>Local Workspace (Read-Only Metadata)</h2>
+        <ul id="workspace-list" class="list"></ul>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Governed <code>ccctl</code> Diagnostic Output</h2>
+      <div class="actions">
+        <button type="button" class="secondary" data-ccctl="projects">Projects</button>
+        <button type="button" class="secondary" data-ccctl="workspace">Workspace</button>
+        <button type="button" class="secondary" data-ccctl="ide-workspace">IDE Workspace</button>
+        <button type="button" class="secondary" data-ccctl="attention">Attention</button>
+      </div>
+      <pre id="ccctl-output" class="output">No diagnostic run yet.</pre>
+    </section>
+  </main>
+  <script src="/desktop.js" defer></script>
+</body>
+</html>

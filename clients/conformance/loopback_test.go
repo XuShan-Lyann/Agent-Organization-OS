@@ -238,10 +238,15 @@ func TestSurfaceClientsLiveLoopback(t *testing.T) {
 	})
 	controlMux.HandleFunc("POST /append-event", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
+			Key  string `json:"key"`
 			Text string `json:"text"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		msg, sendErr := store.SendMessage(r.Context(), owner, "msg-post-reconnect", projectID, cc.NewMessage{
+		msgKey := in.Key
+		if msgKey == "" {
+			msgKey = "msg-post-reconnect"
+		}
+		msg, sendErr := store.SendMessage(r.Context(), owner, msgKey, projectID, cc.NewMessage{
 			Type: cc.MessageSend,
 			Text: in.Text,
 		})

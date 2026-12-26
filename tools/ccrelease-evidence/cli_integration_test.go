@@ -42,9 +42,9 @@ func rawManifest(t *testing.T, artifacts []releaseArtifact) []byte {
 			"Go-Linter":        {"Sync vendor tree", "golangci-lint"},
 		}},
 		{203, "sdk-conformance", "sdk-conformance", "", map[string][]string{
-			"typescript":  {"Run unit tests and type check"},
+			"typescript":  {"Run unit tests and type check", "Run shared, desktop and mobile surface client tests and type check"},
 			"python":      {"Set up minimum supported Python", "Run minimum version unit tests", "Run unit tests", "Prepare declared wheel build backend", "Verify offline wheel installation"},
-			"go-contract": {"Build the governed surfaces the SDKs call", "Verify Go Adapter SDK external module consumption", "Verify both client SDKs against isolated loopback handlers"},
+			"go-contract": {"Build the governed surfaces the SDKs call", "Verify Go Adapter SDK external module consumption", "Verify both client SDKs against isolated loopback handlers", "Verify surface clients and desktop host against isolated loopback handlers"},
 		}},
 		{202, "command-center-browser", "Command Center browser acceptance", fixtureBrowserArchive, map[string][]string{
 			"rendered-viewports": {"Require an installed Chromium-family browser", "Install locked frontend dependencies", "Verify fail-closed acceptance evidence parser", "Render all three browser viewports (integration layer)", "Retain browser test evidence"},

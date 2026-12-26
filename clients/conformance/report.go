@@ -18,6 +18,7 @@ var requiredScenarios = []string{
 	"bearer-retry-idempotent-task",
 	"bearer-ws-stream-reconnect-and-dedup",
 	"host-session-routes-and-ws-revocation",
+	"desktop-profile-ide-workspace-and-live-attention",
 }
 
 type ScenarioResult struct {

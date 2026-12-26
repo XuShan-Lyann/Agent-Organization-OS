@@ -13,9 +13,12 @@ import {
   type DeviceDeliveries,
   type EventStreamHandlers,
   type EventStreamSubscription,
+  type IDEArtifactRef,
+  type IDEWorkspaceView,
   type ReassignTaskInput,
   type ReleaseControlInput,
   type ReviewTaskInput,
+  type SecretStorageBridge,
   type SurfaceClientConfig,
   type TakeControlInput,
   type Task,
@@ -23,18 +26,52 @@ import {
   type VerificationRecord,
   type VerifyTaskInput,
 } from "../../shared/src/surface-client.ts";
+import {
+  resolveAllowedWorkbenchUrl,
+  validateDesktopProfile,
+  type DesktopProfile,
+} from "./profile.ts";
+
+export {
+  parseDesktopProfileList,
+  resolveAllowedWorkbenchUrl,
+  serializeDesktopProfileList,
+  validateDesktopProfile,
+  type DesktopProfile,
+} from "./profile.ts";
+export {
+  buildGovernedCcctlInvocation,
+  redactSecretOutput,
+  validateLocalWorkspacePath,
+  type CcctlCommandSpec,
+} from "./workspace-companion.ts";
+export type { IDEArtifactRef, IDEWorkspaceView };
+
+export type DesktopStreamState = "connecting" | "ready" | "reconnecting" | "revoked" | "closed";
 
 export interface DesktopHostBridge {
   /** Opens or navigates the embedded WebView to a validated same-origin workbench URL. */
   navigateWebView(url: string): void | Promise<void>;
   /** Surfaces a pointer-only OS notification (no secret or artifact body). */
   notifyPointer(pointer: { id: string; kind: Delivery["kind"]; title: string; path: string }): void | Promise<void>;
+  /** Optional local workspace reveal hook after path-traversal validation. */
+  openLocalWorkspace?(validatedPath: string): void | Promise<void>;
+  /** Optional live event stream lifecycle callback. */
+  onStreamStateChange?(state: DesktopStreamState): void | Promise<void>;
+}
+
+export interface DesktopAttentionWatcher {
+  readonly state: DesktopStreamState;
+  readonly cursor: number;
+  close(): void;
 }
 
 export interface DesktopShellConfig extends Omit<SurfaceClientConfig, "platform"> {
   deviceLabel: string;
   bridge?: DesktopHostBridge;
 }
+
+const MAX_NOTIFIED_POINTER_IDS = 512;
 
 /**
  * Native desktop shell adapter.
@@ -53,6 +90,30 @@ export class DesktopShell {
     this.deviceLabel = label;
     this.client = new SurfaceClient({ ...config, platform: "desktop" });
     this.#bridge = config.bridge;
+  }
+
+  /** Creates a DesktopShell from a validated non-secret DesktopProfile and OS SecretStorageBridge. */
+  static fromProfile(
+    profile: DesktopProfile,
+    secretStore: SecretStorageBridge,
+    bridge?: DesktopHostBridge,
+    overrides?: Pick<SurfaceClientConfig, "fetchImpl" | "webSocketFactory" | "allowInsecureHttp">,
+  ): DesktopShell {
+    const clean = validateDesktopProfile(profile);
+    return new DesktopShell({
+      baseUrl: clean.baseUrl,
+      authMode: clean.authMode,
+      credentialRef: clean.authMode === "bearer" ? clean.credentialRef : undefined,
+      sessionCookieRef: clean.authMode === "session" ? clean.credentialRef : undefined,
+      secretStore,
+      organizationId: clean.organizationId,
+      origin: clean.origin,
+      workspaceId: clean.workspaceId,
+      deviceId: clean.deviceId,
+      deviceLabel: clean.deviceLabel,
+      bridge,
+      ...overrides,
+    });
   }
 
   /** Builds the shared Web workbench URL for the embedded OS WebView (never embeds credentials). */
@@ -114,6 +175,163 @@ export class DesktopShell {
     options?: ConnectEventStreamOptions,
   ): EventStreamSubscription {
     return this.client.connectEventStream(projectId, handlers, options);
+  }
+
+  async openDeliveryPointer(
+    pointer: Pick<Delivery, "id" | "path">,
+    ackIdempotencyKey?: string,
+  ): Promise<{ url: string; ack?: DeliveryAck }> {
+    const url = resolveAllowedWorkbenchUrl(this.client.baseUrl, pointer.path);
+    if (this.#bridge) {
+      await this.#bridge.navigateWebView(url);
+    }
+    if (ackIdempotencyKey !== undefined) {
+      const ack = await this.ackDeliveryPointers([pointer.id], ackIdempotencyKey);
+      return { url, ack };
+    }
+    return { url };
+  }
+
+  /**
+   * Watches a project's live /stream and polls pointer-only deliveries on ready/events,
+   * notifying DesktopHostBridge at most once per delivery ID and halting permanently on 1008 revocation.
+   */
+  startLiveAttentionWatcher(
+    projectId: string,
+    options?: ConnectEventStreamOptions & {
+      pollLimit?: number;
+      onRevoked?: (info: { code: number; reason: string }) => void;
+      onError?: (error: Error) => void;
+    },
+  ): DesktopAttentionWatcher {
+    const pollLimit = options?.pollLimit ?? 20;
+    const seen = new Set<string>();
+    const seenOrder: string[] = [];
+    let state: DesktopStreamState = "connecting";
+    let closed = false;
+    let polling = false;
+    let pollQueued = false;
+
+    const setState = (next: DesktopStreamState) => {
+      if (state === next) {
+        return;
+      }
+      state = next;
+      void this.#bridge?.onStreamStateChange?.(next);
+    };
+
+    void this.#bridge?.onStreamStateChange?.("connecting");
+
+    const remember = (id: string): boolean => {
+      if (seen.has(id)) {
+        return false;
+      }
+      seen.add(id);
+      seenOrder.push(id);
+      while (seenOrder.length > MAX_NOTIFIED_POINTER_IDS) {
+        const oldest = seenOrder.shift();
+        if (oldest !== undefined) {
+          seen.delete(oldest);
+        }
+      }
+      return true;
+    };
+
+    const isRevoked = (): boolean => state === "revoked";
+
+    const runPoll = async () => {
+      if (closed || isRevoked()) {
+        return;
+      }
+      if (polling) {
+        pollQueued = true;
+        return;
+      }
+      polling = true;
+      try {
+        do {
+          pollQueued = false;
+          if (closed || isRevoked()) {
+            return;
+          }
+          const deliveries = await this.client.pollDeliveries(pollLimit);
+          if (closed || isRevoked()) {
+            return;
+          }
+          for (const item of deliveries.items) {
+            if (remember(item.id) && this.#bridge) {
+              await this.#bridge.notifyPointer({
+                id: item.id,
+                kind: item.kind,
+                title: item.title,
+                path: item.path,
+              });
+            }
+          }
+        } while (pollQueued && !closed && !isRevoked());
+      } catch (err) {
+        if (!closed && !isRevoked()) {
+          options?.onError?.(err instanceof Error ? err : new Error(String(err)));
+        }
+      } finally {
+        polling = false;
+      }
+    };
+
+    const sub = this.watchProjectStream(
+      projectId,
+      {
+        onReady: () => {
+          if (!closed && state !== "revoked") {
+            setState("ready");
+            void runPoll();
+          }
+        },
+        onEvent: () => {
+          if (!closed && state !== "revoked") {
+            void runPoll();
+          }
+        },
+        onReconnectScheduled: () => {
+          if (!closed && state !== "revoked") {
+            setState("reconnecting");
+          }
+        },
+        onAuthRevoked: (info) => {
+          setState("revoked");
+          options?.onRevoked?.(info);
+        },
+        onError: (err) => {
+          if (!closed && state !== "revoked") {
+            options?.onError?.(err);
+          }
+        },
+      },
+      options,
+    );
+
+    return {
+      get state() {
+        return state;
+      },
+      get cursor() {
+        return sub.cursor;
+      },
+      close: () => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        if (state !== "revoked") {
+          setState("closed");
+        }
+        sub.close();
+      },
+    };
+  }
+
+  getIDEWorkspace(projectId: string, taskId?: string): Promise<IDEWorkspaceView> {
+    return this.client.getIDEWorkspace(projectId, taskId);
   }
 
   getTask(projectId: string, taskId: string): Promise<Task> {

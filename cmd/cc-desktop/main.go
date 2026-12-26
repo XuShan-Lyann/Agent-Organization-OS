@@ -1,0 +1,944 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// cc-desktop is the zero-new-dependency native desktop companion host defined
+// by ADR-0037. It binds strictly to a literal loopback IP, stores credentials
+// encrypted via OS DPAPI (Windows) or 0600 AES-256-GCM (POSIX), and proxies
+// governed commands 1-to-1 to the shared Command Center /v1/ API.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+	cc "github.com/the-open-agent/openagent/internal/commandcenter"
+)
+
+//go:embed desktop.html
+var desktopHTML string
+
+//go:embed desktop.css
+var desktopCSS []byte
+
+//go:embed desktop.js
+var desktopJS []byte
+
+const (
+	desktopPath             = "/desktop"
+	maxRequestBodyBytes     = 64 << 10
+	maxUpstreamBytes        = 4 << 20
+	maxNotifiedDeliveries   = 512
+	defaultStreamRetryDelay = 150 * time.Millisecond
+)
+
+var allowedCcctlCommands = map[string]string{
+	"workspace":         "none",
+	"projects":          "none",
+	"team-matrix":       "none",
+	"policies":          "none",
+	"graph":             "project",
+	"attention":         "project",
+	"ide-workspace":     "project-opt-task",
+	"harness-handoffs":  "project-opt-task",
+	"task-get":          "project-task",
+	"deliverables":      "project-task",
+	"facts":             "project-task",
+	"recovery-evidence": "project-task",
+}
+
+var allowedTriageActions = map[string]string{
+	"verify":          "verify",
+	"review":          "review",
+	"take-control":    "control",
+	"release-control": "control/release",
+	"cancel-request":  "cancel-request",
+	"retry":           "retry",
+}
+
+type desktopApp struct {
+	host       string
+	configDir  string
+	noLaunch   bool
+	csrf       string
+	page       *template.Template
+	profiles   *ProfileStore
+	vault      SecretVault
+	httpClient *http.Client
+
+	mu             sync.Mutex
+	activeProfile  *Profile
+	streamStatus   string
+	streamCursor   int64
+	streamCancel   context.CancelFunc
+	streamWG       sync.WaitGroup
+	deliveries     []cc.Delivery
+	seenDeliveries map[string]bool
+	seenOrder      []string
+}
+
+func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Client) (*desktopApp, error) {
+	vault, err := NewSecretVault(configDir)
+	if err != nil {
+		return nil, err
+	}
+	profiles := NewProfileStore(configDir)
+	loaded, err := profiles.Load()
+	if err != nil {
+		return nil, err
+	}
+	var token [32]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return nil, err
+	}
+	page, err := template.New("desktop").Parse(desktopHTML)
+	if err != nil {
+		return nil, err
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	app := &desktopApp{
+		host:           host,
+		configDir:      configDir,
+		noLaunch:       noLaunch,
+		csrf:           hex.EncodeToString(token[:]),
+		page:           page,
+		profiles:       profiles,
+		vault:          vault,
+		httpClient:     httpClient,
+		streamStatus:   "idle",
+		seenDeliveries: map[string]bool{},
+	}
+	if len(loaded) > 0 {
+		p := loaded[0]
+		app.activeProfile = &p
+	}
+	return app, nil
+}
+
+func (a *desktopApp) Close() {
+	a.mu.Lock()
+	cancel := a.streamCancel
+	a.streamCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.streamWG.Wait()
+}
+
+func (a *desktopApp) currentProfile() (Profile, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.activeProfile == nil {
+		return Profile{}, errors.New("no active profile configured")
+	}
+	return *a.activeProfile, nil
+}
+
+func (a *desktopApp) resolveAuth(p Profile) (string, error) {
+	return a.vault.Get(p.CredentialRef)
+}
+
+func (a *desktopApp) setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON data")
+	}
+	return nil
+}
+
+func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host != a.host {
+		http.Error(w, "Invalid host", http.StatusForbidden)
+		return
+	}
+	a.setSecurityHeaders(w)
+
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		switch r.URL.Path {
+		case "/":
+			http.Redirect(w, r, desktopPath, http.StatusSeeOther)
+		case desktopPath:
+			var buf bytes.Buffer
+			if err := a.page.Execute(&buf, map[string]string{"CSRF": a.csrf}); err != nil {
+				writeError(w, http.StatusInternalServerError, "render error")
+				return
+			}
+			serveAsset(w, r, "text/html; charset=utf-8", buf.Bytes())
+		case "/desktop.css":
+			serveAsset(w, r, "text/css; charset=utf-8", desktopCSS)
+		case "/desktop.js":
+			serveAsset(w, r, "text/javascript; charset=utf-8", desktopJS)
+		case "/healthz":
+			serveAsset(w, r, "text/plain; charset=utf-8", []byte("desktop companion ready\n"))
+		case "/api/state":
+			a.handleState(w, r)
+		case "/api/local-workspace":
+			a.handleLocalWorkspace(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+
+	origin := r.Header.Get("Origin")
+	if origin != "" && origin != "http://"+a.host {
+		writeError(w, http.StatusForbidden, "invalid origin")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(a.csrf)) != 1 {
+		writeError(w, http.StatusForbidden, "invalid csrf token")
+		return
+	}
+
+	switch r.URL.Path {
+	case "/api/profile":
+		a.handleSaveProfile(w, r)
+	case "/api/deliveries/poll":
+		a.handlePollDeliveries(w, r)
+	case "/api/deliveries/ack":
+		a.handleAckDeliveries(w, r)
+	case "/api/open-workbench":
+		a.handleOpenWorkbench(w, r)
+	case "/api/triage":
+		a.handleTriage(w, r)
+	case "/api/ccctl":
+		a.handleCcctl(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func serveAsset(w http.ResponseWriter, r *http.Request, contentType string, data []byte) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
+}
+
+func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	var profileCopy *Profile
+	if a.activeProfile != nil {
+		cp := *a.activeProfile
+		profileCopy = &cp
+	}
+	status := a.streamStatus
+	cursor := a.streamCursor
+	deliveries := make([]cc.Delivery, len(a.deliveries))
+	copy(deliveries, a.deliveries)
+	a.mu.Unlock()
+
+	var localEntries []LocalEntry
+	if profileCopy != nil && profileCopy.LocalWorkspaceRoot != "" {
+		if entries, err := ListLocalWorkspaceEntries(profileCopy.LocalWorkspaceRoot, ""); err == nil {
+			localEntries = entries
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"vault_backend":  a.vault.Backend(),
+		"stream_status":  status,
+		"stream_cursor":  cursor,
+		"active_profile": profileCopy,
+		"deliveries":     deliveries,
+		"local_entries":  localEntries,
+	})
+}
+
+func (a *desktopApp) handleLocalWorkspace(w http.ResponseWriter, r *http.Request) {
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if p.LocalWorkspaceRoot == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []LocalEntry{}})
+		return
+	}
+	entries, err := ListLocalWorkspaceEntries(p.LocalWorkspaceRoot, r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"root": p.LocalWorkspaceRoot, "entries": entries})
+}
+
+func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Profile json.RawMessage `json:"profile"`
+		Secret  string          `json:"secret"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p, err := DecodeStrictProfile(in.Profile)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(in.Secret) != "" {
+		if err := a.vault.Set(p.CredentialRef, strings.TrimSpace(in.Secret)); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if _, err := a.profiles.Upsert(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	a.mu.Lock()
+	cp := p
+	a.activeProfile = &cp
+	a.streamCursor = 0
+	a.deliveries = nil
+	a.seenDeliveries = map[string]bool{}
+	a.seenOrder = nil
+	a.mu.Unlock()
+
+	regBody := cc.RegisterDevice{
+		ID:       p.DeviceID,
+		Label:    p.DeviceLabel,
+		Platform: cc.PlatformDesktop,
+	}
+	idemKey := "desk-reg-" + randomHex(12)
+	respBytes, status, err := a.callUpstream(r.Context(), p, http.MethodPost,
+		"/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/devices", regBody, idemKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSecrets(err.Error(), in.Secret))
+		return
+	}
+	if status < 200 || status >= 300 {
+		writeError(w, status, fmt.Sprintf("device registration rejected (%d)", status))
+		return
+	}
+
+	if p.DefaultProjectID != "" {
+		a.startStreamWatcher(p)
+	}
+
+	var dev cc.Device
+	_ = json.Unmarshal(respBytes, &dev)
+	writeJSON(w, http.StatusOK, map[string]any{"profile": p, "device": dev})
+}
+
+func (a *desktopApp) handlePollDeliveries(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Limit int `json:"limit"`
+	}
+	_ = decodeStrictJSON(w, r, &in)
+	if in.Limit <= 0 || in.Limit > 100 {
+		in.Limit = 20
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	deliveries, status, err := a.pollDeliveriesFor(r.Context(), p, in.Limit)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if status < 200 || status >= 300 {
+		writeError(w, status, fmt.Sprintf("delivery poll failed (%d)", status))
+		return
+	}
+	writeJSON(w, http.StatusOK, deliveries)
+}
+
+func (a *desktopApp) pollDeliveriesFor(ctx context.Context, p Profile, limit int) (cc.DeviceDeliveries, int, error) {
+	path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/deliveries?limit=%d",
+		url.PathEscape(p.WorkspaceID), url.PathEscape(p.DeviceID), limit)
+	raw, status, err := a.callUpstream(ctx, p, http.MethodGet, path, nil, "")
+	if err != nil || status < 200 || status >= 300 {
+		return cc.DeviceDeliveries{}, status, err
+	}
+	var out cc.DeviceDeliveries
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return cc.DeviceDeliveries{}, http.StatusBadGateway, err
+	}
+	a.mu.Lock()
+	for _, item := range out.Items {
+		if a.seenDeliveries[item.ID] {
+			continue
+		}
+		a.seenDeliveries[item.ID] = true
+		a.seenOrder = append(a.seenOrder, item.ID)
+		a.deliveries = append(a.deliveries, item)
+		for len(a.seenOrder) > maxNotifiedDeliveries {
+			oldest := a.seenOrder[0]
+			a.seenOrder = a.seenOrder[1:]
+			delete(a.seenDeliveries, oldest)
+		}
+		if len(a.deliveries) > maxNotifiedDeliveries {
+			a.deliveries = a.deliveries[len(a.deliveries)-maxNotifiedDeliveries:]
+		}
+	}
+	a.mu.Unlock()
+	return out, status, nil
+}
+
+func (a *desktopApp) handleAckDeliveries(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs            []string `json:"ids"`
+		IdempotencyKey string   `json:"idempotency_key"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(in.IDs) == 0 || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "ids and idempotency_key are required")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/deliveries/ack",
+		url.PathEscape(p.WorkspaceID), url.PathEscape(p.DeviceID))
+	raw, status, err := a.callUpstream(r.Context(), p, http.MethodPost, path, cc.AcknowledgeDeliveries{IDs: in.IDs}, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleOpenWorkbench(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Target string `json:"target"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target := in.Target
+	if strings.TrimSpace(target) == "" {
+		target = "/command-center"
+	}
+	safeURL, err := ValidateWorkbenchNavigation(p.BaseURL, target)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	launched := false
+	if !a.noLaunch {
+		if err := launchAppWindow(safeURL, a.configDir); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		launched = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": safeURL, "launched": launched})
+}
+
+func (a *desktopApp) handleTriage(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action         string          `json:"action"`
+		ProjectID      string          `json:"project_id"`
+		TaskID         string          `json:"task_id"`
+		IdempotencyKey string          `json:"idempotency_key"`
+		Body           json.RawMessage `json:"body"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	suffix, ok := allowedTriageActions[in.Action]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unsupported triage action")
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) || !validIDPattern.MatchString(in.TaskID) || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "project_id, task_id, and idempotency_key are required")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := fmt.Sprintf("/v1/projects/%s/tasks/%s/%s",
+		url.PathEscape(in.ProjectID), url.PathEscape(in.TaskID), suffix)
+	raw, status, err := a.callUpstreamRaw(r.Context(), p, http.MethodPost, path, in.Body, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleCcctl(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Command   string `json:"command"`
+		ProjectID string `json:"project_id"`
+		TaskID    string `json:"task_id"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mode, ok := allowedCcctlCommands[in.Command]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "disallowed ccctl command")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID == "" {
+		projectID = p.DefaultProjectID
+	}
+	args := []string{"--url", p.BaseURL, in.Command}
+	switch mode {
+	case "none":
+	case "project":
+		if !validIDPattern.MatchString(projectID) {
+			writeError(w, http.StatusBadRequest, "project_id is required")
+			return
+		}
+		args = append(args, "--project", projectID)
+	case "project-opt-task":
+		if !validIDPattern.MatchString(projectID) {
+			writeError(w, http.StatusBadRequest, "project_id is required")
+			return
+		}
+		args = append(args, "--project", projectID)
+		if strings.TrimSpace(in.TaskID) != "" {
+			if !validIDPattern.MatchString(in.TaskID) {
+				writeError(w, http.StatusBadRequest, "invalid task_id")
+				return
+			}
+			args = append(args, "--task", in.TaskID)
+		}
+	case "project-task":
+		if !validIDPattern.MatchString(projectID) || !validIDPattern.MatchString(in.TaskID) {
+			writeError(w, http.StatusBadRequest, "project_id and task_id are required")
+			return
+		}
+		args = append(args, "--project", projectID, "--task", in.TaskID)
+	}
+
+	secret, err := a.resolveAuth(p)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing credential in OS vault")
+		return
+	}
+	var stdout, stderr bytes.Buffer
+	getenv := func(name string) string {
+		switch name {
+		case "CC_BASE_URL":
+			return p.BaseURL
+		case "CC_TOKEN":
+			return secret
+		default:
+			return ""
+		}
+	}
+	exitCode := cc.RunCLI(r.Context(), args, getenv, &stdout, &stderr, a.httpClient)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exit_code": exitCode,
+		"stdout":    RedactSecrets(stdout.String(), secret),
+		"stderr":    RedactSecrets(stderr.String(), secret),
+	})
+}
+
+func (a *desktopApp) callUpstream(ctx context.Context, p Profile, method, path string, body any, idemKey string) ([]byte, int, error) {
+	var rawBody []byte
+	if body != nil {
+		var err error
+		rawBody, err = json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return a.callUpstreamRaw(ctx, p, method, path, rawBody, idemKey)
+}
+
+func (a *desktopApp) callUpstreamRaw(ctx context.Context, p Profile, method, path string, rawBody []byte, idemKey string) ([]byte, int, error) {
+	secret, err := a.resolveAuth(p)
+	if err != nil {
+		return nil, 0, err
+	}
+	var reader io.Reader
+	if len(rawBody) > 0 {
+		reader = bytes.NewReader(rawBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.BaseURL+path, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if p.AuthMode == "bearer" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	} else {
+		req.Header.Set("Cookie", secret)
+		if method == http.MethodPost && p.Origin != "" {
+			req.Header.Set("Origin", p.Origin)
+		}
+	}
+	if p.OrganizationID != "" {
+		req.Header.Set("X-Command-Center-Organization", p.OrganizationID)
+	}
+	if len(rawBody) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if idemKey != "" {
+		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, errors.New(RedactSecrets(err.Error(), secret))
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBytes+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(data) > maxUpstreamBytes {
+		return nil, resp.StatusCode, errors.New("upstream response exceeds 4 MiB limit")
+	}
+	return data, resp.StatusCode, nil
+}
+
+func (a *desktopApp) setStreamStatus(status string) {
+	a.mu.Lock()
+	a.streamStatus = status
+	a.mu.Unlock()
+}
+
+func (a *desktopApp) startStreamWatcher(p Profile) {
+	a.mu.Lock()
+	if a.streamCancel != nil {
+		a.streamCancel()
+		a.streamCancel = nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.streamCancel = cancel
+	a.streamStatus = "connecting"
+	a.mu.Unlock()
+
+	a.streamWG.Add(1)
+	go func() {
+		defer a.streamWG.Done()
+		a.runStreamLoop(ctx, p)
+	}()
+}
+
+func buildStreamWSURL(p Profile, after int64) (string, error) {
+	u, err := url.Parse(p.BaseURL)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("unsupported scheme %q", u.Scheme)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/v1/projects/" + url.PathEscape(p.DefaultProjectID) + "/stream"
+	q := u.Query()
+	q.Set("after", strconv.FormatInt(after, 10))
+	if p.AuthMode == "session" && p.OrganizationID != "" {
+		q.Set("organization", p.OrganizationID)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile) {
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		a.mu.Lock()
+		cursor := a.streamCursor
+		a.mu.Unlock()
+
+		secret, err := a.resolveAuth(p)
+		if err != nil {
+			a.setStreamStatus("revoked")
+			return
+		}
+		wsURL, err := buildStreamWSURL(p, cursor)
+		if err != nil {
+			a.setStreamStatus("revoked")
+			return
+		}
+		headers := http.Header{}
+		if p.AuthMode == "bearer" {
+			headers.Set("Authorization", "Bearer "+secret)
+		} else {
+			headers.Set("Cookie", secret)
+			if p.Origin != "" {
+				headers.Set("Origin", p.Origin)
+			}
+		}
+
+		conn, _, err := dialer.DialContext(ctx, wsURL, headers)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			a.setStreamStatus("reconnecting")
+			if !sleepCtx(ctx, defaultStreamRetryDelay) {
+				return
+			}
+			continue
+		}
+
+		closeDone := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+			case <-closeDone:
+			}
+		}()
+
+		revoked := false
+		for {
+			_, payload, readErr := conn.ReadMessage()
+			if readErr != nil {
+				var closeErr *websocket.CloseError
+				if errors.As(readErr, &closeErr) && closeErr.Code == websocket.ClosePolicyViolation {
+					revoked = true
+				}
+				break
+			}
+			var frame struct {
+				Type            string `json:"type"`
+				ProtocolVersion string `json:"protocol_version"`
+				Event           *struct {
+					Sequence int64 `json:"sequence"`
+				} `json:"event"`
+			}
+			if json.Unmarshal(payload, &frame) != nil {
+				continue
+			}
+			if frame.ProtocolVersion != "" && frame.ProtocolVersion != cc.ProtocolVersion {
+				revoked = true
+				break
+			}
+			switch frame.Type {
+			case "ready":
+				a.setStreamStatus("ready")
+				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
+			case "event":
+				if frame.Event != nil && frame.Event.Sequence > 0 {
+					a.mu.Lock()
+					if frame.Event.Sequence > a.streamCursor {
+						a.streamCursor = frame.Event.Sequence
+					}
+					a.mu.Unlock()
+				}
+				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
+			}
+		}
+		close(closeDone)
+		_ = conn.Close()
+
+		if revoked {
+			a.setStreamStatus("revoked")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.setStreamStatus("reconnecting")
+		if !sleepCtx(ctx, defaultStreamRetryDelay) {
+			return
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func defaultConfigDir() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "openagent-desktop")
+	}
+	return filepath.Join(".", ".openagent-desktop")
+}
+
+func runDoctor(configDir string, stdout io.Writer) int {
+	vault, err := NewSecretVault(configDir)
+	vaultBackend := ""
+	vaultErr := ""
+	if err != nil {
+		vaultErr = err.Error()
+	} else {
+		vaultBackend = vault.Backend()
+	}
+	profiles, pErr := NewProfileStore(configDir).Load()
+	browserBin, bErr := DetectBrowserBinary()
+	report := map[string]any{
+		"config_dir":      configDir,
+		"vault_backend":   vaultBackend,
+		"vault_error":     vaultErr,
+		"profile_count":   len(profiles),
+		"browser_binary":  browserBin,
+		"browser_missing": bErr != nil,
+	}
+	if pErr != nil {
+		report["profile_error"] = pErr.Error()
+	}
+	_ = json.NewEncoder(stdout).Encode(report)
+	if err != nil || pErr != nil {
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	args := os.Args[1:]
+	sub := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		args = args[1:]
+	}
+	switch sub {
+	case "doctor":
+		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+		configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+		_ = fs.Parse(args)
+		os.Exit(runDoctor(*configDir, os.Stdout))
+	case "serve":
+		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		listenAddr := fs.String("listen", "127.0.0.1:0", "Literal loopback listen address")
+		configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+		noLaunch := fs.Bool("no-launch", false, "Do not launch browser window automatically")
+		_ = fs.Parse(args)
+
+		safeAddr, err := ValidateLoopbackListenAddr(*listenAddr)
+		if err != nil {
+			log.Fatalf("refusing to listen: %v", err)
+		}
+		ln, err := net.Listen("tcp", safeAddr)
+		if err != nil {
+			log.Fatalf("listen %s: %v", safeAddr, err)
+		}
+		host := ln.Addr().String()
+		app, err := newDesktopApp(host, *configDir, *noLaunch, nil)
+		if err != nil {
+			_ = ln.Close()
+			log.Fatalf("init desktop companion: %v", err)
+		}
+		defer app.Close()
+
+		srv := &http.Server{Handler: app}
+		appURL := "http://" + host + desktopPath
+		fmt.Printf("OpenAgent Desktop Companion listening at %s (vault=%s)\n", appURL, app.vault.Backend())
+		if !*noLaunch {
+			if err := launchAppWindow(appURL, *configDir); err != nil {
+				log.Printf("window launch skipped: %v", err)
+			}
+		}
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		go func() {
+			<-sigCh
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		}()
+
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve: %v", err)
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "usage: cc-desktop [serve|doctor] [flags]\n")
+		os.Exit(2)
+	}
+}
