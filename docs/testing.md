@@ -1,5 +1,7 @@
 # Go 测试执行指南
 
+> 2026-12-27 的 v38 工作树结果见 §3.87。修复过程、复验结论和后续开发顺序见 [P0 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
+
 > 实测时间：2026-12-02。环境：Windows / amd64、Go 1.27.4、Node v24.20.0。本文记录可复现命令与当前结果，不把“测试通过”扩大成“所有集成环境已验证”。
 
 ## 1. 两层测试
@@ -1153,6 +1155,168 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
   - `command-center-browser-evidence.zip`（`17888599513`，`1030` bytes，`sha256:7a6f19d63358dd78e4719ec7c72f1afcf42c1f0bc5d0bfd4b0ecef1887299885`）：`viewports: [390, 768, 1280]`。
   - `command-center-linux-isolation-evidence.zip`（`17889935872`，`1112` bytes，`sha256:52fdf97b694ab9e29da36561fa0005c002c2fe861c4383707ca8e87a486c1142`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全通过，0 SKIP / 0 FAIL。
 
+### 3.81 schema v37 终止确认加固与代码审查问题修复回归（2026-12-26）
+
+- **新增回归测试（`internal/commandcenter/execution_recovery_test.go`）**：`TestContainerPreStartLifetimeLockBlocksPrematureConfirmation`、`TestLocalNonContainerOrphanHealsAcrossLifecycleEntrypoints`、`TestUnconfirmedExecutionBlocksHandoffReassignAndRuntimeSwitch`、`TestMigrationV35ToV37KeepsContainerFailuresUnconfirmed`、`TestResolveSQLiteLifetimeDirAndExecutionCancelCLI`。
+- **实际运行并通过**：
+  - `gofmt -l` / `gofumpt -l` 零差异；`go vet ./internal/commandcenter/... ./controllers ./routers ./cmd/... ./sdk/adapter/...` 通过。
+  - `go test -tags skipCi ./internal/commandcenter` 全部分组通过（`^Test[A-C]` `54.085s`、`^Test[D-F]` `19.794s`、`^Test[G-L]` `31.248s`、`^Test[M-R]` `68.812s`、`^Test[S-Z]` `39.570s`）。
+  - `go test -tags skipCi ./internal/commandcenter/gitdiagnostics ./routers ./cmd/cc-local-workbench ./sdk/adapter/...` 通过。
+  - `web`（显式小写盘符 `c:\Users\15073\Desktop\项目\openagent\web`）：`node --test tests/command-center.test.mjs tests/command-center-app.test.mjs tests/command-center-a11y.test.mjs` **122/122 PASS**；`sdk/typescript` **25/25 PASS**；`sdk/python` **38/38 OK**。
+- **未在本次本地运行**：Linux 专属 `isolationtest`（Docker / `IsolationOSUser` / `sshd`）、Chromium 真机三视口 `browsertest`、MySQL 集成用例、`-race` 全量竞态套件与联网 `govulncheck` 扫描。
+
+### 3.82 共享客户端回环一致性与零依赖原生桌面端回归（2026-12-26）
+
+- Stage 1（提交 `2643da48`）：`clients/shared` `6/6`、`clients/desktop` `3/3`、`clients/mobile` `3/3` 与全部 `tsc --noEmit` 通过；`go test -v ./clients/conformance -tags skipCi` 与 live loopback（6 场景，`secret_leaks=0`）通过。
+- Stage 2（`ADR-0037`）：
+  - **Node / TypeScript 与证据契约测试**：`clients/shared` **6/6 PASS**（`729ms`）、`clients/desktop` **6/6 PASS**（`1009ms`）、`clients/mobile` **3/3 PASS**（`438ms`）、`sdk/typescript` **25/25 PASS**（`236ms`），4 个包的 `tsc --noEmit` 全部退出 `0`；`web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**（`2399ms`）。
+  - **Go 静态检查、端到端与回环一致性**：`go test -v -vet=... ./cmd/cc-desktop ./clients/conformance -tags skipCi` 全通过（`cmd/cc-desktop` `3.712s`，`clients/conformance` `0.601s`）；默认层 `cmd/cc-desktop` **4/4 PASS**（`3.829s`，含 `TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` `2.40s`），`clients/conformance` `TestSurfaceClientsLiveLoopback` **7/7 场景 PASS / `secret_leaks=0`**（`3.11s`，包耗时 `4.482s`）；`tools/ccrelease-evidence` 全通过（`8.199s`，5 项集成子用例 `6.21s`）。
+  - **三平台交叉编译与零新增依赖**：`GOOS=linux GOARCH=amd64`、`GOOS=darwin GOARCH=arm64`、`GOOS=windows GOARCH=amd64` 编译 `./cmd/cc-desktop` 全部退出 `0`；`git diff -- go.mod go.sum docs/dependency-license-matrix.md docs/dependency-license-matrix.json` 为空。
+  - **未在本次本地运行**：远程五流 CI（尚未推送）、OS 代码签名/公证、真机托盘/屏幕阅读器无障碍验收、原生 macOS Keychain / Linux Secret Service 适配。
+
+### 3.83 P0-1 在途执行提交/审批栅栏回归（2026-12-26）
+
+- **新增回归测试（`internal/commandcenter/execution_recovery_test.go`）**：
+  - `TestSubmitResultBlockedWhileExecutionRunning`：真实本地子进程 `sleep 2000` 在途（`state='running'`）时，`SubmitResult`（Store 层）与 `POST /v1/projects/demo/tasks/{task}/result`（HTTP 层，断言 `409` 且响应含 `"execution_busy"`）均被拒绝；断言任务 `running`、版本/数据库 `lease_id` 不变、预算未结算、无成果/下游变化、进程未被取消；进程自然结束后同一幂等键 `SubmitResult` 与 `Review(approve=true)` 成功，下游 `Blocked → Ready`。
+  - `TestReviewAndRequestRevisionFenceUnconfirmedExecutions`：① 复刻存量 `awaiting_review` + 进程仍 `running` 状态，`Review(approve=true/false)` 均 `ErrBusy` 且不写 `cc_review_record`、不放行下游，进程自然退出后 `Review` 成功放行下游；② 对 `state='cancelled'` 但 `termination_confirmed=0` 的记录，`SubmitResult`、`Review`、`RequestRevision` 依次被 `ErrBusy` 拦截，确认终止（`termination_confirmed=1`）后分别恢复成功。
+  - `TestSubmitResultReconcilesExitedLocalExecutionUnderLifetimeLock`：已标记 `cancelled` 但 OS 生命周期锁仍被占用时 `SubmitResult` 返回 `ErrBusy`；锁释放后 `SubmitResult` 自愈确认终止并成功进入 `awaiting_review`。
+- **测试先行与修复前后对照**：未改 `store.go`/`deliverables.go` 前运行上述 3 项，全部 FAIL（`SubmitResult`/`Review` 返回 `<nil>` 而非 `ErrBusy`）；修改后运行全部 PASS（包耗时 `11.452s`）。
+- **实际运行并通过（Windows，Go 1.26.12，`CGO_ENABLED=0`）**：
+  - `gofmt` / `gofumpt -l` 对本次改动的 4 个 Go 文件零输出；`go vet -tags skipCi ./internal/commandcenter/...` 退出 `0`。
+  - `go test ./internal/commandcenter -tags skipCi -count=1` 按既有五组拆分全部通过：`^Test[A-C]`（`71.514s`）、`^Test[D-F]`（`21.654s`）、`^Test[G-L]`（`32.172s`）、`^Test[M-R]`（`77.990s`）、`^Test[S-Z]`（`41.404s`）。
+  - `go test -tags skipCi -count=1 ./internal/commandcenter/gitdiagnostics ./routers ./cmd/cc-local-workbench ./sdk/adapter/... ./cmd/cc-desktop ./clients/conformance` 全部 `ok`（`8.203s`、`10.043s`、`1.507s`、`13.222s`、`5.543s`、`3.611s`）；`./controllers` 显示 `[no test files]`（不作为测试通过证据），`./sdk/adapter/cmd/cc-connector` 同样无测试文件。
+- **未在本次本地运行**：`-race` 全量竞态套件、Linux 专属 `isolationtest`（Docker / `IsolationOSUser` / `sshd`）、Chromium `browsertest`、MySQL 集成用例、联网 `govulncheck`、前端/TS/Python SDK 测试（本次未改前端或 SDK 代码）及远程 CI（改动未提交未推送）。
+
+### 3.84 P0-2 CancelExecution 幂等回执与冲突回归（2026-12-26）
+
+- **新增回归测试（追加于既有 `internal/commandcenter/execution_recovery_test.go`，未新建 `.go` 文件）**：
+  - `TestCancelExecutionIdempotencyConflictAcrossTargets`：用两个本地适配器让任务 A、B 的执行进程同时处于 `running`；以 `operator` 和键 `same-cancel-key` 取消 A 成功，再以同一 `operator` 与同一键取消 B，期望 `ErrConflict`；断言 B 在数据库中仍 `running`、B 的真实子进程未退出、任务 B 无 `task.execution_cancel_requested` 事件、`cc_command` 仅 1 行；再换另一个 `RoleOperator` 人类以相同键字符串 `"same-cancel-key"` 取消 B 成功，证明按 `(tenant_id, actor_id, actor_kind, idempotency_key)` 隔离。
+  - `TestCancelExecutionReceiptReplayAndAuthorization`：Mock 用真实 `LeaseID` 取消真实进程并等到执行循环结束，断言 `cc_command` 恰好 1 行且其 `response` 反序列化结果与 `CancelExecution` 返回值 `reflect.DeepEqual`（证明回写为等待/确认后的最终快照）且 `TerminationUnconfirmed == false`；把数据库任务租约过期时间改为已过期后用同键同参回放，断言返回与首次完全一致、耗时 `<2s`、事件数与回执数不变；另一 `RoleOperator` 人类取消后经 `SetWorkspaceRole` 降为 `RoleViewer`，同键回放返回 `ErrDenied`；第三个 actor 使用同字符串键互不干扰。
+  - `TestCancelExecutionReplaySkipsSSHProbe`：基于进程内 SSH 测试服务构造两条 `termination_confirmed=0` 的 SSH 执行记录，用 `parseSSHConfirmProbeArgs` 统计远端确认探测次数；键 `ssh-idem-key-1` 首次在远端仍存活时产生 3 次探测且 `TerminationUnconfirmed=true`，远端可确认后同键回放返回与首次完全一致、`probes` 仍为 3、SSH 命令总数不增；换新键 `ssh-idem-key-2` 才增加探测（变为 4）并确认终止、任务恢复 idle；再回放旧键仍返回旧回执且不再探测；用 `ssh-idem-key-2` 指向另一条执行返回 `ErrConflict` 且不产生探测。
+  - `TestCancelExecutionHTTPAndCLIIdempotency`：① `NewHTTPHandler` 路由 `POST .../executions/{exec}/cancel`：首次 200，同 `Idempotency-Key` 换执行返回 `409` 且响应体含 `"conflict"`、执行 B 仍 `running`，原参数回放返回 200 且 JSON 对应执行 A；② `RunCLI` 直连磁盘 SQLite 执行 `execution-cancel`：首次退出码 `0`，同 `--key` 换目标退出码 `1` 且 stderr 含 `"version or state conflict"`、执行 B 仍 `running`，同参数重跑退出码 `0` 且 `cc_command` 仅 1 行。
+- **测试先行与修复前后对照**：实现 `CancelExecution` 修复前，上述 4 项全部 FAIL（同键第二次取消返回 `<nil>` 而非 `ErrConflict`、SSH 回放产生额外探测导致结果不等、HTTP 返回 200 且取消了执行 B、CLI 退出码为 0 且取消了执行 B）；实现后 4 项全部 PASS。
+- **实际运行并通过（Windows，Go 1.26.12，`CGO_ENABLED=0`，`-tags skipCi`）**：
+  - `gofmt` / `gofumpt -l` 对本次改动的 `runtime_store.go` 与 `execution_recovery_test.go` 零输出；`go vet -tags skipCi ./internal/commandcenter/...` 退出 `0`。
+  - 4 项新测试定向 `-count=1 -run '^(TestCancelExecutionIdempotencyConflictAcrossTargets|TestCancelExecutionReceiptReplayAndAuthorization|TestCancelExecutionReplaySkipsSSHProbe|TestCancelExecutionHTTPAndCLIIdempotency)$' -v`：全部 PASS，单测分别为 `5.40s`、`0.76s`、`0.78s`、`1.18s`（含 2 个子测试），包总耗时 `9.563s`。
+  - 既有取消/执行相关回归子集（`TestProjectCancelStopsRunningExecution`、`TestTaskCancelStopsRunningExecution`、`TestCancellationAckStopsRunningExecution`、`TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`、`TestLocalExecutionTimeout`、`TestLocalExecutionSingleActiveThenCancel`、`TestHumanCanCancelExecutionAndReadHistory`、`TestSSHCancelExecutionReconfirmsTerminationAndUnblocksTask`）全部 PASS，包耗时 `9.965s`。
+  - `go test ./internal/commandcenter -tags skipCi -count=1` 按五组拆分全过：`^Test[A-C]`（`84.250s`）、`^Test[D-F]`（`21.754s`）、`^Test[G-L]`（`31.309s`）、`^Test[M-R]`（`78.753s`）、`^Test[S-Z]`（`42.212s`）。
+  - 周边子包 `go test -tags skipCi -count=1`：`internal/commandcenter/gitdiagnostics`（`0.902s`）以及仓库级 `clients/conformance`（`0.951s`）、`cmd/cc-desktop`（`19.600s`）、`cmd/cc-local-workbench`（`0.471s`）、`routers`（`11.984s`）、`sdk/adapter`（`11.397s`）、`sdk/conformance/runner`（`2.284s`）全部 `ok`；`internal/commandcenter/browsertest`、`internal/commandcenter/isolationtest`、`sdk/adapter/cmd/cc-connector` 在本机标签下显示 `[no test files]`（按 `AGENTS.md` §6 不作为测试通过证据）。
+- **未在本次本地运行**：`-race` 全量竞态套件、Linux 专属 `isolationtest`（`//go:build linux && !skipCi`，需 Docker 与 `sshd`）、Chromium `browsertest`、MySQL 集成用例、联网 `govulncheck`、前端/TS/Python SDK 测试（本次未改前端或 SDK 代码）及远程 CI（改动未提交未推送）。
+
+### 3.85 P0-3 桌面三栏工作台跨项目上下文隔离与异步响应栅栏回归（2026-12-26）
+
+- **新增测试文件与测试清单**：
+  - 新建 `cmd/cc-desktop/desktop.test.mjs`（带 Apache-2.0 SPDX 头，零 npm 依赖，Node `v22.23.2` 内置 `node:test` + `node:vm` + 解析真实 `desktop.html` 的自研模拟 DOM + 可控 `deferred` 延迟 `fetch`；只通过 DOM 文本、按钮 `disabled` 与网络请求记录观察外部行为，不直接读取内部 `state`）：
+    1. `P0-3 reproduction: switching Alpha -> Beta immediately clears Alpha task, locks governance and sends no cancel for stale work v3`（Alpha `work` v3 → 切 Beta，`/api/stream/select` 与 Beta bootstrap 均挂起 → 立即点击 Cancel 断言 0 次 `/api/triage` 且按钮全 `disabled`、DOM 无 Alpha `work` v3 → 解开 stream 后再点仍 0 请求 → 解开 Beta 加载（Beta 恰有同名任务 `work` v7）→ 按钮恢复可用且发出的 Cancel 请求严格为 `project_id:"beta", task_id:"work", body.version:7`）。
+    2. `out-of-order ADE bootstrap responses (older project request or superseded refresh) are ignored`（Alpha 慢刷新请求晚于 Beta 加载完成后返回，不得覆盖 Beta；同一上下文内两次手动刷新的响应乱序返回时只接受最新一次）。
+    3. `switching tasks within one project locks governance so Approve never mixes new task id with old task deliverables`（同项目 `t-one` v3 / `hash-art-one` 切到 `t-two` v5 / `hash-art-two` 加载期间锁死全部治理按钮；加载完成后 Approve 仅携带 `t-two`、`version:5`、`artifact_version:2`、`hash-art-two`）。
+    4. `attention pointer jump and command palette task jump share the same project/task context fence`（跨项目提醒“定位”跳 Beta 与命令面板跳 `t-b` 均立即锁定治理、切流并清空旧上下文；加载完成后目标与哈希均对应目标任务）。
+    5. `mismatched project payload or failed project load never unlocks governed buttons; open-workbench never mixes projects`（请求 Beta 却返回 `project_id:"alpha"` 时不渲染 Alpha 任务且按钮保持锁定；`#open-wb-btn` 的 `target` 不拼出跨项目任务路径；Beta bootstrap 返回 503 时保持 fail-closed）。
+    6. `governed action in-flight lock prevents duplicate clicks and late Alpha completion cannot clobber Beta`（连击两次 Cancel 只发 1 个 `/api/triage`；Alpha 操作未完成时切到 Beta 并加载完 Beta，Beta 按钮可独立使用；Alpha triage 迟到完成后不覆盖 Beta 上下文）。
+  - 在 `cmd/cc-desktop/main_test.go` 追加两个 Go 测试（未新建 `.go` 文件，复用 `main_test.go` import 并新增标准库 `regexp`、`strconv`）：
+    - `TestDesktopJSContextIsolationAndRaceRegression`：通过 `exec.CommandContext`（60s 超时）运行 `node --test --test-reporter=tap <abs path>/desktop.test.mjs`，非零退出即失败，并断言 TAP 汇总满足 `pass >= 6` 且 `fail == 0`、`skipped == 0`（防止 `AGENTS.md` §6 禁止的 0 测试或全跳过假通过）；仅当 `exec.LookPath("node")` 找不到时 `t.Skipf`。
+    - `TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables`：在真实 SQLite Store 中创建项目 `boot-proj` 与按 ID 排序的 `boot-task-a`、`boot-task-b` 两个任务并分别 `Claim→Start→SubmitResult→AttachArtifactContent` 生成不同 SHA-256 的产物；配置 owner Bearer profile 后请求 `/api/ade/bootstrap?project=boot-proj`（不带 `task`），断言返回 `task_id=="boot-task-a"` 且 `ide_workspace.task_id`、`scoped_artifacts`（全部 `task_id` 与哈希）及 `deliverables.artifacts` 的哈希只对应 `boot-task-a`；再请求 `&task=boot-task-b` 断言只返回 `boot-task-b` 的产物与哈希。
+- **测试先行与修复前后对照**：
+  - 未修改 `desktop.js`/`main.go` 前，先运行 `node --test`：6 个测试 **6 FAIL / 0 PASS**。其中第 1 个测试精确捕获两次请求 `[{"action":"cancel-request","project_id":"beta","task_id":"work","idempotency_key":"...","body":{"version":3}}, ...]`（一次为点击按钮触发，一次为绕过 disabled 的程序化 `fireEvent` 触发），与报告中的 `{action:"cancel-request", project_id:"beta", task_id:"work", body:{version:3}}` 参数完全一致；第 2 个捕获迟到的 Alpha 响应覆盖出 `Stale Alpha Work`；第 6 个连击产生 2 个 `/api/triage` 请求。
+  - 同期运行 `go test ./cmd/cc-desktop -tags skipCi -count=1 -v -run '^(TestDesktopJSContextIsolationAndRaceRegression|TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables)$'` 两项均 FAIL（包装测试内 6/6 FAIL，`failCount=6`；bootstrap 测试报 `default task must resolve to "boot-task-a", got project="boot-proj" task=""`）。
+  - 实现 `desktop.js` 与 `main.go` 修复后，上述全部转为 PASS。
+- **实际运行并通过（Windows，Go 1.26.12，Node `v22.23.2`）**：
+  - 静态检查：`go vet ./cmd/cc-desktop` 退出码 `0`；`gofumpt -l cmd/cc-desktop/main.go cmd/cc-desktop/main_test.go` 零输出；`node --check cmd/cc-desktop/desktop.js` 与 `node --check cmd/cc-desktop/desktop.test.mjs` 退出码均为 `0`。
+  - 直接 JS 测试：`node --test cmd/cc-desktop/desktop.test.mjs` → `# tests 6`、`# pass 6`、`# fail 0`、`# skipped 0`（`duration_ms` 约 `297`）。
+  - CI 等价（不带 `skipCi`，与 `.github/workflows/sdk-conformance.yml` 步骤一致）：
+    - `go test ./cmd/cc-desktop -count=1 -v -timeout 2m`：7 个 Go 测试全部 PASS（含 `TestDesktopJSContextIsolationAndRaceRegression (0.44s)`、`TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables (0.38s)`，以及原有 5 个测试全 PASS 未回归），包总耗时 `8.751s`。
+    - `go test ./clients/conformance ./cmd/cc-desktop -count=1 -timeout 2m`：`clients/conformance` ok `5.161s`、`cmd/cc-desktop` ok `8.806s`（非零测试、无跳过）。
+  - `-tags skipCi` 等价（与 `.github/workflows/build.yml` 标签一致）：`go test ./clients/conformance ./cmd/cc-desktop -tags skipCi -count=1 -timeout 2m` → `clients/conformance` ok `0.933s`、`cmd/cc-desktop` ok `8.483s`。
+  - 跨平台交叉编译（`CGO_ENABLED=0`）：`GOOS=linux GOARCH=amd64 go build` 与 `GOOS=darwin GOARCH=arm64 go build ./cmd/cc-desktop` 均成功（临时二进制已清理）。
+  - Web 前端回归：`node --test web/tests/command-center-browser-evidence.test.mjs web/tests/command-center.test.mjs web/tests/command-center-app.test.mjs web/tests/command-center-a11y.test.mjs` → **161 PASS / 0 fail / 0 skipped**（`duration_ms` 约 `45058.5`）。其中包含校验 `sdk-conformance.yml` 精确命令文本的测试，确认本次未修改 `.github/workflows/`（`git diff --stat -- .github/workflows/` 为空）且未破坏 workflow 契约断言。
+- **未在本次运行 / 说明**：
+  - P0-3 只修改 `cmd/cc-desktop/`（`desktop.js`、`main.go` 的 `handleADEBootstrap` 默认任务解析、测试与文档），未改动 `internal/commandcenter` 代码（P0-1/P0-2 在该根包的五组 `-tags skipCi` 全量回归已于 §3.84 通过），故本轮未重复运行根包五组全量、`-race` 竞态套件、Linux `isolationtest` 与 Chromium `browsertest`。
+  - `TestDesktopJSContextIsolationAndRaceRegression` 在未安装 Node 的机器上会按设计 `t.Skipf`；本机与 GitHub Actions CI（`setup-node@v4` Node 22）均具备 Node，本地执行为实际运行而非跳过。
+  - 未在真实 Edge/Chrome `--app=` 窗口中做人工点击切换项目的 GUI 端到端操作（本次用解析真实 HTML 的 DOM 与真实 Go Store/HTTP 回环覆盖）；改动未 commit、未 push，远程 CI 未触发。
+
+### 3.86 P0-4 v35→历史 v36→v38 与已盖章 v37 容器终止标志迁移修复回归（2026-12-26）
+
+- **改动范围**：`internal/commandcenter/schema.go`（`currentSchemaVersion` 37→38）、`internal/commandcenter/execution_termination.go`（新增 `migrateExecutionTerminationV38`）、`internal/commandcenter/store.go`（迁移链新增 `version < 38` 分支）；测试在 `internal/commandcenter/execution_recovery_test.go`（带 `"database/sql"` import、内嵌历史函数与 fixture）。未新增第三方依赖，未改 `AGENTS.md` §2 不变量，未 commit/push。同步文档：`AGENTS.md`、`internal/commandcenter/README.md`、`08-Implementation-Status.md` §3.95、本节。
+- **测试先行与历史函数真实性核对**：
+  - 新增测试：`TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade`、`TestMigrationV38RepairsDatabaseAlreadyStampedV37`。13 行夹具在“历史 v36 后预期 `legacyV36` → 修复后 `want`”下的期望为：
+    - `local-failed`（本地 failed exit 1）：`1 → 1`
+    - `local-timeout`（本地 timed_out exit -1）：`1 → 1`
+    - `local-cancel-no-receipt`（本地 cancelled 无回执）：`0 → 0`
+    - `ctr-failed-125`（容器 failed exit 125）：`1 → 0`
+    - `ctr-failed-1`（容器 failed exit 1）：`1 → 0`
+    - `ctr-failed-minus1`（容器 failed exit -1）：`1 → 0`
+    - `ctr-timeout`（容器 timed_out exit -1）：`1 → 0`
+    - `ctr-cancel-receipt`（容器 cancelled 有 `cc_command` cancelled 回执）：`1 → 0`
+    - `ctr-cancel-no-receipt`（容器 cancelled 无回执）：`0 → 0`
+    - `ctr-succeeded`（容器 succeeded exit 0）：`1 → 1`
+    - `ctr-running`（容器 running）：`0 → 0`
+    - `ssh-failed-exit7`（SSH failed exit 7）：v36 后 `0`，v37 回填后 `1 → 1`
+    - `ssh-transport-loss`（SSH failed exit -1）：`0 → 0`
+    即经历史 v36 路径下，修复前恰有 **5 个**非 running/非 succeeded 的容器行被历史 v36 误标为 `1`（`ctr-failed-125`、`ctr-failed-1`、`ctr-failed-minus1`、`ctr-timeout`、`ctr-cancel-receipt`），修复后全部收敛为 `0`。
+  - 内嵌副本 `legacyV36MigrateExecutionTermination3a605210` 已用 PowerShell 正则抽取与 `git show 3a605210:internal/commandcenter/execution_termination.go` 的 `migrateExecutionTermination` 全文做 `-ceq` 比较，结果 `verbatim body match: True`。
+  - 修复前实跑命令：
+    `go test ./internal/commandcenter -tags skipCi -count=1 -v -run '^(TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade|TestMigrationV38RepairsDatabaseAlreadyStampedV37)$' -timeout 2m`
+    结果：exit 1，包耗时 `7.745s`。两个测试的 fixture 中间态自检（历史 v36 后 `user_version=36` 且 13 行等于 `legacyV36`；已发布 v37 后 `user_version=37` 且 `ctr-failed-125` 仍为 `1`）均通过；随后断言失败：
+    - `TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade` 的 Path A（`v35` 直接升级到工作区 `v37`）13 行标志断言全部通过；Path B（`v35` → 历史 `3a605210` v36 → 工作区 `v37`）在上述 5 个容器行（`ctr-failed-125`、`ctr-failed-1`、`ctr-failed-minus1`、`ctr-timeout`、`ctr-cancel-receipt`）均报 `termination_confirmed=1, want 0` 且 `expected ErrBusy fence, got <nil>`（直接证明错误标志导致 `requireTaskExecutionIdle` 栅栏误放行），并伴随与 direct 路径分歧及 `user_version=37 currentSchemaVersion=37, want 38`。
+    - `TestMigrationV38RepairsDatabaseAlreadyStampedV37`（`v35` → 历史 v36 → 已发布 v37 `61676e17`–`968a2be8` 原 SQL，`user_version=37`）同样在 `Open` 后保留上述 5 行 `1`、栅栏返回 `<nil>` 而非 `ErrBusy`，并报 `user_version=37, want 38`。
+- **修复后实跑结果（Windows，Go 1.26.12，全部 `-count=1`）**：
+  - 定向迁移测试（`-tags skipCi`，`-run 'Migration|TerminationMigration'`）：28 个顶层测试全部 PASS（含新增两项 `0.79s`/`0.70s`、`TestMigrationV35ToV37KeepsContainerFailuresUnconfirmed` `3.18s`、`TestMigrationV37RepairsLegacySSHPositiveExitRows` `0.95s`、`TestExecutionTerminationMigrationKeepsUnsettledLegacyCancellationBlocked` `0.51s` 及各 v13–v35 迁移测试），`ok ... 18.140s`，无 `TempDir` 文件占用清理警告。
+  - 不带 `skipCi` 默认标签跑新增两测试：均 PASS（`4.02s`/`0.76s`，`ok ... 6.095s`），无 skip。
+  - 根包 `internal/commandcenter` 按 `AGENTS.md` §6 的 `-tags skipCi` 全量以 5 个测试名前缀分组运行（与 §3.84 相同方式，单进程包内无跳过；各组 exit 0）：
+    - `^Test[A-C]`：`ok ... 76.249s`（墙钟 `80.096s`）
+    - `^Test[D-F]`：`ok ... 19.643s`（墙钟 `23.412s`）
+    - `^Test[G-L]`：`ok ... 28.184s`（墙钟 `31.81s`）
+    - `^Test[M-R]`：`ok ... 81.647s`（墙钟 `85.569s`）
+    - `^Test[S-Z]`：`ok ... 41.020s`（墙钟 `45.591s`）
+  - 静态检查：`go vet -tags skipCi ./internal/commandcenter/...` exit 0；默认标签 `go vet ./internal/commandcenter/...` exit 0；`GOOS=linux GOARCH=amd64 go vet -tags skipCi ./internal/commandcenter/...` exit 0；`gofumpt -l` 检查 4 个改动 Go 文件输出为空（exit 0）。
+  - 周边包回归（`-tags skipCi` 与默认标签各跑一遍，全部 `ok` 且 exit 0）：
+    - `-tags skipCi`：`clients/conformance`（`1.514s`）、`routers`（`12.196s`）、`cmd/cc-local-workbench`（`0.407s`）、`cmd/cc-desktop`（`17.477s`）、`sdk/adapter`（`12.312s`）、`sdk/conformance/runner`（`1.187s`）以及 `internal/commandcenter/gitdiagnostics`（`0.707s`）；`browsertest` 与 `isolationtest` 在 `-tags skipCi` 下为 `[no test files]`（按 §6 不计为测试通过证据）。
+    - 默认标签：`clients/conformance`（`5.433s`）、`routers`（`12.261s`）、`cmd/cc-local-workbench`（`1.544s`）、`cmd/cc-desktop`（`17.931s`）、`sdk/adapter`（`12.989s`）、`sdk/conformance/runner`（`2.535s`），子包 `browsertest`（`46.618s` 实跑通过）与 `gitdiagnostics`（`5.423s`）；`isolationtest` 为 `[no test files]`（Windows 无测试文件），不计为通过。
+    - 注：一次探索性调用把不存在的路径 `./internal/commandcenter/testapi` 加入列表导致 `directory not found` 的 `setup failed`（与代码无关）；随后改用 `go list ./internal/commandcenter/...` 枚举真实子包重跑，上述结果均无 `setup failed`。
+- **未验证项与边界（如实说明，不夸大）**：
+  - 未启动任何真实生产 OCI 容器（测试仅写入占位 `podman` 文件以满足 `SetContainerRuntime` 静态校验），也未核实真实部署环境中是否仍有存活容器。迁移只修正数据库标志以恢复 fail-closed 栅栏，**不会**自行杀死或检查真实容器进程；被重置为 `0` 的存量任务需由操作员走既有 `CancelExecution`（`confirmContainerTermination` 向 OCI 守护进程核实）确认容器已退出后才会解除栅栏。
+  - 历史 v36 迁移逻辑来自测试内嵌的逐字节一致函数副本（离线运行，未拉取历史二进制/远程执行 `3a605210` 二进制文件）。
+  - 未运行 `-race` 竞态套件（本机 `CGO_ENABLED=0`）；`isolationtest` 仅在 Linux 上有测试文件，本轮只做了 `GOOS=linux` 的 `go vet` 编译级检查，未在 Linux 实跑；远程 GitHub Actions CI 未触发（未 commit、未 push）。
+
+### 3.87 v38 终止确认、回执重放和桌面上下文复验（2026-12-27）
+
+本地 `968a2be8` 加未提交改动。Windows amd64，Go 1.27.4，`CGO_ENABLED=1`，Node v24.20.0。使用临时 SQLite、虚构项目、合成凭证、本地子进程、模拟 OCI 运行时、回环服务和模拟 DOM。实现状态见 [§3.96](../08-Implementation-Status.md)。
+
+**先复现再修复**
+
+- 后端新增 [execution_fence_regression_test.go](../internal/commandcenter/execution_fence_regression_test.go)。`TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands` 和 `TestLifecycleReplayAndDenialPreserveTerminationFence` 在修复前观察到拒绝或回放后锁文件消失、阻断提前解除。`TestCancelExecutionReplayBeforeRunnerExitStaysUnconfirmed` 观察到取消刚提交时旧回执过早显示已确认。`TestExecutionStartReplayAfterRestartAndCancellation` 观察到同一执行已取消而启动键仍返回运行中。修复后均通过。
+- `TestMigrationV38ContainerReconfirmationSurvivesReopen` 在原 v38 修复上即通过。模拟容器仍存在时保留阻断，复用旧键不重新探测，新键确认退出并重开数据库后仅解除目标任务的阻断。
+- 桌面端 `TestADEBootstrapRejectsUnavailableOrMismatchedTaskScope` 覆盖 9 类故障，每类分别测试默认任务和显式任务。修复前错误响应会被包装成 HTTP 200。`TestDesktopProfileSwitchCommitsAfterRegistration` 在注册失败时曾观察到配置和凭证被替换。新增脚本覆盖同项目刷新失败、嵌套数据不一致、空项目和配置切换。修复后均通过，Go 包装测试要求脚本至少 10 项通过、零失败、零跳过。
+
+**复跑命令**
+
+从仓库根目录运行。以下测试批次有重叠，统计时不相加。
+
+```powershell
+go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd/cc-desktop -run '^Test(SubmitResult|ReviewAndRequestRevision|ArtifactTransitions|LifecycleReplay|CancelExecution|ExecutionStartReplay|MigrationV35ViaHistorical|MigrationV38|ADEBootstrap|DesktopJSContext|DesktopProfileSwitch)'
+go test -race -tags skipCi -count=1 -p 1 -timeout 8m -v ./internal/commandcenter ./cmd/cc-desktop -run '^Test(LifecycleReplayAndDenialPreserveTerminationFence|LocalNonContainerOrphanHealsAcrossLifecycleEntrypoints|UnconfirmedExecutionBlocksHandoffReassignAndRuntimeSwitch|ArtifactTransitionsReconcileOnlyAuthorizedNewCommands|CancelExecutionReplayBeforeRunnerExitStaysUnconfirmed|ExecutionStartReplayAfterRestartAndCancellation|MigrationV38ContainerReconfirmationSurvivesReopen|CancelExecutionReceiptReplayAndAuthorization|ExecutionReplayWhileRunningDoesNotStartTwice|SubmitResultBlockedWhileExecutionRunning|DesktopProfileSwitchCommitsAfterRegistration|ADEBootstrap.*|DesktopJSContextIsolationAndRaceRegression)$'
+node --test --test-reporter=tap cmd/cc-desktop/desktop.test.mjs
+npm --prefix web run test:command-center
+go vet -tags skipCi ./internal/commandcenter ./cmd/cc-desktop
+go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copylocks,defers,directive,errorsas,framepointer,httpresponse,ifaceassert,loopclosure,lostcancel,nilfunc,shift,sigchanyzer,slog,stdmethods,stringintconv,structtag,testinggoroutine,tests,timeformat,unmarshal,unreachable,unsafeptr,unusedresult" ./... -tags skipCi -count=1 -p 1
+```
+
+| 本次检查 | 结果 |
+|---|---|
+| P0 定向测试 | 后端 15 项、桌面 4 项，19 项全部通过，无跳过。 |
+| 全仓 `skipCi` 与 §2 指定的 vet 检查 | 退出码 0。按顶层 `--- PASS` 统计 609 项通过、1 项跳过、0 项失败。33 个包返回 `ok`，28 个包没有测试文件。 |
+| 全仓中的相关包 | `internal/commandcenter` 399 项，`gitdiagnostics` 8 项，`cmd/cc-desktop` 9 项，`clients/conformance` 2 项，`routers` 7 项，以上均无顶层跳过。 |
+| 定向 `-race` | 后端 10 项、桌面 4 项，全部通过。未运行全仓竞态检测。 |
+| 桌面 JS 与 Web | 桌面脚本 10/10、Web 工作台 161/161，均零跳过。桌面脚本也由 Go 包装测试运行。 |
+| 静态检查 | 上述两个包在 Windows 上的 `go vet` 和 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` 交叉 `go vet` 均退出 0。本轮编辑的 9 个 Go 文件通过 `gofmt -l` 和 `gofumpt -l` 检查。`node --check cmd/cc-desktop/desktop.js` 退出 0。 |
+
+**跳过与边界**
+
+- 单独执行 `go test -count=1 -tags skipCi -v ./util -run '^TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable$'` 再次跳过。当前仓库 `git rev-parse --show-object-format` 输出 `sha256`，Go 读取库报告 `core.repositoryformatversion does not support extension: objectformat`。此项未计入通过数。
+- 全仓测试使用常规 Windows 临时目录，避免沙箱临时路径的 `#` 影响 SQLite 文件 URI，以及长路径干扰 Git 测试。已单独核对沙箱中的竞态测试与桌面脚本结果。
+- 另用独立的只读审查用例复验了[后续清单](p0-fix-development-order.md#3-后续开发顺序)中的五项问题，仍可复现。它们不在上述仓库测试统计内。
+- 本轮没有运行真实 Linux 容器或 SSH、真机与屏幕阅读器、Chromium 浏览器验收、生产外部服务、实模凭证或远程 CI。交叉静态检查仅覆盖编译目标。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
@@ -1219,6 +1383,8 @@ go vet ./internal/testenv ./audio ./audit ./split ./tool/windows_uia
 ```
 
 ## 6. 九条不变量回归矩阵
+
+v38 追加的状态机、幂等、回放和权限回归登记在 [AGENTS.md 状态表](../AGENTS.md) 与本指南 §3.87。下文 28 项为 2026-12-01 的基线。
 
 `internal/commandcenter` 是九条不变量的主要承载体；`routers` 只验证 HTTP 层的 `side_effects:false` 透传，`internal/teamtemplate` 只有一个模板层的环测试。2026-12-01 把 `06-Testing.md` §3 表中列出的 28 个命名测试串成一组执行：
 

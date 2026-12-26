@@ -1,5 +1,7 @@
 # 实现状态表
 
+> 2026-12-27 本地工作树复验见 §3.96 和 [P0 修复与后续开发顺序](docs/p0-fix-development-order.md)。当前 schema 为 v38。下列早期核验时间、提交与测试数量均属于各自的历史快照。
+
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
 
@@ -693,6 +695,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **P7-1（FR-025 运行期动态依赖，`1852d8d3`）**：将 `POST /v1/projects/{project}/tasks/{task}/dependencies` 暴露至 `HostRoutes()`，新增 `Backend.updateTaskDependencies` 与 `web/src/lib/command-center-runtime-dependencies.ts`，在 `TaskIntervention` 为未分配的 `ready`/`blocked` 任务提供运行期依赖编辑器，写入前强制全图 DAG 环检测与条件门可满足性重算。
 - **P7-2 & 矩阵组织（schema v33–v34，`f3f06ea8` + `4d68b76d`）**：新增 `org_learning.go`（`cc_org_proposal`），支持基于 `openagent.capability-stats/v1` 的受控组织学习提案与所有者显式审批（批准时同事务复用 `authorizeTenantPolicyWriteTx` / `upsertTenantPolicyTx` / `applyRoleUpdateTx`）；开放 `GET/POST /v1/workspaces/{workspace}/policies`、`.../proposals`、`.../proposals/{proposal}/decide` 至 REST、`HostRoutes()` 与 Web `WorkspaceGovernancePanel`。同步落地 schema v34 `team_matrix.go`（`cc_team`、`cc_team_assignment`）非授权规划矩阵、`GET /v1/workspaces/{workspace}/team-matrix` 与 `POST /v1/workspaces/{workspace}/teams*` 路由，并对早期 v17 合成库迁移补充 `tableExists(tx, "cc_agent_identity")` 前置守护（`4d68b76d`）。
 - **P7-3（受控跨 Harness 执行交接，schema v35，`862702be`）**：新增 `harness_handoff.go`（`cc_harness_handoff`），要求人类写入权限、`session_control_lease` 单写者校验（持有锁时必须匹配 `control_lease_id` 且交接后清空）、目标角色与目标 Adapter 健康/白名单校验、在途执行同事务取消并提交后发送信号，仅记录客观 `RecoveryEvidencePoint`（拒绝传入 `context_text`/`file_snapshot`/`agent_claim_in_objective`），接入 REST、`HostRoutes()`、`CommandCenterBackend.ts` 与 `TaskIntervention`。
+  - 2026-12-27 复验补注。当前 `HandoffExecution` 会在交接前检查执行是否已终止。存在运行中或未确认终止的执行时返回 `ErrBusy`。先显式取消并确认退出，再交接。早期关于自动停止在途执行的描述不适用于本工作树。
 - **P7-4（FR-005 IDE 多面板工作台，`5e9dfc49`）**：新增只读 `GET /v1/projects/{project}/ide-workspace`（`ide_workbench.go`，`side_effects:false`）及 `HostRoutes()` 与 `web/src/lib/command-center-ide-workbench.tsx`（挂载为 `Dashboard` 中 `IDE Workspace` 分区），整合 Context & DAG、Scoped files & artifacts（仅项目级 `cc_artifact_content` 元数据，禁止任意宿主机路径）、Session transcript 与 Runtime console（剥离凭证引用并遵守脱敏）。
 - **最终代码后回归结果（`4d68b76d`）**：`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia` 与 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1` 均退出 0（**887 PASS / 0 FAIL / 31 pkg ok / 27 no-test / 1 SKIP**，仅 `TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`）；`go run ./sdk/conformance/runner`（`typescript_steps:8, python_steps:8, idempotent:true`）、Web **150/150 PASS** + `typecheck` + `lint` + 隔离 Vite 生产与响应式夹具构建 + `browsertest` `go vet` 与 `go test -c` 编译、`clients/desktop` 2/2 + `typecheck`、`clients/mobile` 2/2 + `typecheck`、`sdk/typescript` 24/24 + `typecheck`、`sdk/python` 37/37 全部通过（详见 `docs/testing.md` §3.61）。
 - **仍开放发布门禁**：新提交序列推送后的目标分支同 SHA 四流远程 CI（Linux `-race`、Python wheel、真实 390/768/1280 Chromium 渲染、dependency-audit）、原始 ZIP 校验、低权限 OS/容器/SSH 隔离、真实外部 OTLP/Connector 部署与实机辅助技术验收仍开放。
@@ -906,6 +909,93 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
   - `command-center-browser-evidence`（ID `17888599513`，`1030` bytes，`sha256:7a6f19d63358dd78e4719ec7c72f1afcf42c1f0bc5d0bfd4b0ecef1887299885`，`verified_from_file: true`）：`viewports: [390, 768, 1280]`。
   - `command-center-linux-isolation-evidence`（ID `17889935872`，`1112` bytes，`sha256:52fdf97b694ab9e29da36561fa0005c002c2fe861c4383707ca8e87a486c1142`，`verified_from_file: true`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全部 `pass`（0 SKIP / 0 FAIL）。
 - **仍开放的外部/硬件发布门禁**：多主机生产 SSH 部署、真实 CLI 厂商人工重登录与版本锁定兼容性（`FR-051` 保持 `进行中`）、真机与屏幕阅读器无障碍验收、外部生产 OTLP/Connector 部署、实模凭证 Benchmark 评估及 npm / PyPI / Go module 正式发包。
+
+## 3.90 schema v37 终止确认加固、生命周期自愈与 Windows SSR 测试修复（2026-12-26）
+
+- **容器与本地生命周期锁加固**：
+  - 在 `beginExecution` 阶段对所有 `AdapterLocal`（含非容器与 `IsolationContainer`）预创建并立即加排他 OS 锁（`cc-lifetime-locks/<id>.lock` / `<id>.container.lock`），由 `heldLifetimeLock` 直接移交给 runner；`confirmContainerTermination` 在探测 OCI 守护进程前先确认宿主机 `.container.lock` 未被占用，阻断跨 Store 启动前窗口因 `"No such container"` 误解封栅栏。
+  - 兼容磁盘型 SQLite `file:` URI（`resolveSQLiteLifetimeDir`），纯内存库（`:memory:` / `mode=memory`）仍返回空。
+  - Windows `processTree.release()` 改为返回 `bool`，在关闭 `KILL_ON_JOB_CLOSE` 句柄并释放 `LockFileEx` 之前通过 `QueryInformationJobObject(JobObjectBasicAccountingInformation)` 有界等待 `ActiveProcesses == 0`。
+- **迁移过滤、门禁一致性与运维入口**：
+  - `migrateExecutionTermination`（`<v36 -> v37`）与 `execution_lifetime.go` 查询均排除 `isolation.mode == 'container'` 的 `local` Adapter，避免将未确认的容器失败/超时记录误标为已确认。
+  - 将 `reconcileLocalNonContainerTerminations` 接入 `Claim`、`RecoverExpired`、`RetryTask`、`ReassignTask`、`HandoffExecution` 及 `ReconcileAutoRecoveryOnce`；`HandoffExecution` 与 `ReassignTask` 阻止在存在未确认（非 running）执行记录时推进，`requireAgentRuntimeMutable` 由 `state='running'` 收紧至 `termination_confirmed=0`。
+  - 新增本地库运维命令 `ccctl execution-cancel`（不开放 `HostRoutes()` 执行路由，亦不新增 MCP 工具），复用 `Store.CancelExecution` 与权限/审计校验。
+- **Windows 测试隔离、许可证头与文档同步**：
+  - 修复 [web/tests/command-center-a11y.test.mjs](web/tests/command-center-a11y.test.mjs) 与 [web/tests/command-center-app.test.mjs](web/tests/command-center-app.test.mjs) 在 Windows 小写盘符 `cwd` 下因 Vite 规范化盘符导致的双 React 实例问题（统一经 `realpathSync.native` 解析根路径与 CJS `react` / `react-dom/server`）。
+  - 补齐 `execution_lifetime*.go`、`execution_recovery_test.go`、`web/tests/command-center*.test.mjs` 与 `web/scripts/generate-command-center-icons.mjs` 的 Apache-2.0 许可证头，并将 `AGENTS.md` 与 `internal/commandcenter/README.md` 同步至 schema v37。
+  - 新增 5 项回归测试（见 `docs/testing.md` §3.81）。
+
+## 3.91 共享客户端能力与零依赖原生桌面端（ADR-0037，2026-12-26）
+
+- **Stage 1（已提交 `2643da48`）**：补齐 `clients/shared`、`clients/desktop`、`clients/mobile` 零依赖共享能力与 `clients/conformance` 实时 Go 回环一致性测试（`SecretStorageBridge`、`"bearer"` / `"session"` 双认证模式、可恢复 WebSocket `/stream` 去重与 `1008` 撤权永久停机、4 MiB 响应上限、三层事实 fail-closed 校验与 1:1 人工治理命令；回环测试实际捕获并修复了 `registerDevice` / `revokeDevice` 缺少 `Idempotency-Key` 的 `HTTP 400` 缺陷）。
+- **Stage 2（零依赖桌面端，`ADR-0037`）**：
+  - 新增 [`docs/adr/0037-desktop-client-architecture.md`](docs/adr/0037-desktop-client-architecture.md)，更新 `docs/adr/README.md`、`docs/adr/0036-web-pwa-delivery-scope.md` 与 `03-ADR.md` ADR-025 状态。
+  - 扩展 `clients/shared`（`getIDEWorkspace`，校验 `protocol_version === "1.0"` 与 `side_effects === false`）与 `clients/desktop`（`profile.ts` 非密文配置校验与同源导航守卫、`workspace-companion.ts` 本地路径校验 / 环境变量传参 `ccctl` / 脱敏、`DesktopShell.fromProfile` / `openDeliveryPointer` / `startLiveAttentionWatcher`），`clients/conformance` 扩至 7 项实时回环场景。
+  - 新增 `cmd/cc-desktop` Go 原生桌面宿主（仅监听字面回环 IP，强制 `Host`/CSP/`Origin`/常量时间 CSRF，Windows DPAPI 与 POSIX `0600` AES-256-GCM 凭据库，Edge/Chrome/Chromium `--app=` 隔离窗口启动，Gorilla WebSocket `/stream` 实时监听与 `1008` 永久停机，1:1 `/v1/` 治理代理，只读本地工作区敏感文件名保护，进程内 `commandcenter.RunCLI` `ccctl` 诊断桥与脱敏）。
+  - 将 `clients/{shared,desktop,mobile}`、`clients/conformance` 与 `cmd/cc-desktop` 接入 `.github/workflows/sdk-conformance.yml`，同步更新发布元数据校验与证据测试（未新增任何 Go 或 npm 依赖）。
+  - **仍开放的外部发布门禁**：桌面端跨 OS 代码签名/公证、自动更新分发、真机托盘/无障碍交互验证及原生 macOS Keychain / Linux Secret Service 适配。
+
+## 3.92 P0-1 提交成果/人工审批与在途执行栅栏修复（2026-12-26）
+
+- **问题与根因**：未配置 `VerifierSpec` 的任务在本地执行进程仍在运行（`cc_execution.state='running'`、`termination_confirmed=0`）时可调用 `SubmitResult`；`SubmitResult` 只把任务推进到 `awaiting_review` 并清空租约（`lease_id=''`，此后 Mock 因租约不匹配也无法再自行调用 `CancelExecution`），既不取消也不检查在途执行。随后 `Review(approve=true)` 将任务置为 `completed` 并在 `transition` 内触发 `resolveDependents` 放行下游 `ready`，出现“任务 `completed`、执行 `running`、下游 `ready`”并存，原进程继续修改工作区文件而下游已开始使用文件。
+- **修复语义（复用既有 `termination_confirmed` 栅栏，不改 `AGENTS.md` 第 2 节不变量）**：
+  - `SubmitResult`（`store.go`）、`Review`（`store.go`，通过与驳回均覆盖）、`RequestRevision`（`deliverables.go`）在事务提交转移前统一要求 `requireTaskExecutionIdle`（`runtime_store.go`，存在任意 `termination_confirmed=0` 执行记录即返回 `ErrBusy`，HTTP 映射为 `409 execution_busy`）。
+  - 初版在事务外尝试确认普通本地进程是否已经退出。§3.96 将此步骤移入通过授权和幂等检查的新命令事务，只有提交成功才删除已释放的锁文件。容器、运行中的执行、缺失或仍被占用的锁不会由此放行。
+  - 被拦截时事务整体回滚：不清租约、不结算预算、不写成果/评审记录、不写幂等回执，同一幂等键与租约可在执行终止确认后重试成功；`Review` 拦截时不会隐式杀死执行进程，操作员如需终止仍显式调用 `CancelExecution` / `Cancel`。
+  - 范围边界：`FailTask`、`Cancel`、`AcknowledgeCancellation`（显式取消/可控终止路径，同事务标记执行 `cancelled` 并在提交后 `signalExecution`）以及 `on_failed_terminal` / `on_cancelled` 门语义本次未改动；`Claim` 原本就已有 `requireTaskExecutionIdle` 栅栏。
+- **证据与验证**：新增 `TestSubmitResultBlockedWhileExecutionRunning`、`TestReviewAndRequestRevisionFenceUnconfirmedExecutions`（含存量 `awaiting_review` + 在途执行、非 running 但 `termination_confirmed=0` 对三入口的拦截）、`TestSubmitResultReconcilesExitedLocalExecutionUnderLifetimeLock`（锁占用拦截与释放后自愈两个方向），位于 `internal/commandcenter/execution_recovery_test.go`；修复前 3 项全部 FAIL（实际返回 `nil` 而非 `ErrBusy`），修复后全部 PASS，`go vet`、`gofumpt` 与 `skipCi` 分组回归结果详见 `docs/testing.md` §3.83。
+
+## 3.93 P0-2 CancelExecution 幂等键与持久化回执绑定修复（2026-12-26）
+
+- **问题与根因**：`CancelExecution`（`internal/commandcenter/runtime_store.go`）要求幂等键非空，但此前完全没有读写 `cc_command`，也未将键与请求指纹、执行目标绑定。实测同一个幂等键 `same-cancel-key` 先取消 Execution A 成功、再对 Execution B 调用也成功，两个执行都被取消，违反 `AGENTS.md` §2 第 5 条幂等不变量；直连 SQLite 的 `ccctl execution-cancel`（`client.go` `runExecutionCancelCLI`）因直接调用 `store.CancelExecution` 同样受影响。
+- **修复语义（补齐 §2.5 实现，不改第 2 节不变量文本，不回写 `client.go`）**：
+  - 采用执行器式回执模式（与 `Execute`/`finishExecution` 一致）：键存入 `cc_command`（沿用 `(tenant_id, actor_id, actor_kind, idempotency_key)` 主键，同一 actor 不同键空间隔离、跨操作共享键空间），指纹为 `commandFingerprint("execution.cancel", ...)`（绑定 operation、project、task、execution ID 与 `CancelExecution` 请求体含 `lease_id`）。
+  - 当前实现见 §3.96。`mutateReplay` 在同一事务里复核权限、比较指纹并读取已有回执。新请求额外检查 Mock 租约。对运行中的执行，事务写入 `cancelled`、`termination_confirmed=0`、一次取消事件和含 `termination_unconfirmed=true` 的初始回执。提交后发送停止信号、等待并按适配器确认，再更新本键的回执。
+  - 重放语义：同键同指纹重放在通过当前粗粒度权限检查后直接返回该键已保存的回执（执行尚未退出时可能仍显示未确认），不再触发 `signalExecution`、不重复写取消事件、不再做 SSH/容器/远端探测，也不要求租约仍未过期。回放前校验当前权限（Mock 需仍为已注册 mock，Human 需仍具项目写权限），角色降为 `RoleViewer` 后回放返回 `ErrDenied`。
+  - 冲突语义：同 actor 同键但目标执行不同或请求参数不同返回 `ErrConflict`（HTTP 映射 `409 conflict`），不取消新目标、不产生新事件或外部探测；不同 actor 使用相同键字符串互不影响。授权检查、回执查询和首次写入由同一命令事务处理。
+  - `ccctl execution-cancel` 不改 `client.go`：Store 返回 `ErrConflict` 时按既有错误分支输出 `error: version or state conflict` 到 stderr 并以退出码 `1` 结束，重放成功退出码为 `0`；运维侧如需对终止未确认的执行再次触发外部探测，使用新的幂等键（既有测试与再确认辅助函数原本即使用新键）。
+- **证据与验证**：新增 4 个测试（`internal/commandcenter/execution_recovery_test.go`）：`TestCancelExecutionIdempotencyConflictAcrossTargets`（精确复现 `same-cancel-key` 取消 A 后取消 B，断言第二次 `ErrConflict`、B 仍 `running` 且进程存活、无额外取消事件与回执，不同 actor 同键隔离）、`TestCancelExecutionReceiptReplayAndAuthorization`（回执存最终状态、`reflect.DeepEqual` 一致、租约过期后回放不再触碰进程/事件且耗时 <2s、降级 `RoleViewer` 回放 `ErrDenied`、跨 actor 键隔离）、`TestCancelExecutionReplaySkipsSSHProbe`（SSH 取消未确认时 3 次探测，回放 0 次新增探测并返回旧回执，换新键才再探测并确认）、`TestCancelExecutionHTTPAndCLIIdempotency`（HTTP 首次 200、同键换目标 409 `conflict`、回放 200；`ccctl execution-cancel` 首次退出码 0、同键换目标退出码 1 且 stderr 含冲突文本、同参重跑退出码 0 且回执仅 1 行）。修复前 4 项全部 FAIL，修复后全部 PASS；`go vet`、`gofumpt` 与全量分组回归见 `docs/testing.md` §3.84。
+
+## 3.94 P0-3 桌面三栏工作台跨项目上下文隔离与异步响应栅栏修复（2026-12-26）
+
+- **问题与根因**：提交 `968a2be8` 引入的三栏桌面工作台（`cmd/cc-desktop/desktop.js`）在项目下拉切换时仅同步改写 `state.projectId = pid`、`state.taskId = ""`，随后先 `await /api/stream/select` 再 `refreshADE()`，期间既不清空 Alpha 的 `state.ide`/`deliverables`、不重绘也不禁用治理按钮。`activeTaskObject()` 用 `tasks.find(...) ?? tasks[0]` 兜底选出 Alpha 的任务 `work`（v3），`runGovernedAction` 又直接取 `state.projectId`（已是 `beta`）拼接 `/api/triage` 请求体，于是发出 `{action:"cancel-request", project_id:"beta", task_id:"work", body:{version:3}}`。若 Alpha 与 Beta 恰好有相同任务 ID 与相同 `version` 且操作者对两项目均有权限，服务端按项目路径隔离与乐观版本校验均无法拦截这次跨项目误取消。此外 `refreshADE` 无请求序号/代次保护（迟到的旧项目响应会覆盖新项目画面）、`taskId` 匹配不到时也兜底 `tasks[0]`、提醒“定位”与命令面板跳任务直接改 `state` 不走清理与锁定、连击治理按钮会并发提交重复请求；本地宿主 `handleADEBootstrap`（`main.go`）在 query 不带 `task` 时返回 `task_id:""` 且不拉 `task_facts`/`deliverables`，前端却自行挑 `graph.tasks[0]` 展示，存在任务标题/版本与事实/产物来源不一致的隐患。
+- **修复语义（仅改 `cmd/cc-desktop` 本地前端与本地代理一致性，不修改服务端状态机/权限/幂等契约，不触及 `AGENTS.md` §2 不变量）**：
+  - **立即清空与锁定**：新增统一入口 `beginContextSelection(projectId, taskId, opts)` 供项目下拉、任务列表点击、提醒“定位”、命令面板跳任务、连接配置保存共同调用；立即递增 `contextEpoch` 与 `adeRequestSeq`（作废全部在途 ADE 请求）、置 `loadingContext=true`、清空 `ide/facts/deliverables/budget/attention` 与 `loadedProjectId/loadedTaskId`（跨项目时同步清空实时事件流），立即重绘空上下文并禁用所有 `[data-action]` 按钮，再并行发起 ADE 刷新与后台 `/api/stream/select`（不再用 `await stream/select` 阻塞加载）。
+  - **严格任务解析与归属校验**：`activeTaskObject()` 去掉 `?? tasks[0]` 兜底，且仅在非 `loadingContext`、`projectId`/`taskId` 非空、与 `loadedProjectId`/`loadedTaskId` 完全一致时才返回任务；`facts` 三个 pill、终止告警与产物列表均只在存在有效 `activeTaskObject()` 时渲染（产物列表去掉 `scoped_artifacts` 跨作用域兜底）。`refreshADE` 仅在响应 `epoch` 与 `seq` 仍为最新且响应 `project_id` 与当前请求项目一致、响应 `task_id`（代表宿主拉取 facts/deliverables 的任务）与请求任务一致时才接收并解锁按钮；项目或任务归属不匹配、加载失败、项目为空时均 fail-closed 保持锁定。消息发送、新建任务在上下文加载中同样被拦截。
+  - **治理提交在途锁与快照**：`runGovernedAction` 在任何 `await` 前校验并快照 `(targetProject, task.id, version, latestArt hash/version, control_lease_id)` 构造不可变 `payload`，置 `actionInFlight=true` 并立即锁定全部治理按钮防止连击重复提交；请求完成后的状态提示、`refreshADE()` 与 `actionInFlight` 复位仅在上下文代次 `epoch` 未变时执行，旧项目迟到的操作完成事件不会覆盖新项目画面。
+  - **宿主 bootstrap 一致性**：`main.go` 的 `handleADEBootstrap` 在 `task` query 为空时先从首次 `ide-workspace` 响应解析 `graph.tasks[0].id` 作为有效 `taskID`，再带 `?task=` 重拉 `ide-workspace` 并拉取该任务的 `facts`/`deliverables`，使响应中的 `task_id`、`ide_workspace.task_id`、`scoped_artifacts`、`task_facts`、`deliverables` 严格对应同一任务；显式任务与默认任务均执行 §3.96 的一致性检查。
+- **证据与验证**：2026-12-26 首轮新增零依赖测试 `cmd/cc-desktop/desktop.test.mjs`（Apache-2.0 头，基于 `node:test` + `node:vm` + 解析真实 `desktop.html` 的模拟 DOM + 可控延迟 `fetch`，6 个测试场景），Go 包装测试 `TestDesktopJSContextIsolationAndRaceRegression`（在 `main_test.go` 中调用 `node --test`，校验非零通过数 `>=6` 且 `fail=0, skipped=0`，仅当 PATH 无 `node` 时 `t.Skipf`）以及 `TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables`（真实 Store + 两个不同产物任务验证默认/显式 bootstrap 的 `task_id` 与 `deliverables`/`scoped_artifacts` 一致）。修复前 JS 6/6 FAIL（复现测试精确捕获 `project_id:"beta", task_id:"work", body.version:3`）且 bootstrap 测试 FAIL（`task_id` 为空），修复后全部 PASS；CI 既有 `go test ./cmd/cc-desktop -count=1 -timeout 2m`（`sdk-conformance.yml` 已先装 Node 22）与 `build.yml` 的 `-tags skipCi` 自动纳入上述测试，未修改任何 `.github/workflows` 文件。详细命令、耗时与未运行项见 `docs/testing.md` §3.85。 §3.96 将桌面脚本门槛提高到 10 项。
+
+## 3.95 P0-4 v35→历史 v36→v38 升级路径容器终止标志误标收敛（schema v38，2026-12-26）
+
+- **问题与根因**：用户实测发现使用历史提交 `3a605210` 的 v36 迁移函数构造 `v35 → 历史 v36 → 当前版本` 路径后，缺少终止证据的容器本地执行失败记录 `termination_confirmed` 被误标为 `1`（普通本地执行失败为 `1` 属预期），下游 `requireTaskExecutionIdle` 执行栅栏随之放行。核实根因：
+  - `3a605210` 的 `migrateExecutionTermination` 在 `a.kind='local'` 分支未排除容器隔离模式（`local.isolation.mode='container'`），对 `state<>'running' AND state<>'succeeded'`（含 `failed`/`timed_out`/无回执或旧回执 `cancelled`）的容器行按宿主本地进程语义回填了 `termination_confirmed=1`。
+  - 当前工作区既有未提交改动已在 `migrateExecutionTermination`（仅在 `version < 36` 执行）中排除容器模式，因此 `v35` **直接**升级到当前版本已正确，但这只覆盖尚未升过 v36 的数据库。
+  - 已随 HEAD `968a2be8`（由 `61676e17` 引入）发布的 v37 也使用未排除容器的 `migrateExecutionTermination`，且 `migrateExecutionTerminationV37` 只做 SSH 正退出码 `0→1` 回填、从不把错误的 `1` 改回 `0`；而已盖章 `PRAGMA user_version=37` 的磁盘数据库不会再执行 `version < 37` 分支。因此若只改 `version < 37` 分支内的逻辑，无法修复已被旧发布版盖章为 37 的数据库。
+- **修复方案（schema 升至 v38，仅新增迁移，不改 §2 不变量）**：
+  - `internal/commandcenter/schema.go`：`currentSchemaVersion` 由 `37` 升至 `38`。
+  - `internal/commandcenter/execution_termination.go`：新增 `migrateExecutionTerminationV38(tx *sql.Tx) error`，先检查 `cc_execution` 表与 `termination_confirmed` 列存在（与 v37 风格一致），再执行幂等收敛 `UPDATE`：将本地容器适配器（`a.kind='local'`、`json_valid(a.config)`、`COALESCE(json_extract(a.config,'$.local.isolation.mode'),'') = 'container'`，按 `tenant_id/workspace_id/id` 关联 `cc_execution`）中 `termination_confirmed=1` 且 `state<>'running'` 且 `state<>'succeeded'` 的行重置为 `0`。
+  - `internal/commandcenter/store.go`：迁移链在 `if version < 37` 后追加 `if version < 38 { migrateExecutionTerminationV38(tx) }`，与既有迁移在同一事务与 `pragma_foreign_key_check` 内完成。
+  - 收敛语义（fail-closed）：容器模式在旧记录上只有 `succeeded` 回填 `1`，其余非 `running` 状态保持 `0`，与当前 `migrateExecutionTermination` 的 `v35 → v38` 直接迁移结果完全一致；普通非容器本地行（含 `failed`/`timed_out` 的 `1` 与无回执取消的 `0`）、v37 SSH 正退出码回填（如 `ssh-failed-exit7=1`、`ssh-transport-loss=0`）、`succeeded` 行与 `running` 行均不动。重置为 `0` 后，任务继续被 `requireTaskExecutionIdle`（含 `SubmitResult`/`Review`/`RequestRevision` 栅栏）封锁，直到操作员通过 `CancelExecution` 的 `confirmContainerTermination` 向 OCI 守护进程核实容器已不存在而确认解除栅栏。迁移本身不启动、不终止任何容器进程，也不修改下游依赖任务与任务状态机状态。
+- **测试与回归证据**：新增测试在 `internal/commandcenter/execution_recovery_test.go`，内嵌与 `git show 3a605210:internal/commandcenter/execution_termination.go` 逐字节比对一致的历史迁移函数副本 `legacyV36MigrateExecutionTermination3a605210` 及已发布 v37 原 SQL 辅助函数，在真实临时 SQLite 库（13 行覆盖普通本地、容器各退出码/超时/有回执与无回执取消/成功/运行中、SSH 正退出码与传输丢失，其中历史 v36 会把 5 个非成功非运行的容器行误标为 `1`）上验证，且不启动真实容器：
+  - `TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade`（同一 v35 夹具分两份：A 直接 `Open` 升级，B 先跑真实历史 v36 函数到 `user_version=36` 并断言 13 行中间标志精确符合历史 bug 再 `Open`；断言 B 每行 `termination_confirmed` 与 `A` 完全相同、符合目标 `want`、与 `taskExecutionIdleForRecovery` 栅栏（`1` 可放行 / `0` 必须 `ErrBusy`）一致、`user_version = currentSchemaVersion = 38`，关闭重开后仍为幂等稳定）。
+  - `TestMigrationV38RepairsDatabaseAlreadyStampedV37`（模拟已被旧发布版 `61676e17`–`968a2be8` 盖章为 `user_version=37` 的存量库：先跑历史 v36 再跑已发布 v37 原 SSH SQL，前置断言 `ctr-failed-125` 仍为 `1`；再 `Open` 升级到 v38，断言全部 13 行标志、执行栅栏与 `user_version=38`）。
+  - 修复前两测试按预期 FAIL（Path B / 已盖章 v37 库中 5 个误标容器行均为 `termination_confirmed=1, want 0` 且 `expected ErrBusy fence, got <nil>`，`user_version=37, want 38`）；修复后全部 PASS，根包五组 `-tags skipCi` 全量与周边包回归通过，详见 `docs/testing.md` §3.86。同步更新 `AGENTS.md`（schema v38 与状态表测试名）与 `internal/commandcenter/README.md`。
+
+
+
+## 3.96 P0 修复复验与补充回归（2026-12-27）
+
+在本地 `968a2be8` 加未提交改动上复验，保留 §3.92–§3.95 的四项修复及其原有断言。以下结果适用于本地工作树。完整步骤见 [P0 修复与后续开发顺序](docs/p0-fix-development-order.md)，复跑命令见 [测试指南](docs/testing.md) §3.87。
+
+| 能力 | 状态 | 新增证据与边界 |
+|---|---|---|
+| P0-1 终止确认与任务变更一起提交 | 完成 | `TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands`、`TestLifecycleReplayAndDenialPreserveTerminationFence`。错误租约、权限拒绝、旧回执均保留锁文件和未确认标志。认领、手动恢复、重试、改派与交接使用同一处理方式。 |
+| P0-2 取消中的重放与重启后的启动重试 | 完成 | `TestCancelExecutionReplayBeforeRunnerExitStaysUnconfirmed` 断言等待期仍阻断且取消事件只有一次。`TestExecutionStartReplayAfterRestartAndCancellation` 断言启动键查回原执行的当前状态，重启后执行记录仍为一条。 |
+| P0-3 桌面端上下文失效与重建 | 完成 | `TestADEBootstrapRejectsUnavailableOrMismatchedTaskScope` 覆盖 9 类故障及默认和显式任务两条路径。`TestDesktopProfileSwitchCommitsAfterRegistration` 覆盖设备注册失败后的配置和凭证保留。`TestDesktopJSContextIsolationAndRaceRegression` 要求至少 10 项通过且零失败、零跳过。 |
+| P0-4 迁移后按执行重新确认 | 完成 | `TestMigrationV38ContainerReconfirmationSurvivesReopen` 用模拟 OCI 运行时验证新键确认、旧键不重复探测、重新开库后确认持久且其他未确认任务继续阻断。保留 v38 迁移逻辑。 |
+
+已发现的后续问题包括恢复队列前 100 条阻塞、在途交接与早期描述不一致、桌面任务 ID 留空、确认提醒残留和 Git 暂存差异误报。详见开发顺序文档的后续清单。这些问题未计入本节完成项。
 
 ## 4. 本次发现的文档冲突与处理
 

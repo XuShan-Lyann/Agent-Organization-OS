@@ -77,18 +77,18 @@ Local Runner | SSH Connector | Remote Connector
 
 ## 7. 当前阶段与范围
 
-当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（Command Center schema v36，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
+当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（Command Center schema v38，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
 
 本阶段要做：已达成最新候选 `3a605210`（基于 `[upstream-touch]` `8c927a55`）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（详见 `08-Implementation-Status.md` §3.88–§3.89 与 `docs/testing.md` §3.79–§3.80）；后续聚焦外部硬件与生产发布门禁。
 
 核心边界：
 - 真实 CLI 登录态与多主机生产 SSH 暂不开放，直至低权限 OS/容器隔离、人工登录恢复、锁定版本兼容性与受控主机验收完成；不修改第 2 节不变量。
-- v1 交互交付面已由 [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 确认为 Web/PWA（`clients/desktop`、`clients/mobile` 保留为零依赖共享 `/v1/` API 骨架）。
+- v1 交互交付面：Web/PWA 为主管理工作台（[ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)）；零依赖原生桌面端（`clients/desktop` + `cmd/cc-desktop`）已按 [ADR-0037](docs/adr/0037-desktop-client-architecture.md) 落地，`clients/mobile` 保留为零依赖共享 `/v1/` API 骨架。
 - 创新复用双轨演进：A/B/C/D 只读诊断与合成实验层已落地；阶段 7 治理写面（FR-025 动态依赖与非授权规划矩阵、v33 租户策略与所有者审批组织学习提案、v35 受控跨 Harness 交接、v36 终止确认阻断、FR-005 只读 IDE Workspace）已完整对齐 REST/`HostRoutes()`/Web/MCP/`ccctl`/TS&Python SDK，严禁自动修改权限、预算或提示词。
 - 物理设备与屏幕阅读器、多主机生产 SSH、真实厂商 CLI 人工重登录、外部生产 OTLP/Connector 部署、实模凭证 Benchmark 与 npm/PyPI/Go module 正式发包仍属开放的外部发布门禁。
 
 暂不做（除非我明确要求）：
-- 原生桌面端、移动端壳（API 与 Web/PWA 门禁收口前只做 Web，跨设备投递指针已实现）
+- 原生移动端壳、桌面端跨 OS 签名/公证/自动更新（桌面端零依赖实现见 `cmd/cc-desktop` / `ADR-0037`）
 - npm/PyPI/Go module 正式发包、外部生产 OTLP/Connector 运维部署
 - 插件 API 与扩展市场（P2）
 - 完整 Event Sourcing
@@ -119,20 +119,20 @@ Local Runner | SSH Connector | Remote Connector
 
 状态只用：未开始 / 进行中 / 完成。"完成"必须填证据。
 
-2026-12-01 只登记九条不变量与 MockHarness；完整 32 条 FR 与 6 类 NFR 的状态、边界、v25–v27 实现及 2026-12-03 调研状态见 [`08-Implementation-Status.md`](08-Implementation-Status.md)，本表不重复。本表空白行表示尚未在这里登记，不等于未实现；以 08 与代码为准。"完成"只表示当前工作树的代码与命名测试覆盖该行描述，最新全仓 CI 门禁回归与未验证项见 `docs/testing.md` §3.14 及 §6。
+2026-12-01 只登记九条不变量与 MockHarness；完整 32 条 FR 与 6 类 NFR 的状态、边界、v25–v27 实现及 2026-12-03 调研状态见 [`08-Implementation-Status.md`](08-Implementation-Status.md)，本表不重复。本表空白行表示尚未在这里登记，不等于未实现；以 08 与代码为准。"完成"只表示当前工作树的代码与命名测试覆盖该行描述，v38 本地复验和未验证项见 [`docs/testing.md`](docs/testing.md) §3.87，九条不变量基线见 §6。开发顺序与后续建议见 [P0 修复记录](docs/p0-fix-development-order.md)。
 
 | 能力 | 状态 | 证据（测试名 / 提交） |
 |---|---|---|
-| 任务状态机 | 完成 | `TestMockLifecycleAndDependencyRelease`、`TestRejectedResultDoesNotReleaseDependencies`、`TestIdempotentRetryTransitionsBudgetAndTraceConsistency`、`TestConditionalGateBranchesAndAutoCancelReleasesBudget`、`TestStoreTaskDistinguishesMissingRowFromVersionConflict` |
-| 认领租约 ★ | 完成 | `TestDifferentMockClaimersCannotBothWin`、`TestIdempotencyAndLeaseConcurrency`、`TestMockHarnessFailureFixtures`（concurrent_claims） |
+| 任务状态机 | 完成 | `TestMockLifecycleAndDependencyRelease`、`TestRejectedResultDoesNotReleaseDependencies`、`TestIdempotentRetryTransitionsBudgetAndTraceConsistency`、`TestConditionalGateBranchesAndAutoCancelReleasesBudget`、`TestStoreTaskDistinguishesMissingRowFromVersionConflict`、`TestSubmitResultBlockedWhileExecutionRunning`、`TestReviewAndRequestRevisionFenceUnconfirmedExecutions`、`TestSubmitResultReconcilesExitedLocalExecutionUnderLifetimeLock`、`TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade`、`TestMigrationV38RepairsDatabaseAlreadyStampedV37`、`TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands`、`TestMigrationV38ContainerReconfirmationSurvivesReopen` |
+| 认领租约 ★ | 完成 | `TestDifferentMockClaimersCannotBothWin`、`TestIdempotencyAndLeaseConcurrency`、`TestMockHarnessFailureFixtures`（concurrent_claims）、`TestLifecycleReplayAndDenialPreserveTerminationFence` |
 | DAG 环检测 ★ | 完成 | 结构性 DAG：`store.go:742-754` 只允许依赖同项目已存在任务且任务不可重建，反向边无法写入。写入前检测：`CreateTask` 在插入前把“已存边 + 本次写入边”并集做全图 DFS（`store.go:760`、`dependencyCycle` `store.go:1031`），命中环 `ErrInvalid`。测试：`TestTaskDependencyGraphIsCreateOnlyAndAcyclic`（`invariants_test.go:68`）、`TestDependencyCycleRejectedBeforeWrite`（`invariants_test.go:165`，覆盖拒绝 / 无残留 / 删边后恢复）。 |
 | 成果不可变与复审失效 ★ | 完成 | `TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget`、`TestArtifactContentCannotFollowAReview` |
 | 验收器（未验收不得完成）★ | 完成 | review gate + 独立验收器组合门禁：只有 Human 能调 `VerifyTask` 与 `Review`，Mock 自审/自验均 `ErrDenied`（`TestMockHarnessFailureFixtures` false_completion、`TestRejectedResultDoesNotReleaseDependencies`）；配置 `VerifierSpec` 时，`Review(approve=true)` 须绑定当前 `(artifact_version, artifact_hash)` 的通过记录否则 `ErrVerification`（HTTP 409 `verification_failed`），覆盖规则/内容字节校验、revision 同哈希失效、白名单 adapter 执行与输出脱敏、HTTP 与 v21→v22 迁移（`verifier_test.go: TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`）。 |
-| 幂等（重复消息无重复副作用）★ | 完成 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`、`TestA2ACreateTaskIsIdempotentAcrossActors`、`TestExecutionReplayWhileRunningDoesNotStartTwice` |
+| 幂等（重复消息无重复副作用）★ | 完成 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`、`TestA2ACreateTaskIsIdempotentAcrossActors`、`TestExecutionReplayWhileRunningDoesNotStartTwice`、`TestCancelExecutionIdempotencyConflictAcrossTargets`、`TestCancelExecutionReceiptReplayAndAuthorization`、`TestCancelExecutionHTTPAndCLIIdempotency`、`TestCancelExecutionReplayBeforeRunnerExitStaysUnconfirmed`、`TestExecutionStartReplayAfterRestartAndCancellation` |
 | 越权拦截 ★ | 完成 | `TestMockHarnessCannotGovernOrEscalate`、`TestWorkspaceIsolationAndRoles`、`TestPureWorkspaceRolePolicy`、`TestMockHarnessFailureFixtures`（prompt_injection_payload） |
-| 撤权后阻断 ★ | 完成 | `TestRevokedRoleCannotReplayReceipt`、`TestDisabledAgentCannotReplayClaim`、`TestAccessTokenExpiryAndMembershipRevocation`、`TestWebhookHMACAndCreatorRevocation`、`TestSubscriptionCursorScopeAndRevocation`、`TestEventStreamClosesWhenReadPermissionIsRevoked`、`TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`、`TestDisableAdapterStopsInFlightVerifierCheck`、`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages` |
+| 撤权后阻断 ★ | 完成 | `TestRevokedRoleCannotReplayReceipt`、`TestDisabledAgentCannotReplayClaim`、`TestAccessTokenExpiryAndMembershipRevocation`、`TestWebhookHMACAndCreatorRevocation`、`TestSubscriptionCursorScopeAndRevocation`、`TestEventStreamClosesWhenReadPermissionIsRevoked`、`TestDisableAgentStopsRunningExecution`、`TestDisableAdapterStopsRunningExecution`、`TestDisableAdapterStopsInFlightVerifierCheck`、`TestRoleDeactivationStopsRunningExecutionAndBlocksStartAndMessages`、`TestCancelExecutionReceiptReplayAndAuthorization` |
 | 人工接管单写者 ★ | 完成 | `TestHandoffBlocksAutomaticWritesUntilExplicitRelease`、`TestHandoffRequiresOwnerLeaseAndFreshVersion`、`TestCancellationCannotBypassHumanHandoff` |
-| 回放零副作用 ★ | 完成 | `TestReplayHasNoSideEffects`、`TestReplayDoesNotReExecuteRuntimeWork`、`TestReplayDoesNotRunProgramsOrWriteFiles`（程序每次运行向工作区文件追加一行，回放后文件字节不变）；`replay.go` 无 `os/exec`、`net/http`、`os.` 调用。外部 Webhook 仅由“回放不产生事件/投递记录”间接证明。 |
+| 回放零副作用 ★ | 完成 | `TestReplayHasNoSideEffects`、`TestReplayDoesNotReExecuteRuntimeWork`、`TestReplayDoesNotRunProgramsOrWriteFiles`（程序每次运行向工作区文件追加一行，回放后文件字节不变）；`CancelExecution` 回执回放不再发送取消信号、不写重复取消事件、不做 SSH/远端探测（`TestCancelExecutionReplaySkipsSSHProbe`、`TestCancelExecutionReceiptReplayAndAuthorization`）；`replay.go` 无 `os/exec`、`net/http`、`os.` 调用。`TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands` 与 `TestLifecycleReplayAndDenialPreserveTerminationFence` 验证旧回执和被拒请求保留终止标志及锁文件。外部 Webhook 仅由“回放不产生事件/投递记录”间接证明。 |
 | 事务 Outbox | 完成 | `Event` 兼作事务 Outbox 记录（`types.go`），单事务写业务/事件/幂等回执：`TestPersistenceAfterReopen`、`TestEventStreamReplaysAfterCursorAndFiltersTask`、`TestEventStreamAdvisoryWakeCannotPublishRolledBackEvent`、`TestSubscriptionPersistsUnacknowledgedDelivery` |
 | 审计 / trace | 完成 | `TestObservabilityHTTPContract`、`TestTracesExportRecordedExecutions`、`TestObservabilityForwarderDeliversReadOnlyExports`、`TestAuditRetentionArchivesOldCallsAndPrunesTokens`、`TestMessageRedactionPreservesAuditAndSanitizesReplay`、`TestOutOfProcessOTLPCollectorInterop`（外部生产 OTLP 部署属发布门禁） |
 | 预算 | 完成 | `TestWorkspaceBudgetReservationAndRelease`、`TestBudgetSettlementAndCancellationDoNotRefundSpentUnits`、`TestBudgetManagementRequiresOwner`、`TestRevisionCannotResetExhaustedTaskBudget`、`TestTenantPolicyEngineEnforcesBudgetAdapterKindAndRate`、`TestTenantPolicyArtifactPublishDenyBudgetAndRateLimit` |
@@ -143,3 +143,4 @@ Local Runner | SSH Connector | Remote Connector
 | WebSocket | 完成 | `TestEventStreamOriginCheck`、`TestEventStreamReplaysAfterCursorAndFiltersTask`、`TestEventStreamResumesFromLastDeliveredCursor`、`TestEventStreamClosesWhenReadPermissionIsRevoked`、`TestEventStreamHostRouteUsesOrganizationQuery` |
 | MCP | 完成 | `TestMCPProtocolAndToolList`、`TestMCPToolWritesScopesAndAudit`、`TestMCPRateLimit`、`TestMCPTransportBoundaries`、`TestMCPReadOnlyDiagnosticsToolsAndCLI`、`TestMCPPhase7ReadOnlyToolsAndCLI` |
 | Web 工作台 | 完成 | `web/tests/command-center.test.mjs`、`web/tests/command-center-a11y.test.mjs`、`TestCommandCenterResponsivePanelsInBrowser`（390/768/1280 三视口 Chromium 渲染；真机与屏幕阅读器属发布门禁） |
+| 桌面端 ADE 工作台 | 完成 | `TestDesktopCompanionEndToEndAgainstCommandCenterLoopback`、`TestDesktopJSContextIsolationAndRaceRegression`（驱动零依赖 `cmd/cc-desktop/desktop.test.mjs` 10 个上下文隔离、失败恢复、乱序和在途锁场景，要求至少 10 项通过且零失败、零跳过）、`TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables`（`/api/ade/bootstrap` 默认/显式任务与 facts/产物严格同归属）、`TestADEBootstrapRejectsUnavailableOrMismatchedTaskScope`、`TestDesktopProfileSwitchCommitsAfterRegistration` |
