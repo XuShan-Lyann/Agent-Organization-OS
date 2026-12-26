@@ -75,8 +75,21 @@ var allowedTriageActions = map[string]string{
 	"take-control":    "control",
 	"release-control": "control/release",
 	"cancel-request":  "cancel-request",
+	"force-cancel":    "cancel",
 	"retry":           "retry",
+	"reassign":        "reassign",
 }
+
+var allowedMessageTypes = map[string]bool{
+	"message.send":     true,
+	"request.help":     true,
+	"proposal.replan":  true,
+	"observation":      true,
+	"evidence.submit":  true,
+	"approval.request": true,
+}
+
+const maxRecentStreamEvents = 50
 
 type desktopApp struct {
 	host       string
@@ -88,15 +101,17 @@ type desktopApp struct {
 	vault      SecretVault
 	httpClient *http.Client
 
-	mu             sync.Mutex
-	activeProfile  *Profile
-	streamStatus   string
-	streamCursor   int64
-	streamCancel   context.CancelFunc
-	streamWG       sync.WaitGroup
-	deliveries     []cc.Delivery
-	seenDeliveries map[string]bool
-	seenOrder      []string
+	mu                 sync.Mutex
+	activeProfile      *Profile
+	watchedProjectID   string
+	recentStreamEvents []json.RawMessage
+	streamStatus       string
+	streamCursor       int64
+	streamCancel       context.CancelFunc
+	streamWG           sync.WaitGroup
+	deliveries         []cc.Delivery
+	seenDeliveries     map[string]bool
+	seenOrder          []string
 }
 
 func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Client) (*desktopApp, error) {
@@ -225,6 +240,12 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.handleState(w, r)
 		case "/api/local-workspace":
 			a.handleLocalWorkspace(w, r)
+		case "/api/ade/bootstrap":
+			a.handleADEBootstrap(w, r)
+		case "/api/git/status":
+			a.handleGitStatus(w, r)
+		case "/api/git/diff":
+			a.handleGitDiff(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -259,6 +280,12 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleTriage(w, r)
 	case "/api/ccctl":
 		a.handleCcctl(w, r)
+	case "/api/stream/select":
+		a.handleStreamSelect(w, r)
+	case "/api/messages/send":
+		a.handleSendMessage(w, r)
+	case "/api/tasks/create":
+		a.handleCreateTask(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -281,6 +308,9 @@ func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
 	}
 	status := a.streamStatus
 	cursor := a.streamCursor
+	watchedProject := a.watchedProjectID
+	recentEvents := make([]json.RawMessage, len(a.recentStreamEvents))
+	copy(recentEvents, a.recentStreamEvents)
 	deliveries := make([]cc.Delivery, len(a.deliveries))
 	copy(deliveries, a.deliveries)
 	a.mu.Unlock()
@@ -292,13 +322,255 @@ func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"vault_backend":  a.vault.Backend(),
-		"stream_status":  status,
-		"stream_cursor":  cursor,
-		"active_profile": profileCopy,
-		"deliveries":     deliveries,
-		"local_entries":  localEntries,
+		"vault_backend":      a.vault.Backend(),
+		"stream_status":      status,
+		"stream_cursor":      cursor,
+		"watched_project_id": watchedProject,
+		"recent_events":      recentEvents,
+		"active_profile":     profileCopy,
+		"deliveries":         deliveries,
+		"local_entries":      localEntries,
 	})
+}
+
+func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) {
+	p, err := a.currentProfile()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+		return
+	}
+	secret, _ := a.resolveAuth(p)
+	scrubJSON := func(raw []byte) json.RawMessage {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil
+		}
+		clean := RedactSensitivePatterns(string(raw), secret)
+		if !json.Valid([]byte(clean)) {
+			return nil
+		}
+		return json.RawMessage(clean)
+	}
+
+	projectsRaw, pStatus, err := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/projects", nil, "")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSensitivePatterns(err.Error(), secret))
+		return
+	}
+	if pStatus < 200 || pStatus >= 300 {
+		writeError(w, pStatus, fmt.Sprintf("failed to load projects (%d)", pStatus))
+		return
+	}
+	projectsJSON := scrubJSON(projectsRaw)
+
+	projectID := strings.TrimSpace(r.URL.Query().Get("project"))
+	if projectID == "" {
+		a.mu.Lock()
+		projectID = a.watchedProjectID
+		a.mu.Unlock()
+	}
+	if projectID == "" {
+		projectID = p.DefaultProjectID
+	}
+	if projectID == "" {
+		var list []struct {
+			ID          string `json:"id"`
+			WorkspaceID string `json:"workspace_id"`
+		}
+		if json.Unmarshal(projectsRaw, &list) == nil {
+			for _, item := range list {
+				if item.WorkspaceID == "" || item.WorkspaceID == p.WorkspaceID {
+					projectID = item.ID
+					break
+				}
+			}
+			if projectID == "" && len(list) > 0 {
+				projectID = list[0].ID
+			}
+		}
+	}
+	if projectID != "" && !validIDPattern.MatchString(projectID) {
+		writeError(w, http.StatusBadRequest, "invalid project id")
+		return
+	}
+
+	taskID := strings.TrimSpace(r.URL.Query().Get("task"))
+	if taskID != "" && !validIDPattern.MatchString(taskID) {
+		writeError(w, http.StatusBadRequest, "invalid task id")
+		return
+	}
+
+	var budgetJSON, ideJSON, attentionJSON, factsJSON, deliverablesJSON json.RawMessage
+	if raw, st, bErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/budget", nil, ""); bErr == nil && st >= 200 && st < 300 {
+		budgetJSON = scrubJSON(raw)
+	}
+
+	if projectID != "" {
+		idePath := "/v1/projects/" + url.PathEscape(projectID) + "/ide-workspace"
+		if taskID != "" {
+			idePath += "?task=" + url.QueryEscape(taskID)
+		}
+		if raw, st, iErr := a.callUpstream(r.Context(), p, http.MethodGet, idePath, nil, ""); iErr == nil && st >= 200 && st < 300 {
+			ideJSON = scrubJSON(raw)
+		}
+		if raw, st, aErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/projects/"+url.PathEscape(projectID)+"/attention?limit=25", nil, ""); aErr == nil && st >= 200 && st < 300 {
+			attentionJSON = scrubJSON(raw)
+		}
+		if taskID != "" {
+			baseTask := "/v1/projects/" + url.PathEscape(projectID) + "/tasks/" + url.PathEscape(taskID)
+			if raw, st, fErr := a.callUpstream(r.Context(), p, http.MethodGet, baseTask+"/facts", nil, ""); fErr == nil && st >= 200 && st < 300 {
+				factsJSON = scrubJSON(raw)
+			}
+			if raw, st, dErr := a.callUpstream(r.Context(), p, http.MethodGet, baseTask+"/deliverables", nil, ""); dErr == nil && st >= 200 && st < 300 {
+				deliverablesJSON = scrubJSON(raw)
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":    true,
+		"project_id":    projectID,
+		"task_id":       taskID,
+		"projects":      projectsJSON,
+		"budget":        budgetJSON,
+		"ide_workspace": ideJSON,
+		"attention":     attentionJSON,
+		"task_facts":    factsJSON,
+		"deliverables":  deliverablesJSON,
+	})
+}
+
+func (a *desktopApp) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	p, err := a.currentProfile()
+	if err != nil {
+		writeJSON(w, http.StatusOK, LocalGitSnapshot{
+			Configured:          false,
+			Worktrees:           []GitWorktreeItem{},
+			Changes:             []GitFileChange{},
+			DiagnosticAuthority: "diagnostic_only_non_authoritative",
+		})
+		return
+	}
+	secret, _ := a.resolveAuth(p)
+	snap, err := InspectLocalGitWorkspace(r.Context(), p.LocalWorkspaceRoot, r.URL.Query().Get("worktree"), secret)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, RedactSensitivePatterns(err.Error(), secret))
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (a *desktopApp) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	staged := r.URL.Query().Get("staged") == "1" || strings.EqualFold(r.URL.Query().Get("staged"), "true")
+	secret, _ := a.resolveAuth(p)
+	diff, err := ReadLocalGitDiff(r.Context(), p.LocalWorkspaceRoot, r.URL.Query().Get("worktree"), r.URL.Query().Get("file"), staged, secret)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, RedactSensitivePatterns(err.Error(), secret))
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (a *desktopApp) handleStreamSelect(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) {
+		writeError(w, http.StatusBadRequest, "invalid project_id")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.startStreamWatcherForProject(p, in.ProjectID)
+	writeJSON(w, http.StatusOK, map[string]any{"watched_project_id": in.ProjectID, "stream_status": "connecting"})
+}
+
+func (a *desktopApp) handleSendMessage(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID      string `json:"project_id"`
+		TaskID         string `json:"task_id"`
+		MessageType    string `json:"message_type"`
+		Text           string `json:"text"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) || strings.TrimSpace(in.Text) == "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "project_id, text, and idempotency_key are required")
+		return
+	}
+	if in.TaskID != "" && !validIDPattern.MatchString(in.TaskID) {
+		writeError(w, http.StatusBadRequest, "invalid task_id")
+		return
+	}
+	msgType := strings.TrimSpace(in.MessageType)
+	if msgType == "" {
+		msgType = string(cc.MessageSend)
+	}
+	if !allowedMessageTypes[msgType] {
+		writeError(w, http.StatusBadRequest, "unsupported message_type")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	payload := cc.NewMessage{
+		Type:   cc.MessageType(msgType),
+		TaskID: in.TaskID,
+		Text:   in.Text,
+	}
+	raw, status, err := a.callUpstream(r.Context(), p, http.MethodPost, "/v1/projects/"+url.PathEscape(in.ProjectID)+"/messages", payload, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID      string          `json:"project_id"`
+		IdempotencyKey string          `json:"idempotency_key"`
+		Task           json.RawMessage `json:"task"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) || strings.TrimSpace(in.IdempotencyKey) == "" || len(bytes.TrimSpace(in.Task)) == 0 {
+		writeError(w, http.StatusBadRequest, "project_id, idempotency_key, and task are required")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, status, err := a.callUpstreamRaw(r.Context(), p, http.MethodPost, "/v1/projects/"+url.PathEscape(in.ProjectID)+"/tasks", in.Task, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
 }
 
 func (a *desktopApp) handleLocalWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -680,11 +952,24 @@ func (a *desktopApp) setStreamStatus(status string) {
 }
 
 func (a *desktopApp) startStreamWatcher(p Profile) {
+	a.startStreamWatcherForProject(p, p.DefaultProjectID)
+}
+
+func (a *desktopApp) startStreamWatcherForProject(p Profile, projectID string) {
 	a.mu.Lock()
 	if a.streamCancel != nil {
 		a.streamCancel()
 		a.streamCancel = nil
 	}
+	a.watchedProjectID = projectID
+	a.streamCursor = 0
+	a.recentStreamEvents = nil
+	if strings.TrimSpace(projectID) == "" {
+		a.streamStatus = "idle"
+		a.mu.Unlock()
+		return
+	}
+	p.DefaultProjectID = projectID
 	ctx, cancel := context.WithCancel(context.Background())
 	a.streamCancel = cancel
 	a.streamStatus = "connecting"
@@ -800,13 +1085,18 @@ func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile) {
 				a.setStreamStatus("ready")
 				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
 			case "event":
-				if frame.Event != nil && frame.Event.Sequence > 0 {
-					a.mu.Lock()
-					if frame.Event.Sequence > a.streamCursor {
-						a.streamCursor = frame.Event.Sequence
-					}
-					a.mu.Unlock()
+				scrubbed := json.RawMessage(RedactSensitivePatterns(string(payload), secret))
+				a.mu.Lock()
+				if frame.Event != nil && frame.Event.Sequence > a.streamCursor {
+					a.streamCursor = frame.Event.Sequence
 				}
+				if json.Valid(scrubbed) {
+					a.recentStreamEvents = append(a.recentStreamEvents, scrubbed)
+					if len(a.recentStreamEvents) > maxRecentStreamEvents {
+						a.recentStreamEvents = a.recentStreamEvents[len(a.recentStreamEvents)-maxRecentStreamEvents:]
+					}
+				}
+				a.mu.Unlock()
 				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
 			}
 		}

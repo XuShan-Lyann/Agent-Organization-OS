@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,12 +121,16 @@ func TestDesktopCompanionSecurityHeadersCSRFAndNonLoopbackRejection(t *testing.T
 		t.Fatalf("expected 403 for bad Host, got %d", wHost.Code)
 	}
 
-	// CSP header present on /desktop.
+	// CSP header present on /desktop and zero inline style/event attributes.
 	rPage := httptest.NewRequest(http.MethodGet, "http://"+host+desktopPath, nil)
 	wPage := httptest.NewRecorder()
 	app.ServeHTTP(wPage, rPage)
 	if wPage.Code != http.StatusOK || !strings.Contains(wPage.Header().Get("Content-Security-Policy"), "default-src 'self'") {
 		t.Fatalf("unexpected /desktop response: code=%d csp=%q", wPage.Code, wPage.Header().Get("Content-Security-Policy"))
+	}
+	pageBody := wPage.Body.String()
+	if strings.Contains(pageBody, `style="`) || strings.Contains(pageBody, `onclick=`) {
+		t.Fatal("desktop.html must not contain inline style or event handler attributes under strict CSP")
 	}
 
 	// Missing CSRF rejected.
@@ -333,7 +338,79 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 		t.Fatalf("expected ready stream and delivery pointers, got %+v", st)
 	}
 
-	// 3. Run allowlisted ccctl ide-workspace via MCP in-process.
+	// 3. ADE bootstrap + RBAC-enforced message send (RoleReviewer denied 403, owner allowed 200) + read-only git status.
+	wMsgDenied := post("/api/messages/send", map[string]any{
+		"project_id":      projectID,
+		"task_id":         taskID,
+		"message_type":    "message.send",
+		"text":            "reviewer must not write messages",
+		"idempotency_key": "desk-e2e-msg-denied",
+	})
+	if wMsgDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for RoleReviewer on /api/messages/send, got %d %s", wMsgDenied.Code, wMsgDenied.Body.String())
+	}
+	ownerTok, err := store.CreateAccessToken(ctx, owner, "desk-owner-tok", cc.DefaultWorkspace, cc.NewAccessToken{
+		Name: "desktop-owner-msg", Scopes: []cc.AccessTokenScope{cc.ScopeRead}, ExpiresInDays: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerApp, err := newDesktopApp(host, t.TempDir(), true, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerApp.Close()
+	ownerPost := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+path, bytes.NewReader(raw))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("X-CSRF-Token", ownerApp.csrf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ownerApp.ServeHTTP(w, req)
+		return w
+	}
+	if wOwnerSave := ownerPost("/api/profile", map[string]any{
+		"profile": map[string]any{
+			"id":            "owner-profile",
+			"label":         "Owner",
+			"baseUrl":       srv.URL,
+			"workspaceId":   cc.DefaultWorkspace,
+			"authMode":      "bearer",
+			"credentialRef": "desk-owner-ref",
+			"deviceId":      "desk-owner-1",
+			"deviceLabel":   "Owner Desktop",
+		},
+		"secret": ownerTok.Secret,
+	}); wOwnerSave.Code != http.StatusOK {
+		t.Fatalf("owner POST /api/profile = %d %s", wOwnerSave.Code, wOwnerSave.Body.String())
+	}
+	wMsg := ownerPost("/api/messages/send", map[string]any{
+		"project_id":      projectID,
+		"task_id":         taskID,
+		"message_type":    "message.send",
+		"text":            "human review note from ADE",
+		"idempotency_key": "desk-e2e-msg-1",
+	})
+	if wMsg.Code < 200 || wMsg.Code >= 300 {
+		t.Fatalf("owner POST /api/messages/send = %d %s", wMsg.Code, wMsg.Body.String())
+	}
+	wADE := get("/api/ade/bootstrap?project=" + projectID + "&task=" + taskID)
+	if wADE.Code != http.StatusOK {
+		t.Fatalf("GET /api/ade/bootstrap = %d %s", wADE.Code, wADE.Body.String())
+	}
+	adeBody := wADE.Body.String()
+	if strings.Contains(adeBody, tok.Secret) {
+		t.Fatal("secret leaked in /api/ade/bootstrap")
+	}
+	if !strings.Contains(adeBody, `"configured":true`) || !strings.Contains(adeBody, "human review note from ADE") || !strings.Contains(adeBody, `"ide_workspace"`) || !strings.Contains(adeBody, `"task_facts"`) || !strings.Contains(adeBody, `"deliverables"`) {
+		t.Fatalf("unexpected /api/ade/bootstrap payload: %s", adeBody)
+	}
+	if wGit := get("/api/git/status"); wGit.Code != http.StatusOK || !strings.Contains(wGit.Body.String(), `"diagnostic_only_non_authoritative"`) {
+		t.Fatalf("unexpected /api/git/status: %d %s", wGit.Code, wGit.Body.String())
+	}
+
+	// 4. Run allowlisted ccctl ide-workspace via MCP in-process.
 	wCLI := post("/api/ccctl", map[string]any{"command": "ide-workspace", "project_id": projectID, "task_id": taskID})
 	if wCLI.Code != http.StatusOK {
 		t.Fatalf("POST /api/ccctl = %d %s", wCLI.Code, wCLI.Body.String())
@@ -458,5 +535,109 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 		if bytes.Contains(data, []byte(tok.Secret)) {
 			t.Fatalf("plaintext token leaked on disk in %s", entry.Name())
 		}
+	}
+}
+
+func TestLocalGitInspectorUsesGitDiagnosticsProtectsSecretsAndReadsDiff(t *testing.T) {
+	ctx := context.Background()
+
+	emptySnap, err := InspectLocalGitWorkspace(ctx, "", "")
+	if err != nil || emptySnap.Configured || emptySnap.DiagnosticAuthority != "diagnostic_only_non_authoritative" {
+		t.Fatalf("unexpected empty snapshot: %+v err=%v", emptySnap, err)
+	}
+
+	nonGitDir := t.TempDir()
+	nonGitSnap, err := InspectLocalGitWorkspace(ctx, nonGitDir, "")
+	if err != nil || !nonGitSnap.Configured || nonGitSnap.IsGitRepo {
+		t.Fatalf("unexpected non-git snapshot: %+v err=%v", nonGitSnap, err)
+	}
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary unavailable")
+	}
+
+	repo := t.TempDir()
+	foreign := t.TempDir()
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, runErr, string(out))
+		}
+	}
+	gitRun("init")
+	gitRun("config", "user.email", "test@example.invalid")
+	gitRun("config", "user.name", "Test User")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc Hello() string { return \"old\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "app.go")
+	gitRun("commit", "-m", "initial")
+
+	// Modify tracked file with a synthetic token, add untracked file and protected .env file.
+	const syntheticToken = "ccpat_test_secret_token_123456"
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nconst tok = \""+syntheticToken+"\"\nfunc Hello() string { return \"new\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("untracked preview line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("API_KEY=super_secret_env\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := InspectLocalGitWorkspace(ctx, repo, "")
+	if err != nil {
+		t.Fatalf("InspectLocalGitWorkspace: %v", err)
+	}
+	if !snap.IsGitRepo || len(snap.Worktrees) == 0 || snap.Head == "" {
+		t.Fatalf("unexpected git snapshot: %+v", snap)
+	}
+	sawApp, sawNotes, sawEnvProtected := false, false, false
+	for _, ch := range snap.Changes {
+		switch ch.Path {
+		case "app.go":
+			sawApp = ch.Unstaged && !ch.Protected
+		case "notes.txt":
+			sawNotes = ch.Untracked && !ch.Protected
+		case ".env":
+			sawEnvProtected = ch.Protected
+		}
+	}
+	if !sawApp || !sawNotes || !sawEnvProtected {
+		t.Fatalf("expected app.go/notes.txt/.env(protected) in changes, got %+v", snap.Changes)
+	}
+
+	// Tracked diff must include '+' lines and scrub synthetic ccpat_ token.
+	appDiff, err := ReadLocalGitDiff(ctx, repo, "", "app.go", false)
+	if err != nil {
+		t.Fatalf("ReadLocalGitDiff(app.go): %v", err)
+	}
+	if !strings.Contains(appDiff.Diff, "+const tok") || strings.Contains(appDiff.Diff, syntheticToken) || !strings.Contains(appDiff.Diff, "[REDACTED]") {
+		t.Fatalf("unexpected redacted diff for app.go: %+v", appDiff)
+	}
+
+	// Untracked file preview.
+	notesDiff, err := ReadLocalGitDiff(ctx, repo, "", "notes.txt", false)
+	if err != nil || !strings.Contains(notesDiff.Diff, "+untracked preview line") {
+		t.Fatalf("unexpected untracked diff: %+v err=%v", notesDiff, err)
+	}
+
+	// Protected file must never leak content or diff.
+	envDiff, err := ReadLocalGitDiff(ctx, repo, "", ".env", false)
+	if err != nil || !envDiff.Protected || envDiff.Diff != "" {
+		t.Fatalf("expected protected empty diff for .env, got %+v err=%v", envDiff, err)
+	}
+
+	// Path traversal, flag injection, and foreign worktree must be rejected.
+	if _, err := ReadLocalGitDiff(ctx, repo, "", "../escape.txt", false); err == nil {
+		t.Fatal("expected traversal rejection")
+	}
+	if _, err := ReadLocalGitDiff(ctx, repo, "", "--output=/tmp/x", false); err == nil {
+		t.Fatal("expected flag injection rejection")
+	}
+	if _, err := InspectLocalGitWorkspace(ctx, repo, foreign); err == nil {
+		t.Fatal("expected foreign worktree rejection")
 	}
 }

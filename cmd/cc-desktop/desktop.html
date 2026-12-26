@@ -1,70 +1,267 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN" data-theme="dark" data-left-size="normal" data-right-size="normal" data-center-mode="split" data-split="50-50">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRF}}">
-  <title>OpenAgent Desktop Companion</title>
+  <title>OpenAgent ADE — Desktop Workbench</title>
   <link rel="stylesheet" href="/desktop.css">
 </head>
 <body>
-  <main class="shell">
-    <header class="header">
-      <div>
-        <h1>OpenAgent Desktop Companion</h1>
-        <p class="subtitle">Zero-dependency loopback host · Shared /v1/ governance · No local task state machine</p>
+  <div class="ade-root">
+    <!-- Top IDE Status & Command Bar -->
+    <header class="topbar">
+      <div class="topbar-group">
+        <button type="button" id="toggle-left-btn" class="icon-btn" title="切换左侧工作区栏 (Ctrl+B)" aria-label="切换左侧栏">◧</button>
+        <span class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">OpenAgent ADE</span>
+        </span>
+        <select id="project-select" class="select-compact" aria-label="选择项目">
+          <option value="">无项目</option>
+        </select>
+        <span id="git-pill" class="pill mono" title="当前只读 Git 工作树">⎇ 未关联仓库</span>
       </div>
-      <div class="badges">
-        <span class="badge" id="vault-badge">Vault: loading</span>
-        <span class="badge" id="stream-badge">Stream: idle</span>
+
+      <button type="button" id="cmdk-trigger" class="cmdk-trigger" aria-label="打开命令面板">
+        <span class="cmdk-label">搜索任务、工作树、Diff 或运行 ccctl…</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+
+      <div class="topbar-group">
+        <span id="stream-badge" class="pill pill-status" data-status="idle">● Stream: idle</span>
+        <span id="vault-badge" class="pill" title="凭据安全库">🔒 Vault</span>
+        <span id="budget-pill" class="pill mono" title="工作区预算">Budget: —</span>
+        <div class="seg-group" role="group" aria-label="中栏模式">
+          <button type="button" class="seg-btn" data-center-set="chat" title="仅协作流">Chat</button>
+          <button type="button" class="seg-btn is-active" data-center-set="split" title="上下分屏">Split</button>
+          <button type="button" class="seg-btn" data-center-set="console" title="仅控制台">Term</button>
+        </div>
+        <button type="button" id="cycle-split-btn" class="icon-btn" title="切换分屏比例 (50/50 · 65/35 · 35/65)" aria-label="切换分屏比例">⇅</button>
+        <button type="button" id="theme-toggle-btn" class="icon-btn" title="切换深浅主题" aria-label="切换主题">◐</button>
+        <button type="button" id="profile-modal-btn" class="btn-compact">连接配置</button>
+        <button type="button" id="open-wb-btn" class="btn-compact btn-primary-ghost">Web 工作台</button>
+        <button type="button" id="toggle-right-btn" class="icon-btn" title="切换右侧审查栏" aria-label="切换右侧栏">◨</button>
       </div>
     </header>
 
-    <section class="panel">
-      <h2>Connection Profile</h2>
-      <form id="profile-form" class="grid">
+    <!-- Main Three-Pane ADE Workspace -->
+    <div class="workspace-grid">
+      <!-- Left Pane: Worktrees, Agent Tasks & Pointers -->
+      <aside class="pane pane-left" id="pane-left" aria-label="工作树与并行任务">
+        <section class="pane-section">
+          <div class="section-head">
+            <span class="section-title">GIT WORKTREES</span>
+            <button type="button" id="refresh-git-btn" class="mini-btn" title="刷新 Git 状态">↻</button>
+          </div>
+          <ul id="worktree-list" class="tree-list"></ul>
+        </section>
+
+        <section class="pane-section pane-grow">
+          <div class="section-head">
+            <span class="section-title">AGENT TASKS</span>
+            <div class="head-actions">
+              <button type="button" id="new-task-btn" class="mini-btn" title="新建受控任务">+ 新建</button>
+              <button type="button" id="refresh-ade-btn" class="mini-btn" title="刷新工作台">↻</button>
+            </div>
+          </div>
+          <div class="filter-row" role="group" aria-label="任务状态过滤">
+            <button type="button" class="chip is-active" data-task-filter="all">全部</button>
+            <button type="button" class="chip" data-task-filter="running">运行</button>
+            <button type="button" class="chip" data-task-filter="review">待审</button>
+            <button type="button" class="chip" data-task-filter="alert">告警</button>
+          </div>
+          <ul id="task-list" class="tree-list scroll-y"></ul>
+        </section>
+
+        <section class="pane-section pane-pointers">
+          <div class="section-head">
+            <span class="section-title">ATTENTION POINTERS</span>
+            <button type="button" id="poll-btn" class="mini-btn" title="拉取最新提醒指针">拉取</button>
+          </div>
+          <ul id="deliveries-list" class="tree-list scroll-y"></ul>
+        </section>
+      </aside>
+
+      <!-- Center Pane: Dual-Mode Chat/Governance + Runtime Terminal Console -->
+      <main class="pane pane-center" aria-label="协作与控制台分屏">
+        <!-- Upper Sub-pane: Task Governance & Collaboration Stream -->
+        <section class="center-top" id="center-chat-pane">
+          <div class="task-header" id="active-task-header">
+            <div class="task-title-row">
+              <span class="state-dot" id="active-task-dot" data-state="none"></span>
+              <h1 id="active-task-title" class="task-title">选择左侧任务，或先完成连接配置</h1>
+              <span id="active-task-badge" class="badge">idle</span>
+              <span id="active-task-meta" class="mono muted-xs"></span>
+            </div>
+            <p id="active-task-objective" class="task-desc"></p>
+            <div id="termination-warning" class="alert-banner" hidden>
+              ⚠ 检测到未确认终止（termination_unconfirmed）：平台已冻结危险操作，请核查执行状态后再处理。
+            </div>
+            <div class="facts-strip">
+              <span class="fact-pill fact-untrusted" id="fact-claims">Agent 自述: 0 (不可信)</span>
+              <span class="fact-pill fact-event" id="fact-events">平台事件: 0</span>
+              <span class="fact-pill fact-verified" id="fact-evidence">客观验证: 0 (已校验)</span>
+            </div>
+          </div>
+
+          <div class="governance-bar" id="governance-bar">
+            <input type="text" id="triage-reason" class="input-compact" placeholder="审批/接管/转派原因（可选或必填）" aria-label="治理操作原因">
+            <button type="button" class="btn-compact btn-ok" data-action="verify">Verify</button>
+            <button type="button" class="btn-compact btn-ok" data-action="review-approve">Approve</button>
+            <button type="button" class="btn-compact btn-warn" data-action="review-reject">Reject</button>
+            <button type="button" class="btn-compact" data-action="take-control">Take Control</button>
+            <button type="button" class="btn-compact" data-action="release-control">Release</button>
+            <button type="button" class="btn-compact" data-action="retry">Retry</button>
+            <button type="button" class="btn-compact btn-danger" data-action="cancel-request">Cancel</button>
+          </div>
+
+          <div class="timeline scroll-y" id="timeline-feed" role="log" aria-live="polite"></div>
+
+          <form id="message-form" class="composer">
+            <select id="message-type" class="select-compact" aria-label="消息类型">
+              <option value="message.send">message.send</option>
+              <option value="observation">observation</option>
+              <option value="request.help">request.help</option>
+              <option value="proposal.replan">proposal.replan</option>
+              <option value="evidence.submit">evidence.submit</option>
+              <option value="approval.request">approval.request</option>
+            </select>
+            <input type="text" id="message-text" class="composer-input" placeholder="向当前项目/任务发送结构化协作消息（Enter 发送）…" autocomplete="off">
+            <button type="submit" class="btn-compact btn-primary">发送</button>
+          </form>
+        </section>
+
+        <!-- Lower Sub-pane: Dark Terminal Console -->
+        <section class="center-bottom" id="center-console-pane" aria-label="执行控制台">
+          <div class="console-bar">
+            <div class="tab-group" role="tablist" aria-label="控制台标签">
+              <button type="button" class="tab-btn is-active" data-console-tab="executions" role="tab">Executions &amp; Logs</button>
+              <button type="button" class="tab-btn" data-console-tab="stream" role="tab">Live WS Stream</button>
+              <button type="button" class="tab-btn" data-console-tab="ccctl" role="tab">ccctl Terminal</button>
+            </div>
+            <div class="ccctl-quick">
+              <button type="button" class="mini-btn mono" data-ccctl="ide-workspace">ide-workspace</button>
+              <button type="button" class="mini-btn mono" data-ccctl="facts">facts</button>
+              <button type="button" class="mini-btn mono" data-ccctl="attention">attention</button>
+              <button type="button" class="mini-btn mono" data-ccctl="harness-handoffs">handoffs</button>
+              <button type="button" class="mini-btn mono" data-ccctl="team-matrix">matrix</button>
+              <button type="button" class="mini-btn mono" data-ccctl="policies">policies</button>
+              <button type="button" class="mini-btn mono" data-ccctl="recovery-evidence">recovery</button>
+            </div>
+          </div>
+          <div id="console-executions" class="console-body scroll-y mono"></div>
+          <div id="console-stream" class="console-body scroll-y mono" hidden></div>
+          <pre id="console-ccctl" class="console-body scroll-y mono" hidden>运行上方受控 ccctl 诊断命令查看输出（自动脱敏）。</pre>
+        </section>
+      </main>
+
+      <!-- Right Pane: Read-Only Git Diff & Immutable Deliverables -->
+      <aside class="pane pane-right" id="pane-right" aria-label="变更审查与产物验证">
+        <div class="right-tabs" role="tablist" aria-label="右侧审查标签">
+          <button type="button" class="tab-btn is-active" data-right-tab="diff" role="tab">Changes <span id="changes-count" class="count-badge">0</span></button>
+          <button type="button" class="tab-btn" data-right-tab="artifacts" role="tab">Deliverables <span id="artifacts-count" class="count-badge">0</span></button>
+          <button type="button" class="tab-btn" data-right-tab="files" role="tab">Files</button>
+        </div>
+
+        <div id="right-diff-panel" class="right-panel">
+          <div class="diff-toolbar">
+            <div class="seg-group" role="group" aria-label="Diff 范围">
+              <button type="button" class="seg-btn is-active" data-diff-staged="0">Working</button>
+              <button type="button" class="seg-btn" data-diff-staged="1">Staged</button>
+            </div>
+            <span id="diff-authority-tag" class="mono muted-xs">diagnostic only</span>
+          </div>
+          <ul id="changes-list" class="tree-list changes-list scroll-y"></ul>
+          <div class="diff-viewer-head">
+            <span id="diff-active-file" class="mono muted-xs">点击上方文件查看只读 Diff</span>
+          </div>
+          <div id="diff-viewer" class="diff-viewer scroll-y mono"></div>
+        </div>
+
+        <div id="right-artifacts-panel" class="right-panel scroll-y" hidden>
+          <div id="deliverables-list" class="deliverables-list"></div>
+        </div>
+
+        <div id="right-files-panel" class="right-panel scroll-y" hidden>
+          <ul id="workspace-list" class="tree-list"></ul>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Bottom Status Strip -->
+    <footer class="statusbar">
+      <span id="status-msg" role="status" aria-live="polite">就绪 · 只读 Git 诊断模式 · 所有写入经服务端 /v1/ 治理</span>
+      <span id="status-right" class="mono muted-xs">OpenAgent Desktop Companion (ADR-0037)</span>
+    </footer>
+  </div>
+
+  <!-- Modal 1: Connection Profile & OS Vault -->
+  <div id="profile-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="profile-modal-title">连接配置与 OS 安全凭据库</h2>
+        <button type="button" class="icon-btn" data-close-modal="profile-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="profile-form" class="form-grid">
         <label>Profile ID <input name="id" required placeholder="work-default"></label>
         <label>Label <input name="label" required placeholder="Workstation"></label>
         <label>Server Base URL <input name="baseUrl" required placeholder="https://cc.example.com"></label>
         <label>Workspace ID <input name="workspaceId" required value="default"></label>
+        <label>Organization ID <input name="organizationId" placeholder="可选"></label>
+        <label>Auth Mode
+          <select name="authMode">
+            <option value="bearer">bearer</option>
+            <option value="session">session</option>
+          </select>
+        </label>
         <label>Default Project ID <input name="defaultProjectId" placeholder="demo"></label>
         <label>Credential Ref <input name="credentialRef" required value="desktop-default"></label>
         <label>Device ID <input name="deviceId" required value="desktop-host-1"></label>
         <label>Device Label <input name="deviceLabel" required value="OpenAgent Desktop"></label>
-        <label>Local Workspace Root <input name="localWorkspaceRoot" placeholder="C:\path\to\repo"></label>
-        <label>SSH Target Hint <input name="sshTargetHint" placeholder="ops@build-host"></label>
-        <label class="full">Bearer Token (write-only, sealed into OS vault) <input name="secret" type="password" autocomplete="off" placeholder="ccpat_..."></label>
-        <div class="actions full">
-          <button type="submit">Save Profile &amp; Register Device</button>
-          <button type="button" id="open-wb-btn" class="secondary">Open Shared Web Workbench</button>
-          <button type="button" id="poll-btn" class="secondary">Poll Attention Pointers</button>
+        <label class="span-2">Local Workspace / Git Root <input name="localWorkspaceRoot" placeholder="C:\path\to\repo"></label>
+        <label class="span-2">SSH Target Hint <input name="sshTargetHint" placeholder="ops@build-host（仅提示，不直连执行）"></label>
+        <label class="span-2">Bearer Token / Session Cookie（只写加密保存至 OS Vault）
+          <input name="secret" type="password" autocomplete="off" placeholder="ccpat_...（留空保持已保存凭据）">
+        </label>
+        <div class="modal-actions span-2">
+          <button type="button" class="btn-compact" data-close-modal="profile-modal">取消</button>
+          <button type="submit" class="btn-compact btn-primary">保存配置并注册设备</button>
         </div>
       </form>
-      <p id="status-msg" class="status" role="status" aria-live="polite"></p>
-    </section>
+    </div>
+  </div>
 
-    <section class="two-col">
-      <div class="panel">
-        <h2>Pointer-Only Attention Deliveries</h2>
-        <ul id="deliveries-list" class="list"></ul>
+  <!-- Modal 2: Create Governed Task -->
+  <div id="task-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="task-modal-title">新建受控任务</h2>
+        <button type="button" class="icon-btn" data-close-modal="task-modal" aria-label="关闭">✕</button>
       </div>
-      <div class="panel">
-        <h2>Local Workspace (Read-Only Metadata)</h2>
-        <ul id="workspace-list" class="list"></ul>
-      </div>
-    </section>
+      <form id="task-form" class="form-grid">
+        <label>Task ID（可选） <input name="id" placeholder="auto"></label>
+        <label>Budget <input name="budget" type="number" min="1" value="100" required></label>
+        <label class="span-2">Title <input name="title" required placeholder="例如：核查桌面端 Diff 脱敏边界"></label>
+        <label class="span-2">Objective <input name="objective" required placeholder="明确的目标描述"></label>
+        <label class="span-2">Acceptance <input name="acceptance" required placeholder="可验证的验收标准"></label>
+        <label class="span-2">Dependencies（逗号分隔） <input name="dependencies" placeholder="task-1, task-2"></label>
+        <div class="modal-actions span-2">
+          <button type="button" class="btn-compact" data-close-modal="task-modal">取消</button>
+          <button type="submit" class="btn-compact btn-primary">创建任务</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-    <section class="panel">
-      <h2>Governed <code>ccctl</code> Diagnostic Output</h2>
-      <div class="actions">
-        <button type="button" class="secondary" data-ccctl="projects">Projects</button>
-        <button type="button" class="secondary" data-ccctl="workspace">Workspace</button>
-        <button type="button" class="secondary" data-ccctl="ide-workspace">IDE Workspace</button>
-        <button type="button" class="secondary" data-ccctl="attention">Attention</button>
-      </div>
-      <pre id="ccctl-output" class="output">No diagnostic run yet.</pre>
-    </section>
-  </main>
+  <!-- Modal 3: Ctrl+K Command Palette -->
+  <div id="cmdk-modal" class="modal" role="dialog" aria-modal="true" aria-label="命令面板" hidden>
+    <div class="modal-card modal-cmdk">
+      <input id="cmdk-input" class="cmdk-input" placeholder="输入命令、任务 ID、文件名或工作树…" autocomplete="off">
+      <ul id="cmdk-list" class="cmdk-list scroll-y"></ul>
+    </div>
+  </div>
+
   <script src="/desktop.js" defer></script>
 </body>
 </html>

@@ -8,7 +8,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+)
+
+var (
+	redactedPEMBlockRE  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	redactedCCPATRE     = regexp.MustCompile(`ccpat_[A-Za-z0-9_-]+`)
+	redactedGitHubRE    = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9_]{16,}`)
+	redactedOpenAIKeyRE = regexp.MustCompile(`sk-[A-Za-z0-9_-]{16,}`)
+	redactedAWSKeyRE    = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
 )
 
 // SecretVault stores desktop bearer tokens or session cookies encrypted at rest.
@@ -72,5 +81,16 @@ func RedactSecrets(text string, secrets ...string) string {
 			out = strings.ReplaceAll(out, secret, "[REDACTED]")
 		}
 	}
+	return out
+}
+
+// RedactSensitivePatterns scrubs known token/key formats plus explicit vault secrets.
+func RedactSensitivePatterns(text string, extraSecrets ...string) string {
+	out := RedactSecrets(text, extraSecrets...)
+	out = redactedPEMBlockRE.ReplaceAllString(out, "[REDACTED:private_key]")
+	out = redactedCCPATRE.ReplaceAllString(out, "[REDACTED]")
+	out = redactedGitHubRE.ReplaceAllString(out, "[REDACTED]")
+	out = redactedOpenAIKeyRE.ReplaceAllString(out, "[REDACTED]")
+	out = redactedAWSKeyRE.ReplaceAllString(out, "[REDACTED]")
 	return out
 }
