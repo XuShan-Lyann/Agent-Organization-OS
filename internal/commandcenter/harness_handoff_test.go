@@ -4,13 +4,104 @@
 package commandcenter
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestHarnessHandoffWaitsForExplicitProcessExit(t *testing.T) {
+	f := newLocalFixture(t)
+	s := f.store
+	const target = "mock-second"
+	okVal[AgentIdentity](t)(s.CreateAgent(ctx, operator, "agent-2", DefaultWorkspace, target, "Second agent"))
+	if err := s.RegisterMock(ctx, operator, "register-2", "demo", target); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := registerNamedLocalAdapter(t, s, "adapter-b")
+	okVal[AgentRuntimeBinding](t)(s.BindAgentRuntime(ctx, operator, "bind-2", DefaultWorkspace, target, BindAgentRuntimeInput{
+		ActiveAdapterID: b.ID, AllowedAdapters: []string{b.ID},
+	}))
+	marker := filepath.Join(t.TempDir(), "child.pid")
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Execute(ctx, mock, "execute", "demo", f.task.ID, executionRequest(f.task, f.adapter, f.program, "child", marker))
+		done <- err
+	}()
+	live := waitForRunning(t, s, f.task.ID)
+	defer func() { _, _ = s.CancelExecution(ctx, operator, "stop", "demo", f.task.ID, live.ID, CancelExecution{}) }()
+	var pid int
+	for until := time.Now().Add(10 * time.Second); pid <= 0 && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+		raw, _ := os.ReadFile(marker)
+		pid, _ = strconv.Atoi(string(raw))
+	}
+	if pid <= 0 || !processAliveForTest(pid) {
+		t.Fatal("fixture child did not start")
+	}
+	h := NewHTTPHandler(s, func(*http.Request) (Principal, error) { return operator, nil })
+	body := okVal[[]byte](t)(json.Marshal(HarnessHandoffInput{Version: f.task.Version, TargetActor: target, TargetAdapterID: b.ID, Reason: "fixture"}))
+	move := func() *httptest.ResponseRecorder {
+		return request(h, http.MethodPost, "/v1/projects/demo/tasks/"+f.task.ID+"/harness-handoff", "", "move", string(body))
+	}
+	before := move()
+	var problem struct{ Error, Hint string }
+	if err := json.Unmarshal(before.Body.Bytes(), &problem); err != nil || before.Code != 409 || problem.Error != "execution_busy" || !strings.Contains(problem.Hint, "ccctl execution-cancel") {
+		t.Errorf("missing safe handoff guidance: status=%d code=%s hint=%q", before.Code, problem.Error, problem.Hint)
+	}
+	var cur Task
+	if err := s.db.QueryRow("SELECT version,lease_id FROM cc_task WHERE tenant_id=? AND project_id='demo' AND id=?", operator.TenantID, f.task.ID).Scan(&cur.Version, &cur.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Version != f.task.Version || cur.LeaseID != f.task.LeaseID || !processAliveForTest(pid) || len(okVal[[]HarnessHandoffRecord](t)(s.ListHarnessHandoffs(ctx, operator, "demo", f.task.ID))) != 0 {
+		t.Fatal("blocked handoff changed ownership or stopped the child")
+	}
+	stopped := okVal[Execution](t)(s.CancelExecution(ctx, operator, "stop", "demo", f.task.ID, live.ID, CancelExecution{}))
+	if err := <-done; err != nil || stopped.TerminationUnconfirmed {
+		t.Fatalf("runner did not settle: %v", err)
+	}
+	for until := time.Now().Add(5 * time.Second); processAliveForTest(pid) && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAliveForTest(pid) {
+		t.Fatal("old writer is still alive")
+	}
+	for i := 0; i < 2; i++ {
+		res := move()
+		var got HarnessHandoffRecord
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil || got.Task.State != Ready || got.Task.AssignedClaimant != target {
+			t.Fatalf("handoff after stop status=%d", res.Code)
+		}
+	}
+	if len(okVal[[]HarnessHandoffRecord](t)(s.ListHarnessHandoffs(ctx, operator, "demo", f.task.ID))) != 1 {
+		t.Fatal("expected one durable handoff")
+	}
+}
+
+func TestExecutionCancelCLIWarnsBeforeUnconfirmedHandoff(t *testing.T) {
+	f := newLocalFixture(t)
+	insertUnconfirmedExecutionForRecovery(t, f.store, f.adapter.ID, f.task.ID, "unproven", ExecutionCancelled, -1)
+	var path string
+	if err := f.store.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	var out, warning bytes.Buffer
+	code := RunCLI(ctx, []string{
+		"execution-cancel", "--db", path, "--tenant", operator.TenantID, "--actor", operator.ActorID,
+		"--project", "demo", "--task", f.task.ID, "--execution", "unproven", "--key", "probe",
+	}, func(string) string { return "" }, &out, &warning, nil)
+	var got Execution
+	if code != 0 || json.Unmarshal(out.Bytes(), &got) != nil || !got.TerminationUnconfirmed || !strings.Contains(warning.String(), "handoff") || !strings.Contains(warning.String(), "new --key") {
+		t.Fatalf("exit=%d pending=%v warning=%q", code, got.TerminationUnconfirmed, warning.String())
+	}
+}
 
 func TestHarnessHandoffStopsExecutionVerifiesTargetAndRecordsObjectiveCheckpoint(t *testing.T) {
 	s := setup(t)

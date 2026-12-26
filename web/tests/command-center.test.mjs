@@ -1913,6 +1913,9 @@ test("handoffExecution and harnessHandoffs enforce objective checkpoint contract
     assert.equal(options.headers["X-Command-Center-Organization"], "org-one");
     if (path.endsWith("/projects/demo/tasks/task-1/harness-handoff") && options.method === "POST") {
       assert.equal(options.headers["Idempotency-Key"], "key-hoff-1");
+      if (mode === "busy") {
+        return json({error: "execution_busy", hint: "Wait for confirmed termination"}, 409);
+      }
       if (mode === "bad-leak") {
         return json({...sampleRecord, checkpoint: {...sampleCheckpoint, context_text: "leaked prompt"}});
       }
@@ -1932,6 +1935,11 @@ test("handoffExecution and harnessHandoffs enforce objective checkpoint contract
   }, "key-hoff-1");
   assert.equal(rec.to_adapter_id, "adapter-b");
   assert.equal(rec.task.state, "ready");
+  mode = "busy";
+  await assert.rejects(Backend.handoffExecution("org-one", "demo", "task-1", {
+    version: 3, target_actor: "mock-2", target_adapter_id: "adapter-b", reason: "Cross-harness migration",
+  }, "key-hoff-1"), (error) => error.status === 409 && error.code === "execution_busy");
+  mode = "ok";
 
   const list = await Backend.harnessHandoffs("org-one", "demo", "task-1");
   assert.equal(list.length, 1);

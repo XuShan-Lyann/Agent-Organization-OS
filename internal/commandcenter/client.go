@@ -838,6 +838,9 @@ func runExecutionCancelCLI(ctx context.Context, args []string, stdout, stderr io
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	if result.TerminationUnconfirmed {
+		fmt.Fprintln(stderr, "Termination is unconfirmed. Before handoff, recheck with a new --key and wait for confirmed exit. Then refresh the task version and control lease.")
+	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(result); err != nil {

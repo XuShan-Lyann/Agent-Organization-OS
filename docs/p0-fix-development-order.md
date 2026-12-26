@@ -97,3 +97,9 @@ go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd
 每轮最多检查 100 个候选任务，按租户、项目和任务 ID 续查。整页都缺少终止证据也会前进，到末尾后重新检查队首。普通本地执行的终止确认与自动重试在同一事务中处理。游标仅在提交后推进，重启后从头扫描，任务资格始终以数据库为准。
 
 **验收**　`TestAutoRecoveryAdvancesPastBlockedPageAndWraps` 验证第 101 条自动恢复，前 100 条保持阻断。补齐队首证据后下一轮可恢复，重复扫描不新增事件或改变预算。
+
+### P1-2 在途交接
+
+交接前先等旧执行退出，或由操作员用 `ccctl execution-cancel` 显式停止执行。若 `termination_unconfirmed=true`，用新 `--key` 再确认。待退出后刷新任务版本与控制租约，再发起交接。HTTP 409 保留 `execution_busy` 并返回操作提示，CLI 将未确认提醒写入 stderr，Web 显示相同步骤。交接本身不会暗中终止旧进程。
+
+**验收**　`TestHarnessHandoffWaitsForExplicitProcessExit` 验证真实子进程退出前不转交、确认后同键重试只写一次。`TestExecutionCancelCLIWarnsBeforeUnconfirmedHandoff` 检查 JSON 输出与提示分离，`TestTaskExecutionIdleGate` 拒绝状态与退出标志矛盾的执行。

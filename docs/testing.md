@@ -1322,6 +1322,7 @@ go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copyloc
 
 Windows amd64，Go 1.27.4，Node v24.20.0。使用合成任务、临时 SQLite 和本地测试工作区。各批次有重叠。
 - **P1-1 自动恢复扫描**　修复前第二轮重试 0 条，预期 1 条。修复后 `go test -tags skipCi -count=1 -v -timeout 4m ./internal/commandcenter -run '^Test(AutoRecovery|LocalNonContainerOrphanHeals|LifecycleReplay|UnconfirmedExecution)'` 的 7 个顶层测试通过。
+- **P1-2 在途交接**　修复前 API 缺少提示、CLI 未提醒、页面错误承诺原子停止。修复后 `go test -tags skipCi -count=1 -v -timeout 3m ./internal/commandcenter -run '^Test(TaskExecutionIdleGate|HarnessHandoff|ExecutionCancelCLIWarns|CancelExecutionHTTPAndCLI|UnconfirmedExecutionBlocks)'` 通过 9 项，`npm --prefix web run test:command-center` 通过 161 项，`npm --prefix web run typecheck` 退出 0。
 
 ## 4. 仍属集成层的测试
 

@@ -1147,6 +1147,10 @@ test("TaskIntervention exposes governed cross-harness execution handoff controls
   const section = source.slice(start, end);
   assert.match(section, /Backend\.handoffExecution\(/, "TaskIntervention must call Backend.handoffExecution");
   assert.match(section, /Cross-harness execution handoff/, "TaskIntervention must label cross-harness execution handoff");
+  assert.doesNotMatch(section, /Atomically stops active execution|原子停止运行中执行/);
+  assert.match(section, /ccctl execution-cancel/);
+  assert.match(section, /确认退出/);
+  assert.match(source, /code === "execution_busy"/);
 });
 
 test("IDEWorkbenchPanel exposes multi-panel regions, aria-hidden icons, and Dashboard mounts IDE Workspace tab", () => {

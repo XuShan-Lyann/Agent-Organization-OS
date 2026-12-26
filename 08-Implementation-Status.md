@@ -1005,6 +1005,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | 项目 | 状态 | 证据 |
 |---|---|---|
 | P1-1 自动恢复扫描 | 完成 | `TestAutoRecoveryAdvancesPastBlockedPageAndWraps` 验证第 101 条自动恢复，前 100 条保持阻断。补齐队首证据后下一轮可恢复，重复扫描不新增事件或改变预算。 |
+| P1-2 在途交接 | 完成 | `TestHarnessHandoffWaitsForExplicitProcessExit` 验证真实子进程退出前不转交、确认后同键重试只写一次。`TestExecutionCancelCLIWarnsBeforeUnconfirmedHandoff` 检查 JSON 输出与提示分离，`TestTaskExecutionIdleGate` 拒绝状态与退出标志矛盾的执行。 |
 
 ## 4. 本次发现的文档冲突与处理
 

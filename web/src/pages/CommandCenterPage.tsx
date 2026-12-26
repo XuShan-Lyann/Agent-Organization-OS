@@ -118,6 +118,9 @@ function ErrorNotice({error, l, retry}: {error: unknown; l: Labels; retry?: () =
   const status = error instanceof Backend.CommandCenterError ? error.status : 0;
   const unavailable = code === "not_mounted" || status === 503 || (status === 404 && code !== "not_found");
   const denied = status === 401 || status === 403 || code === "host_denied";
+  if (code === "execution_busy") {
+    return <p role="alert" className="rounded border border-amber-500/40 p-3 text-sm">{l("The execution is still running or its exit is unconfirmed. Wait or ask an operator to stop it. Confirm exit and refresh the task and control lease before retrying.", "执行仍在运行或尚未确认退出。请等待，或联系操作员停止该执行。确认退出后刷新任务版本和控制租约，再重试。")}</p>;
+  }
   return (
     <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
       <div>
@@ -223,7 +226,7 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
     {canHarnessHandoff && <details className="rounded border bg-background/60 p-2 text-xs">
       <summary className="cursor-pointer font-medium">{l("Cross-harness execution handoff", "跨 Harness 执行交接")}</summary>
       <div className="mt-2 space-y-2">
-        <p className="text-[11px] text-muted-foreground">{l("Atomically stops active execution, checks target adapter admissibility, clears any held control lease, and records an objective-only recovery checkpoint without forwarding raw prompts or file snapshots.", "原子停止运行中执行、校验目标适配器健康与权限、释放独占接管租约，并生成仅含客观引用的交接检查点（不转发原始上下文或文件快照）。")}</p>
+        <p className="text-[11px] text-muted-foreground">{l("Wait for the old execution to finish or ask an operator to stop it with ccctl execution-cancel. Confirm exit, refresh the task and control lease, then hand off. The checkpoint contains objective references only.", "等待旧执行结束，或由操作员通过 ccctl execution-cancel 停止该执行。确认退出后刷新任务版本和控制租约，再交接。交接检查点仅保留客观引用。")}</p>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target harness adapter ID", "目标 Harness 适配器 ID")}<input className={selectClass} value={targetAdapterID} maxLength={100} disabled={busy} onChange={(event) => setTargetAdapterID(event.target.value)} placeholder="adapter-b" /></label>
           <div className="flex items-end">

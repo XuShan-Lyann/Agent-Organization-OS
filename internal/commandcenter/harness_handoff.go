@@ -65,8 +65,8 @@ func readRuntimeActiveAdapter(ctx context.Context, tx *sql.Tx, tenantID, workspa
 
 // HandoffExecution transfers a task across agents/harness adapters inside an
 // atomic transaction: verifying human authority and single-writer control
-// lease ownership, validating target role and adapter health, stopping any
-// active execution, recording an objective-only recovery checkpoint, and
+// lease ownership, validating target role and adapter health, requiring
+// confirmed execution exit, recording an objective-only recovery checkpoint, and
 // moving the task to Ready for TargetActor via the platform state machine.
 func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project, id string, in HarnessHandoffInput) (HarnessHandoffRecord, error) {
 	if err := authorize(p, Human); err != nil {
@@ -81,7 +81,6 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 
 	var locks localTerminationLocks
 	defer locks.close()
-	var executionIDs []string
 	record, err := mutate(ctx, s, p, key, "task.harness_handoff", struct {
 		Project, ID string
 		Input       HarnessHandoffInput
@@ -163,13 +162,6 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
 				return HarnessHandoffRecord{}, err
 			}
-			if t.State == Claimed || t.State == Running || t.State == Handoff {
-				ids, err := s.cancelTaskExecutions(ctx, tx, p, t, "harness handoff: "+reason)
-				if err != nil {
-					return HarnessHandoffRecord{}, err
-				}
-				executionIDs = append(executionIDs, ids...)
-			}
 
 			checkpoint, err := buildTaskRecoveryEvidenceTx(ctx, tx, p, project, id)
 			if err != nil {
@@ -197,7 +189,7 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			}
 
 			// Verify and switch the target actor's runtime adapter binding after
-			// clearing this task's lease/execution so same-actor harness hops work
+			// clearing this task's lease so same-actor harness hops work
 			// cleanly while concurrent executions on other tasks still block.
 			if targetBinding.ActiveAdapterID != in.TargetAdapterID {
 				if err := requireAgentRuntimeMutable(ctx, tx, p.TenantID, workspace, in.TargetActor); err != nil {
@@ -268,13 +260,7 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 		},
 	)
 	locks.committed = err == nil
-	if err != nil {
-		return HarnessHandoffRecord{}, err
-	}
-	for _, execID := range executionIDs {
-		s.signalExecution(execID)
-	}
-	return record, nil
+	return record, err
 }
 
 // ListHarnessHandoffs returns recorded cross-harness handoffs for a task.

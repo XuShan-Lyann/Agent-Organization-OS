@@ -56,6 +56,8 @@ type HostCapabilities struct {
 	SecretStore bool `json:"secret_store"`
 }
 
+const harnessHandoffRoute = "POST /v1/projects/{project}/tasks/{task}/harness-handoff"
+
 func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*http.Request) bool) http.Handler {
 	if checkOrigin == nil {
 		checkOrigin = func(r *http.Request) bool { return allowedHostOrigin(r, nil) }
@@ -716,7 +718,7 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/draft/edit", a.route(taskCommand(store.EditDraftTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/publish", a.route(taskCommand(store.PublishDraftTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/dependencies", a.route(taskCommand(store.UpdateTaskDependencies)))
-	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/harness-handoff", a.route(func(r *http.Request, p Principal) (any, error) {
+	mux.HandleFunc(harnessHandoffRoute, a.route(func(r *http.Request, p Principal) (any, error) {
 		var in HarnessHandoffInput
 		if err := decode(r, &in); err != nil {
 			return nil, err
@@ -1127,6 +1129,14 @@ func (a *HTTP) route(run endpoint) http.HandlerFunc {
 		}
 		result, err := run(r, p)
 		if err != nil {
+			if r.Pattern == harnessHandoffRoute && errors.Is(err, ErrBusy) {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "execution_busy",
+					"hint":  "Wait for the current execution or ask an operator to stop it with ccctl execution-cancel. Confirm termination, refresh the task version and control lease, then retry handoff.",
+				})
+				return
+			}
 			writeStoreError(w, err)
 			return
 		}

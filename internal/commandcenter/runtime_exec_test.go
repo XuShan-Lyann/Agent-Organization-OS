@@ -256,6 +256,11 @@ func TestTaskExecutionIdleGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(nil)
+	// Contradictory legacy evidence must never allow two writers.
+	if _, err := s.db.ExecContext(ctx, `UPDATE cc_execution SET state=? WHERE id=?`, ExecutionRunning, executionID); err != nil {
+		t.Fatal(err)
+	}
+	check(ErrBusy)
 }
 
 func TestLocalExecutionCompletionTerminatesDescendants(t *testing.T) {

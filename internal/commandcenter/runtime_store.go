@@ -362,8 +362,8 @@ func (s *Store) durableExecutionState(ctx context.Context, id string) (Execution
 // claim, retry, recovery, handoff, or execution. Only durable termination
 // confirmation from the owning runner releases the gate.
 func (s *Store) requireTaskExecutionIdle(ctx context.Context, tx *sql.Tx, p Principal, project, task string) error {
-	busy, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND termination_confirmed=0)`,
-		p.TenantID, project, task)
+	busy, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND (state=? OR termination_confirmed=0))`,
+		p.TenantID, project, task, ExecutionRunning)
 	if err != nil {
 		return err
 	}
