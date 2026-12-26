@@ -19,6 +19,8 @@
     deliverables: null,
     recentEvents: [],
     deliveries: [],
+    ackAttempts: new Map(),
+    stateRequestSeq: 0,
     localEntries: [],
     git: null,
     activeWorktree: "",
@@ -377,12 +379,25 @@
       ack.type = "button";
       ack.className = "mini-btn";
       ack.textContent = "Ack";
+      const attempts = state.ackAttempts;
+      ack.disabled = Boolean(attempts.get(item.id)?.pending);
       ack.addEventListener("click", async () => {
+        if (state.savingProfile || attempts !== state.ackAttempts || attempts.get(item.id)?.pending) return;
+        const key = attempts.get(item.id)?.key ?? makeIdemKey("desk-ack");
+        attempts.set(item.id, { key, pending: true });
+        ack.disabled = true;
         try {
-          await apiPost("/api/deliveries/ack", { ids: [item.id], idempotency_key: makeIdemKey("desk-ack") });
+          await apiPost("/api/deliveries/ack", { ids: [item.id], idempotency_key: key });
+          if (attempts !== state.ackAttempts) return;
+          attempts.delete(item.id);
+          state.deliveries = state.deliveries.filter((d) => d.id !== item.id);
+          renderDeliveries();
           setStatus(`已确认提醒指针 ${item.id}`);
           await refreshState();
         } catch (err) {
+          if (attempts !== state.ackAttempts) return;
+          attempts.set(item.id, { key, pending: false });
+          renderDeliveries();
           setStatus(err.message);
         }
       });
@@ -553,8 +568,11 @@
   }
 
   async function refreshState() {
+    if (state.savingProfile) return;
+    const seq = ++state.stateRequestSeq;
     try {
       const st = await apiGet("/api/state");
+      if (seq !== state.stateRequestSeq) return;
       el("vault-badge").textContent = `🔒 ${st.vault_backend}`;
       const badge = el("stream-badge");
       badge.textContent = `● Stream: ${st.stream_status}`;
@@ -1028,6 +1046,10 @@
     const secret = raw.secret || "";
     delete raw.secret;
     state.savingProfile = true;
+    state.stateRequestSeq += 1;
+    state.ackAttempts = new Map();
+    state.deliveries = [];
+    renderDeliveries();
     void beginContextSelection("", "", { clearProjectList: true });
     try {
       await apiPost("/api/profile", { profile: raw, secret });

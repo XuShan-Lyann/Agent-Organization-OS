@@ -531,6 +531,36 @@ async function createHarness(routeHandlers = []) {
   };
 }
 
+test("failed ACK stays retryable and late state cannot restore a confirmed reminder", async () => {
+  const late = deferred();
+  const item = { id: "alert-1", kind: "alert", title: "Review", project_id: "alpha", task_id: "work" };
+  let reads = 0, acks = 0;
+  const h = await createHarness([
+    { when: (r) => r.path === "/api/ade/bootstrap", respond: () => bootstrapPayload({ projectId: "alpha" }) },
+    { when: (r) => r.path === "/api/state", respond: () => {
+      if (++reads === 1) return { deliveries: [item] };
+      if (reads === 2) return late.promise;
+      return { status: 503, data: { error: "unavailable" } };
+    } },
+    { when: (r) => r.path === "/api/deliveries/ack", respond: () => ++acks === 1
+      ? { status: 503, data: { error: "unavailable" } } : { device_id: "desktop", acknowledged: 1 } },
+  ]);
+  await h.boot();
+  const ack = () => collectElements(h.$("deliveries-list")).find((b) => b.textContent === "Ack");
+  ack().click();
+  await h.settle();
+  assert.ok(ack() && !ack().disabled);
+  h.intervals[0]();
+  await h.settle();
+  ack().click();
+  await h.settle();
+  assert.ok(!ack(), "acknowledged item must disappear even if state refresh fails");
+  late.resolve({ deliveries: [item] });
+  await h.settle();
+  assert.ok(!ack(), "late state response must not revive an acknowledged item");
+  assert.equal(acks, 2);
+});
+
 test("task creation requires a valid ID and retries the same draft with one key", async () => {
   const pending = deferred();
   let attempt = 0;

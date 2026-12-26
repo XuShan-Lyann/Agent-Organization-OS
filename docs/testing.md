@@ -1324,6 +1324,7 @@ Windows amd64，Go 1.27.4，Node v24.20.0。使用合成任务、临时 SQLite �
 - **P1-1 自动恢复扫描**　修复前第二轮重试 0 条，预期 1 条。修复后 `go test -tags skipCi -count=1 -v -timeout 4m ./internal/commandcenter -run '^Test(AutoRecovery|LocalNonContainerOrphanHeals|LifecycleReplay|UnconfirmedExecution)'` 的 7 个顶层测试通过。
 - **P1-2 在途交接**　修复前 API 缺少提示、CLI 未提醒、页面错误承诺原子停止。修复后 `go test -tags skipCi -count=1 -v -timeout 3m ./internal/commandcenter -run '^Test(TaskExecutionIdleGate|HarnessHandoff|ExecutionCancelCLIWarns|CancelExecutionHTTPAndCLI|UnconfirmedExecutionBlocks)'` 通过 9 项，`npm --prefix web run test:command-center` 通过 161 项，`npm --prefix web run typecheck` 退出 0。
 - **P1-3 桌面创建任务**　修复前空 ID 触发 1 次请求，宿主将请求转给上游。修复后 `go test -tags skipCi -count=1 -timeout 3m -v ./cmd/cc-desktop -run '^Test(Desktop|ADEBootstrap)'` 通过 6 项，`node --test --test-reporter=tap cmd/cc-desktop/desktop.test.mjs` 通过 11 项。
+- **P1-4 已确认提醒**　修复前真实服务确认后桌面仍显示旧提醒。修复后同 §3.88 第三项的桌面命令通过 7 个 Go 顶层测试与 12 个 JS 用例，覆盖 `/api/state` 迟到和即时刷新失败。
 
 ## 4. 仍属集成层的测试
 

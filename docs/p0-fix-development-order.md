@@ -109,3 +109,9 @@ go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd
 任务 ID 必填。允许 1–100 个英文字母、数字、点、下划线或连字符，排除单独的 `.` 和 `..`。桌面宿主与核心共用 `ValidTaskID`。页面拦截无效输入和连续提交，同一上下文中原样重试复用幂等键。
 
 **验收**　`TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 验证非法 ID 及同键双提交。`TestDesktopJSContextIsolationAndRaceRegression` 覆盖空 ID 零请求、连续点击和超时后重试。
+
+### P1-4 已确认提醒
+
+宿主确认设备 ID、回执计数及 HTTP 状态后，按本次提交的提醒 ID 删除缓存。幂等重试新增数为零仍视为成功。旧轮询或旧配置的响应不能回填缓存。页面在成功时立即移除提醒，失败后保留原键供重试。
+
+**验收**　`TestDesktopDeliveryAckFencesLatePollAndPreservesOtherIDs` 覆盖失败、错误设备、无计数、零新增、旧轮询及同任务其他提醒。`TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 用实际服务复查确认后的列表。

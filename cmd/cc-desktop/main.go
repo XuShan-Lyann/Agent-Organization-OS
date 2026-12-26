@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,7 +113,7 @@ type desktopApp struct {
 	streamWG           sync.WaitGroup
 	deliveries         []cc.Delivery
 	seenDeliveries     map[string]bool
-	seenOrder          []string
+	deliveryRevision   uint64
 }
 
 func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Client) (*desktopApp, error) {
@@ -739,7 +740,7 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 	a.streamCursor = 0
 	a.deliveries = nil
 	a.seenDeliveries = map[string]bool{}
-	a.seenOrder = nil
+	a.deliveryRevision++
 	a.mu.Unlock()
 
 	// An empty default project also clears the previous profile's watcher.
@@ -776,6 +777,18 @@ func (a *desktopApp) handlePollDeliveries(w http.ResponseWriter, r *http.Request
 }
 
 func (a *desktopApp) pollDeliveriesFor(ctx context.Context, p Profile, limit int) (cc.DeviceDeliveries, int, error) {
+	// A watcher can select a different project within the active profile.
+	// Deliveries are scoped to the workspace and device, not that project.
+	a.mu.Lock()
+	active, revision := a.activeProfile, a.deliveryRevision
+	a.mu.Unlock()
+	if active == nil {
+		return cc.DeviceDeliveries{}, http.StatusConflict, nil
+	}
+	p.DefaultProjectID = active.DefaultProjectID
+	if *active != p {
+		return cc.DeviceDeliveries{}, http.StatusConflict, nil
+	}
 	path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/deliveries?limit=%d",
 		url.PathEscape(p.WorkspaceID), url.PathEscape(p.DeviceID), limit)
 	raw, status, err := a.callUpstream(ctx, p, http.MethodGet, path, nil, "")
@@ -786,24 +799,26 @@ func (a *desktopApp) pollDeliveriesFor(ctx context.Context, p Profile, limit int
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return cc.DeviceDeliveries{}, http.StatusBadGateway, err
 	}
+	if out.DeviceID != p.DeviceID || out.WorkspaceID != p.WorkspaceID || out.SideEffects {
+		return cc.DeviceDeliveries{}, http.StatusBadGateway, errors.New("delivery scope mismatch")
+	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	// A page requested before an ACK or profile switch is no longer current.
+	if revision != a.deliveryRevision || active != a.activeProfile {
+		return cc.DeviceDeliveries{}, http.StatusConflict, nil
+	}
 	for _, item := range out.Items {
 		if a.seenDeliveries[item.ID] {
 			continue
 		}
 		a.seenDeliveries[item.ID] = true
-		a.seenOrder = append(a.seenOrder, item.ID)
 		a.deliveries = append(a.deliveries, item)
-		for len(a.seenOrder) > maxNotifiedDeliveries {
-			oldest := a.seenOrder[0]
-			a.seenOrder = a.seenOrder[1:]
-			delete(a.seenDeliveries, oldest)
-		}
 		if len(a.deliveries) > maxNotifiedDeliveries {
-			a.deliveries = a.deliveries[len(a.deliveries)-maxNotifiedDeliveries:]
+			delete(a.seenDeliveries, a.deliveries[0].ID)
+			a.deliveries = a.deliveries[1:]
 		}
 	}
-	a.mu.Unlock()
 	return out, status, nil
 }
 
@@ -820,17 +835,45 @@ func (a *desktopApp) handleAckDeliveries(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "ids and idempotency_key are required")
 		return
 	}
-	p, err := a.currentProfile()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	a.mu.Lock()
+	active := a.activeProfile
+	a.mu.Unlock()
+	if active == nil {
+		writeError(w, http.StatusBadRequest, "no active profile configured")
 		return
 	}
+	p := *active
 	path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/deliveries/ack",
 		url.PathEscape(p.WorkspaceID), url.PathEscape(p.DeviceID))
 	raw, status, err := a.callUpstream(r.Context(), p, http.MethodPost, path, cc.AcknowledgeDeliveries{IDs: in.IDs}, in.IdempotencyKey)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if status >= 200 && status < 300 {
+		var ack struct {
+			DeviceID string `json:"device_id"`
+			Count    *int64 `json:"acknowledged"`
+		}
+		if json.Unmarshal(raw, &ack) != nil || ack.DeviceID != p.DeviceID || ack.Count == nil || *ack.Count < 0 || *ack.Count > int64(len(in.IDs)) {
+			writeError(w, http.StatusBadGateway, "invalid device acknowledgement")
+			return
+		}
+		// The count includes only new inserts. A successful retry with zero
+		// inserts still acknowledges every requested ID on this device.
+		ids := make(map[string]bool, len(in.IDs))
+		for _, id := range in.IDs {
+			ids[id] = true
+		}
+		a.mu.Lock()
+		if active == a.activeProfile {
+			a.deliveryRevision++
+			for id := range ids {
+				delete(a.seenDeliveries, id)
+			}
+			a.deliveries = slices.DeleteFunc(a.deliveries, func(d cc.Delivery) bool { return ids[d.ID] })
+		}
+		a.mu.Unlock()
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)

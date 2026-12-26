@@ -24,6 +24,8 @@
 
 - **Task creation**. Supply a task ID of 1–100 ASCII letters, digits, underscores, dots or hyphens. The names `.` and `..` are reserved. Retrying an unchanged submission in the same context reuses its idempotency key.
 
+- **Reminder acknowledgements**. A validated device acknowledgement removes only the submitted delivery IDs, including on an idempotent retry. Failed acknowledgements can be retried. Earlier poll and state responses cannot restore acknowledged items.
+
 ## Usage
 ```bash
 go run ./cmd/cc-desktop doctor -config-dir ~/.openagent-desktop
@@ -34,7 +36,7 @@ go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-d
 ```bash
 # Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
 # which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
-# The wrapper requires at least 11 passes, zero failures and zero skips.
+# The wrapper requires at least 12 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
 

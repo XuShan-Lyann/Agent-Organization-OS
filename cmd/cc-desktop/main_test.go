@@ -481,6 +481,18 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 	if wAck.Code != http.StatusOK {
 		t.Fatalf("ack failed: %d %s", wAck.Code, wAck.Body.String())
 	}
+	if w := post("/api/deliveries/poll", map[string]any{"limit": 20}); w.Code != http.StatusOK {
+		t.Fatalf("poll after ack: %d", w.Code)
+	}
+	var after struct{ Deliveries []cc.Delivery }
+	if err := json.Unmarshal(get("/api/state").Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range after.Deliveries {
+		if d.ID == st.Deliveries[0].ID {
+			t.Fatal("acknowledged delivery still visible after polling the real store")
+		}
+	}
 
 	// 5. Cross-origin workbench navigation rejected; internal pointer accepted.
 	if wBadNav := post("/api/open-workbench", map[string]any{"target": "https://evil.example/command-center"}); wBadNav.Code != http.StatusBadRequest {
@@ -662,6 +674,114 @@ func TestLocalGitInspectorUsesGitDiagnosticsProtectsSecretsAndReadsDiff(t *testi
 	}
 }
 
+func TestDesktopDeliveryAckFencesLatePollAndPreservesOtherIDs(t *testing.T) {
+	started, resume := make(chan struct{}), make(chan struct{})
+	items := func(ids ...string) cc.DeviceDeliveries {
+		out := cc.DeviceDeliveries{DeviceID: "desktop", WorkspaceID: "default"}
+		for _, id := range ids {
+			out.Items = append(out.Items, cc.Delivery{ID: id, TaskID: "work", ProjectID: "demo"})
+		}
+		return out
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Query().Get("limit") {
+			case "1":
+				close(started)
+				select {
+				case <-resume:
+				case <-r.Context().Done():
+					return
+				}
+				writeJSON(w, 200, items("old"))
+			case "2":
+				writeJSON(w, 200, items("new"))
+			default:
+				writeJSON(w, 200, items("old", "other"))
+			}
+			return
+		}
+		switch r.Header.Get("Idempotency-Key") {
+		case "failed":
+			w.WriteHeader(503)
+		case "wrong-device":
+			writeJSON(w, 200, cc.DeliveryAck{DeviceID: "other", Acknowledged: 1})
+		case "missing-count":
+			writeJSON(w, 200, map[string]string{"device_id": "desktop"})
+		default:
+			// Upstream may already have stored the acknowledgement.
+			writeJSON(w, 200, cc.DeliveryAck{DeviceID: "desktop", Acknowledged: 0})
+		}
+	}))
+	defer srv.Close()
+	app, err := newDesktopApp("127.0.0.1:19449", t.TempDir(), true, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	p := Profile{BaseURL: srv.URL, WorkspaceID: "default", DeviceID: "desktop", CredentialRef: "fixture", AuthMode: "bearer"}
+	app.activeProfile = &p
+	if err := app.vault.Set(p.CredentialRef, "synthetic-token"); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(n int) {
+		t.Helper()
+		if _, status, err := app.pollDeliveriesFor(context.Background(), p, n); status != 200 || err != nil {
+			t.Fatalf("poll status=%d err=%v", status, err)
+		}
+	}
+	ack := func(key string, status int) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"ids": []string{"old"}, "idempotency_key": key})
+		w := httptest.NewRecorder()
+		app.handleAckDeliveries(w, httptest.NewRequest(http.MethodPost, "/api/deliveries/ack", bytes.NewReader(raw)))
+		if w.Code != status {
+			t.Errorf("ack %s status=%d want %d", key, w.Code, status)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		var ids []string
+		for _, d := range app.deliveries {
+			ids = append(ids, d.ID)
+		}
+		if strings.Join(ids, ",") != want {
+			t.Errorf("cached %v, want %s", ids, want)
+		}
+	}
+	poll(3)
+	ack("failed", 503)
+	ack("wrong-device", 502)
+	ack("missing-count", 502)
+	check("old,other")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = app.pollDeliveriesFor(context.Background(), p, 1)
+	}()
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not start")
+	}
+	ack("retry", 200)
+	check("other")
+	ack("retry", 200)
+	poll(2)
+	close(resume)
+	<-done
+	check("other,new")
+}
+
 func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -691,7 +811,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 11 || failCount != 0 || skipCount != 0 {
+	if passCount < 12 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }
