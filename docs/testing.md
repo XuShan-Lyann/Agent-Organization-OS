@@ -1145,6 +1145,14 @@ go test ./internal/commandcenter/browsertest -run '^TestCommandCenterResponsiveP
 - **Go 全仓构建、静态检查、互操作与浏览器渲染**：`gofumpt -l ./internal/commandcenter ./tools` 零差异；`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、Linux `go vet ./internal/commandcenter/isolationtest`、`skillregistry -check`（54 技能）、`teamtemplate`（3 模板）退出 `0`；`routers`（`10.661s`）、`dependencyreport`（`3.112s`）、`vulnreport`（`3.594s`）、`tool`（`2.641s`）、`chain`（`2.899s`）、`model`（`6.450s`）全 PASS；全仓 `go test -json -vet=off ./... -tags skipCi -count=1 -p 1 -timeout 20m` 退出 `0`（**930 PASS / 0 FAIL / 31 pkg ok / 28 no-test / 1 SKIP**：`util:TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable`）；`TestOutOfProcessRemoteConnectorInterop`（`5.34s`）与 `TestOutOfProcessOTLPCollectorInterop`（`9.38s`）PASS；本机 Edge `TestCommandCenterResponsivePanelsInBrowser` PASS（`21.01s`：`390px` `2.01s`、`768px` `1.27s`、`1280px` `1.28s`）。
 - **Web、客户端骨架与多语言 SDK**：`web/` `typecheck`、`lint`、`npm run test:command-center`（**161/161 PASS / 0 FAIL / 0 SKIP**，`129.6s`）、生产 Vite 构建（`26.51s`）全通过；`clients/desktop`（`2/2`）、`clients/mobile`（`2/2`）；TS SDK（`25/25`、`typecheck`、离线 tarball `1/1`）；Python SDK（`38/38` OK，Python 3.12 离线 wheel `76.508s`）；Go `sdk/adapter`（`8.439s`）、`sdk/conformance/runner`（`2.648s`）与 `go run ./sdk/conformance/runner`（`typescript_steps: 8`、`python_steps: 8`、`idempotent: true`）全通过。
 
+### 3.80 候选提交 `3a605210` 远程五流全绿与 `v3`/`v2` 三归档核验（2026-12-26）
+
+- **远程工作流运行（`3a6052109baeb8c3a103d2c8cb94ad033a4f7563bb9820b566d95c4ee3f36b3c`，`main`，attempt `1`）**：`Build` `51891042818`、`sdk-conformance` `51891042789`、`Command Center browser acceptance` `51891042783`、`dependency-audit` `51891042773`、`Command Center Linux isolation` `51891042821` 全部 `completed | success`。
+- **原字节与双解析器核验**：`check-command-center-release-metadata.mjs --artifacts-dir`（`openagent.release-metadata/v3`）与 `go run ./tools/ccrelease-evidence`（`openagent.release-evidence/v2`）均退出 `0`（`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`）：
+  - `command-center-race-evidence.zip`（`17890845060`，`37655` bytes，`sha256:3e7ed7fe9f6b5b8f40d9cb01ea92a63255bd1d6e20fb702130013916cb76ecf4`）：`required_passed: 28`、`passed: 489`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence.zip`（`17888599513`，`1030` bytes，`sha256:7a6f19d63358dd78e4719ec7c72f1afcf42c1f0bc5d0bfd4b0ecef1887299885`）：`viewports: [390, 768, 1280]`。
+  - `command-center-linux-isolation-evidence.zip`（`17889935872`，`1112` bytes，`sha256:52fdf97b694ab9e29da36561fa0005c002c2fe861c4383707ca8e87a486c1142`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全通过，0 SKIP / 0 FAIL。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

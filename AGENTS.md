@@ -79,7 +79,7 @@ Local Runner | SSH Connector | Remote Connector
 
 当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（Command Center schema v36，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
 
-本阶段要做：收口依赖安全门禁（`golang.org/x/net`、`github.com/gobwas/ws`、`setup-go` `check-latest: true`）、升级五流发布证据校验（`openagent.release-metadata/v3` / `openagent.release-evidence/v2`），并推送 `XuShan-Lyann/Agent-Organization-OS/main` 取得同 SHA 五流远程全绿与 3 份原始产物 ZIP SHA-256 核验；历史里程碑快照见 `08-Implementation-Status.md` §3.26–§3.87 与 `docs/testing.md` §3.19–§3.78。
+本阶段要做：已达成最新候选 `3a605210`（基于 `[upstream-touch]` `8c927a55`）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（详见 `08-Implementation-Status.md` §3.88–§3.89 与 `docs/testing.md` §3.79–§3.80）；后续聚焦外部硬件与生产发布门禁。
 
 核心边界：
 - 真实 CLI 登录态与多主机生产 SSH 暂不开放，直至低权限 OS/容器隔离、人工登录恢复、锁定版本兼容性与受控主机验收完成；不修改第 2 节不变量。

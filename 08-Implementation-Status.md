@@ -891,6 +891,22 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - **本机全量回归实测（见 `docs/testing.md` §3.79）**：`gofumpt -l` 零差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、Linux `go vet ./internal/commandcenter/isolationtest`、`skillregistry -check`（54 技能）、`teamtemplate`（3 模板）、依赖回归（`routers`/`dependencyreport`/`vulnreport`/`tool`/`chain`/`model`）、`tools/ccrelease-evidence`（含 5 场景跨进程集成 `10.41s`）、全仓 `go test -tags skipCi -p 1`（**930 PASS / 0 FAIL / 31 pkg ok / 28 no-test / 1 环境 SKIP**）、跨进程互操作（`RemoteConnector` `5.34s`、`OTLPCollector` `9.38s`）、本机 Edge 三视口（`21.01s`：`390px`/`768px`/`1280px`）、Web（`typecheck`/`lint`/**161/161 PASS**/Vite 构建 `26.51s`）、`clients/desktop`（2/2）、`clients/mobile`（2/2）、TS SDK（25/25 + `typecheck` + 离线 tarball 1/1）、Python SDK（38/38 + Python 3.12 离线 wheel `76.508s`）、Go Adapter SDK 与 `sdk/conformance/runner`（`8+8` 实时回环 `idempotent: true`）全部通过。
 - **仍待远程/外部验收边界**：即将推送 `XuShan-Lyann/Agent-Organization-OS/main` 获取同 SHA 五流全绿与 3 份原始 ZIP SHA-256 `v3`/`v2` 核验；多主机生产 SSH、真实 CLI 厂商人工重登录与版本锁定兼容性（`FR-051` 保持 `进行中`）、真机与屏幕阅读器、外部生产 OTLP/Connector 部署、实模评估及 npm / PyPI / Go module 正式发包仍属开放发布门禁。
 
+## 3.89 候选提交 `3a605210` 远程五流首轮全绿与 `v3`/`v2` 三归档原字节核验（2026-12-26）
+
+- **同 SHA 五流远程首轮全绿（`3a6052109baeb8c3a103d2c8cb94ad033a4f7563bb9820b566d95c4ee3f36b3c`，attempt `1`）**：
+  - `Build`：`51891042818` `success`（`Running Go tests` `160432299839`、`Windows smoke` `160432299682`、`Front-end` `160436598816`、`Back-end` `160436598869`、`Go-Linter` `160436598863`；`Docker Release` / `GitHub Release` 按分支条件 `skipped`）。
+  - `sdk-conformance`：`51891042789` `success`（`typescript` `160432299477`、`python` `160432299693`、`go-contract` `160432299937`）。
+  - `Command Center browser acceptance`：`51891042783` `success`（`rendered-viewports` `160432299487`，含 5 场景 `ccrelease-evidence` 跨进程集成与三视口渲染）。
+  - `dependency-audit`：`51891042773` `success`（`License matrix and vulnerability gate` `160432299369`，以 `check-latest: true` 自动解析 Go `1.26.12+` 与升级后的 `x/net v0.65.0`、`gobwas/ws v1.6.1` 通过漏洞门禁）。
+  - `Command Center Linux isolation`：`51891042821` `success`（`linux-isolation` `160432299757`，由新接入的 `check-command-center-linux-isolation-evidence.mjs` 校验通过）。
+- **`openagent.release-metadata/v3` 与 `openagent.release-evidence/v2` 三份原始 ZIP 实字节核验**：
+  - `node web/scripts/check-command-center-release-metadata.mjs <manifest.json> --artifacts-dir <artifacts>` 退出 `0`：`schema: "openagent.release-metadata/v3"`、`metadata_consistent: true`、`artifact_contents_verified: true`。
+  - `go run ./tools/ccrelease-evidence <manifest.json> <artifacts>` 退出 `0`：`schema: "openagent.release-evidence/v2"`、`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`。
+  - `command-center-race-evidence`（ID `17890845060`，`37655` bytes，`sha256:3e7ed7fe9f6b5b8f40d9cb01ea92a63255bd1d6e20fb702130013916cb76ecf4`，`verified_from_file: true`）：`required_passed: 28`、`passed: 489`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence`（ID `17888599513`，`1030` bytes，`sha256:7a6f19d63358dd78e4719ec7c72f1afcf42c1f0bc5d0bfd4b0ecef1887299885`，`verified_from_file: true`）：`viewports: [390, 768, 1280]`。
+  - `command-center-linux-isolation-evidence`（ID `17889935872`，`1112` bytes，`sha256:52fdf97b694ab9e29da36561fa0005c002c2fe861c4383707ca8e87a486c1142`，`verified_from_file: true`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全部 `pass`（0 SKIP / 0 FAIL）。
+- **仍开放的外部/硬件发布门禁**：多主机生产 SSH 部署、真实 CLI 厂商人工重登录与版本锁定兼容性（`FR-051` 保持 `进行中`）、真机与屏幕阅读器无障碍验收、外部生产 OTLP/Connector 部署、实模凭证 Benchmark 评估及 npm / PyPI / Go module 正式发包。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |
