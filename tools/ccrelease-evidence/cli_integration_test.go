@@ -20,7 +20,7 @@ import (
 )
 
 // A separate synthetic fixture exercises the original validators themselves,
-// not their report-shape stubs. It supplies REST-shaped input for all four
+// not their report-shape stubs. It supplies REST-shaped input for all five
 // workflows, and artifact bytes whose digests belong to that input.
 func rawManifest(t *testing.T, artifacts []releaseArtifact) []byte {
 	t.Helper()
@@ -51,6 +51,9 @@ func rawManifest(t *testing.T, artifacts []releaseArtifact) []byte {
 		}},
 		{204, "dependency-audit", "dependency-audit", "", map[string][]string{
 			"License matrix and vulnerability gate": {"Verify Beego compensating controls", "Verify generated license matrix is current", "Run govulncheck", "Enforce vulnerability allowlist", "Upload scan output"},
+		}},
+		{205, "command-center-linux-isolation", "Command Center Linux isolation", fixtureLinuxIsolationArchive, map[string][]string{
+			"linux-isolation": {"Verify Docker daemon and sshd availability", "Run real Linux Docker and OpenSSH isolation tests", "Retain Linux isolation test evidence"},
 		}},
 	}
 	var workflows []any
@@ -164,6 +167,23 @@ func browserLog(t *testing.T, omit bool) string {
 	return log.String()
 }
 
+func linuxIsolationLog(t *testing.T, tests []string, omit bool) string {
+	t.Helper()
+	const pkg = "github.com/the-open-agent/openagent/internal/commandcenter/isolationtest"
+	var log bytes.Buffer
+	enc := json.NewEncoder(&log)
+	appendEvent(t, enc, pkg, "start", "", "")
+	for i, name := range tests {
+		if omit && i == 0 {
+			continue
+		}
+		appendEvent(t, enc, pkg, "run", name, "")
+		appendEvent(t, enc, pkg, "pass", name, "")
+	}
+	appendEvent(t, enc, pkg, "pass", "", "")
+	return log.String()
+}
+
 func TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers(t *testing.T) {
 	testenv.RequireBinary(t, "go")
 	testenv.RequireBinary(t, "node")
@@ -171,11 +191,15 @@ func TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"complete", "race missing test", "browser missing viewport", "incomplete metadata"} {
+	for _, scenario := range []string{"complete", "race missing test", "browser missing viewport", "linux isolation missing test", "incomplete metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, dir := fixtureBundle(t)
 			setArchive(t, dir, &m.Artifacts[0], makeZIP(t, fixtureMember{name: fixtureRaceMember, data: raceLog(t, scenario == "race missing test")}))
 			setArchive(t, dir, &m.Artifacts[1], makeZIP(t, fixtureMember{name: fixtureBrowserMember, data: browserLog(t, scenario == "browser missing viewport")}))
+			setArchive(t, dir, &m.Artifacts[2], makeZIP(t,
+				fixtureMember{name: fixtureLinuxIsolationMember, data: linuxIsolationLog(t, []string{"TestRealDockerContainerIsolationAndCancellation", "TestRealOpenSSHUserCertAndProcessGroupCancellation"}, scenario == "linux isolation missing test")},
+				fixtureMember{name: fixtureLinuxOSUserMember, data: linuxIsolationLog(t, []string{"TestRealLinuxOSUserIsolationAndCancellation"}, false)},
+			))
 			manifest := rawManifest(t, m.Artifacts)
 			if scenario == "incomplete metadata" {
 				var incomplete map[string]json.RawMessage
@@ -209,7 +233,12 @@ func TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers(t *testing.
 				if runErr == nil || out.Len() != 0 {
 					t.Fatalf("invalid evidence produced a report: %s, err=%v", out.String(), runErr)
 				}
-				want := map[string]string{"race missing test": fixtureRaceArchive, "browser missing viewport": fixtureBrowserArchive, "incomplete metadata": "release metadata rejected"}[scenario]
+				want := map[string]string{
+					"race missing test":            fixtureRaceArchive,
+					"browser missing viewport":     fixtureBrowserArchive,
+					"linux isolation missing test": fixtureLinuxIsolationArchive,
+					"incomplete metadata":          "release metadata rejected",
+				}[scenario]
 				if !strings.Contains(runErr.Error(), want) {
 					t.Fatalf("unexpected rejection: %v", runErr)
 				}
@@ -222,7 +251,7 @@ func TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers(t *testing.
 			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 				t.Fatal(err)
 			}
-			if !report.MetadataConsistent || !report.ArtifactContentsVerified || !report.RunnerEvidenceVerified || report.InputAuthenticityVerified || len(report.Artifacts) != 2 {
+			if report.Schema != "openagent.release-evidence/v2" || !report.MetadataConsistent || !report.ArtifactContentsVerified || !report.RunnerEvidenceVerified || report.InputAuthenticityVerified || len(report.Artifacts) != 3 {
 				t.Fatalf("invalid acceptance report: %s", out.String())
 			}
 			results := map[string]json.RawMessage{}
@@ -245,6 +274,12 @@ func TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers(t *testing.
 			}
 			if err := json.Unmarshal(results[fixtureBrowserArchive], &browser); err != nil || fmt.Sprint(browser.Viewports) != "[390 768 1280]" {
 				t.Fatalf("unexpected real browser parser summary: %+v, %v", browser, err)
+			}
+			var linux struct {
+				Tests []string `json:"tests"`
+			}
+			if err := json.Unmarshal(results[fixtureLinuxIsolationArchive], &linux); err != nil || len(linux.Tests) != 3 {
+				t.Fatalf("unexpected real linux isolation parser summary: %+v, %v", linux, err)
 			}
 		})
 	}

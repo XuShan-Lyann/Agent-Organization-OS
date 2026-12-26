@@ -95,7 +95,7 @@ const releaseIntegrationPkg = "github.com/the-open-agent/openagent/tools/ccrelea
 const releaseIntegrationParent = "TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers";
 // Independent of the validator's inventory: deleting or renaming a required
 // subcase must not let the new CI gate pass vacuously.
-const releaseIntegrationScenarios = ["complete", "race_missing_test", "browser_missing_viewport", "incomplete_metadata"];
+const releaseIntegrationScenarios = ["complete", "race_missing_test", "browser_missing_viewport", "linux_isolation_missing_test", "incomplete_metadata"];
 const integrationEvent = (Action, Test) => ({Action, Package: releaseIntegrationPkg, ...(Test ? {Test} : {})});
 const loadIntegrationVerifier = async () => (await import("../scripts/check-command-center-release-integration-evidence.mjs")).verifyReleaseIntegrationEvidence;
 
@@ -106,7 +106,7 @@ function successfulIntegrationEvents() {
   }), integrationEvent("pass", releaseIntegrationParent), integrationEvent("pass")];
 }
 
-test("release integration evidence requires the complete parent and four exact scenarios", async () => {
+test("release integration evidence requires the complete parent and five exact scenarios", async () => {
   const verify = await loadIntegrationVerifier();
   assert.deepEqual(verify(log([{Action: "build-output", ImportPath: "example.invalid/dependency"}, ...successfulIntegrationEvents()])), {
     package: releaseIntegrationPkg, test: releaseIntegrationParent, scenarios: releaseIntegrationScenarios,
@@ -147,12 +147,12 @@ test("release integration evidence rejects duplicate, out-of-order, foreign and 
   assert.throws(() => verify(log([{Action: "build-fail", ImportPath: releaseIntegrationPkg}])), /build/);
 });
 
-test("release integration evidence CLI requires all four scenarios on stdin", () => {
+test("release integration evidence CLI requires all five scenarios on stdin", () => {
   const script = fileURLToPath(new URL("../scripts/check-command-center-release-integration-evidence.mjs", import.meta.url));
   const run = (input) => spawnSync(process.execPath, [script, "-"], {input, encoding: "utf8", timeout: 5000});
   const accepted = run(log(successfulIntegrationEvents()));
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.match(accepted.stdout, /"scenarios":\["complete","race_missing_test","browser_missing_viewport","incomplete_metadata"\]/);
+  assert.match(accepted.stdout, /"scenarios":\["complete","race_missing_test","browser_missing_viewport","linux_isolation_missing_test","incomplete_metadata"\]/);
   const rejected = run(log(successfulIntegrationEvents().filter((e) => e.Test !== `${releaseIntegrationParent}/incomplete_metadata`)));
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /incomplete_metadata/);
@@ -250,7 +250,7 @@ test("runner log projection CLI emits only JSONL and no partial output on failur
   assert.match(rejected.stderr, /runner log/i);
 });
 
-for (const file of ["sdk-conformance.yml", "command-center-browser.yml"]) {
+for (const file of ["sdk-conformance.yml", "command-center-browser.yml", "command-center-linux-isolation.yml"]) {
   test(`${file} validates every candidate push and PR without path filters`, () => {
     const triggers = readCIWorkflow(file).match(/^on:\n([\s\S]*?)(?=^[\w-]+:)/m)?.[1];
     assert.ok(triggers, "workflow must define its triggers");
@@ -307,6 +307,7 @@ test("CI validation jobs use the pinned checkout release with SHA-256 repository
     ["sdk-conformance.yml", ["typescript", "python", "go-contract"]],
     ["command-center-browser.yml", ["rendered-viewports"]],
     ["dependency-audit.yml", ["audit"]],
+    ["command-center-linux-isolation.yml", ["linux-isolation"]],
   ]) {
     const workflow = readCIWorkflow(file);
     for (const job of jobs) {
@@ -314,6 +315,17 @@ test("CI validation jobs use the pinned checkout release with SHA-256 repository
       const uses = [...block.matchAll(/uses: actions\/checkout@([^\s#]+)/g)].map((match) => match[1]);
       assert.deepEqual(uses, [checkout], `${file}/${job}: use the reviewed checkout pin`);
       assert.doesNotMatch(block, /^\s+ref:/m, `${file}/${job}: keep the triggering revision`);
+    }
+  }
+});
+
+test("CI validation jobs enable check-latest on setup-go for Go 1.26 patch updates", () => {
+  for (const file of ["build.yml", "sdk-conformance.yml", "command-center-browser.yml", "dependency-audit.yml", "command-center-linux-isolation.yml"]) {
+    const workflow = readCIWorkflow(file);
+    const setupBlocks = [...workflow.matchAll(/uses: actions\/setup-go@[^\n]+\n        with:\n((?:          [^\n]+\n)+)/g)];
+    assert.ok(setupBlocks.length >= 1, `${file}: expected at least one setup-go step`);
+    for (const [, withBlock] of setupBlocks) {
+      assert.match(withBlock, /^          check-latest: true$/m, `${file}: setup-go must set check-latest: true`);
     }
   }
 });
@@ -400,6 +412,9 @@ const releaseJobSteps = {
   audit: {
     "License matrix and vulnerability gate": ["Verify Beego compensating controls", "Verify generated license matrix is current", "Run govulncheck", "Enforce vulnerability allowlist", "Upload scan output"],
   },
+  linux: {
+    "linux-isolation": ["Verify Docker daemon and sshd availability", "Run real Linux Docker and OpenSSH isolation tests", "Retain Linux isolation test evidence"],
+  },
 };
 
 function syntheticReleaseMetadata(sha = releaseSHA) {
@@ -410,6 +425,7 @@ function syntheticReleaseMetadata(sha = releaseSHA) {
     ["sdk", 102, "sdk-conformance", "sdk-conformance.yml"],
     ["browser", 103, "Command Center browser acceptance", "command-center-browser.yml", "command-center-browser-evidence"],
     ["audit", 104, "dependency-audit", "dependency-audit.yml"],
+    ["linux", 105, "Command Center Linux isolation", "command-center-linux-isolation.yml", "command-center-linux-isolation-evidence"],
   ];
   const workflows = definitions.map(([key, id, name, file, artifactName]) => {
     const run = {id, name, path: `.github/workflows/${file}`, head_sha: sha, head_branch: candidate.branch,
@@ -433,7 +449,7 @@ function syntheticReleaseMetadata(sha = releaseSHA) {
     }
     return entry;
   });
-  return {candidate, workflows: [workflows[2], workflows[0], workflows[1], workflows[3]]};
+  return {candidate, workflows: [workflows[2], workflows[0], workflows[4], workflows[1], workflows[3]]};
 }
 
 const releaseEntry = (manifest, name) => manifest.workflows.find((entry) => entry.run.path === `.github/workflows/${name}.yml`);
@@ -442,23 +458,25 @@ const releaseStep = (manifest, file, job, name) => releaseJob(manifest, file, jo
 const releaseArtifact = (manifest, file) => releaseEntry(manifest, file).artifacts.artifacts[0];
 const loadReleaseVerifier = async () => (await import("../scripts/check-command-center-release-metadata.mjs")).verifyReleaseMetadata;
 
-test("release metadata matches all four workflows on a full SHA without asserting artifact contents", async () => {
+test("release metadata matches all five workflows on a full SHA without asserting artifact contents", async () => {
   const verify = await loadReleaseVerifier();
   for (const sha of [releaseSHA, "a".repeat(40)]) {
     const manifest = syntheticReleaseMetadata(sha);
     releaseEntry(manifest, "sdk-conformance").run.event = "workflow_dispatch";
     releaseEntry(manifest, "dependency-audit").run.event = "workflow_dispatch";
+    releaseEntry(manifest, "command-center-linux-isolation").run.event = "workflow_dispatch";
     const report = verify(manifest);
-    assert.equal(report.schema, "openagent.release-metadata/v2");
+    assert.equal(report.schema, "openagent.release-metadata/v3");
     assert.equal(report.metadata_consistent, true);
     assert.equal(report.artifact_contents_verified, false);
     assert.deepEqual(report.candidate, manifest.candidate);
     assert.deepEqual(report.workflows.map((entry) => [entry.workflow, entry.run_id, entry.run_attempt, entry.required_jobs.length]), [
-      ["build", 101, 2, 5], ["sdk-conformance", 102, 2, 3], ["command-center-browser", 103, 2, 1], ["dependency-audit", 104, 2, 1],
+      ["build", 101, 2, 5], ["sdk-conformance", 102, 2, 3], ["command-center-browser", 103, 2, 1], ["dependency-audit", 104, 2, 1], ["command-center-linux-isolation", 105, 2, 1],
     ]);
     assert.deepEqual(report.artifacts.map((entry) => [entry.name, entry.id, entry.run_id, entry.digest]), [
       ["command-center-race-evidence", 101000, 101, `sha256:${"b".repeat(64)}`],
       ["command-center-browser-evidence", 103000, 103, `sha256:${"b".repeat(64)}`],
+      ["command-center-linux-isolation-evidence", 105000, 105, `sha256:${"b".repeat(64)}`],
     ]);
   }
 });
@@ -536,6 +554,9 @@ test("release metadata requires successful checkout, race, wheel, loopback and r
     ["dependency-audit", "License matrix and vulnerability gate", "Run govulncheck"],
     ["dependency-audit", "License matrix and vulnerability gate", "Enforce vulnerability allowlist"],
     ["dependency-audit", "License matrix and vulnerability gate", "Upload scan output"],
+    ["command-center-linux-isolation", "linux-isolation", "Verify Docker daemon and sshd availability"],
+    ["command-center-linux-isolation", "linux-isolation", "Run real Linux Docker and OpenSSH isolation tests"],
+    ["command-center-linux-isolation", "linux-isolation", "Retain Linux isolation test evidence"],
   ]) {
     const skipped = syntheticReleaseMetadata();
     releaseStep(skipped, file, job, step).conclusion = "skipped";
@@ -552,7 +573,7 @@ test("release metadata requires successful checkout, race, wheel, loopback and r
 
 test("release metadata requires unique live artifacts tied to the same run, repository and full SHA", async () => {
   const verify = await loadReleaseVerifier();
-  for (const file of ["build", "command-center-browser"]) {
+  for (const file of ["build", "command-center-browser", "command-center-linux-isolation"]) {
     for (const mutate of [
       (m) => {releaseEntry(m, file).artifacts = {total_count: 0, artifacts: []};},
       (m) => {releaseArtifact(m, file).expired = true;},
@@ -589,8 +610,10 @@ test("release metadata --artifacts-dir verifies matching archive byte lengths an
   try {
     const raceZip = Buffer.from("synthetic-race-archive-payload");
     const browserZip = Buffer.from("synthetic-browser-archive-payload");
+    const linuxZip = Buffer.from("synthetic-linux-isolation-archive-payload");
     writeFileSync(join(tempDir, "command-center-race-evidence.zip"), raceZip);
     writeFileSync(join(tempDir, "command-center-browser-evidence.zip"), browserZip);
+    writeFileSync(join(tempDir, "command-center-linux-isolation-evidence.zip"), linuxZip);
 
     const manifest = syntheticReleaseMetadata();
     const raceArtifact = releaseArtifact(manifest, "build");
@@ -599,6 +622,9 @@ test("release metadata --artifacts-dir verifies matching archive byte lengths an
     const browserArtifact = releaseArtifact(manifest, "command-center-browser");
     browserArtifact.size_in_bytes = browserZip.byteLength;
     browserArtifact.digest = `sha256:${createHash("sha256").update(browserZip).digest("hex")}`;
+    const linuxArtifact = releaseArtifact(manifest, "command-center-linux-isolation");
+    linuxArtifact.size_in_bytes = linuxZip.byteLength;
+    linuxArtifact.digest = `sha256:${createHash("sha256").update(linuxZip).digest("hex")}`;
 
     const verified = spawnSync(
       process.execPath,
@@ -607,9 +633,10 @@ test("release metadata --artifacts-dir verifies matching archive byte lengths an
     );
     assert.equal(verified.status, 0, verified.stderr);
     const report = JSON.parse(verified.stdout);
+    assert.equal(report.schema, "openagent.release-metadata/v3");
     assert.equal(report.metadata_consistent, true);
     assert.equal(report.artifact_contents_verified, true);
-    assert.deepEqual(report.artifacts.map((entry) => entry.verified_from_file), [true, true]);
+    assert.deepEqual(report.artifacts.map((entry) => entry.verified_from_file), [true, true, true]);
 
     // Corrupting one byte must fail closed with non-zero exit status.
     writeFileSync(join(tempDir, "command-center-browser-evidence.zip"), Buffer.from("tampered-browser-archive-payload"));
@@ -632,4 +659,81 @@ test("release metadata --artifacts-dir verifies matching archive byte lengths an
   } finally {
     rmSync(tempDir, {recursive: true, force: true});
   }
+});
+
+const linuxIsolationPkg = "github.com/the-open-agent/openagent/internal/commandcenter/isolationtest";
+const linuxIsolationTests = [
+  "TestRealDockerContainerIsolationAndCancellation",
+  "TestRealOpenSSHUserCertAndProcessGroupCancellation",
+];
+const linuxOSUserTests = ["TestRealLinuxOSUserIsolationAndCancellation"];
+const linuxEvent = (Action, Test, Output) => ({Action, Package: linuxIsolationPkg, ...(Test ? {Test} : {}), ...(Output ? {Output} : {})});
+const linuxSuiteEvents = (tests, skipName) => [
+  linuxEvent("start"),
+  ...tests.flatMap((name) => [
+    linuxEvent("run", name),
+    linuxEvent("output", name, "SYNTHETIC_CREDENTIAL"),
+    linuxEvent(skipName === name ? "skip" : "pass", name),
+  ]),
+  linuxEvent("pass"),
+];
+const loadLinuxIsolationVerifier = async () => (await import("../scripts/check-command-center-linux-isolation-evidence.mjs")).verifyLinuxIsolationEvidence;
+
+test("linux isolation evidence requires all three tests across both sequential streams", async () => {
+  const verify = await loadLinuxIsolationVerifier();
+  const iso = log(linuxSuiteEvents(linuxIsolationTests));
+  const osuser = log(linuxSuiteEvents(linuxOSUserTests));
+  assert.deepEqual(verify(iso, osuser), {
+    package: linuxIsolationPkg,
+    tests: [...linuxIsolationTests, ...linuxOSUserTests],
+  });
+  assert.throws(() => verify(log(linuxSuiteEvents(linuxIsolationTests.slice(0, 1))), osuser), /OpenSSH/);
+  assert.throws(() => verify(log(linuxSuiteEvents(linuxIsolationTests, linuxIsolationTests[0])), osuser), /skip/);
+  assert.throws(() => verify(iso, log(linuxSuiteEvents(linuxOSUserTests, linuxOSUserTests[0]))), /skip/);
+  assert.throws(() => verify(iso, log([{Action: "start", Package: "example.invalid/other"}, {Action: "pass", Package: "example.invalid/other"}])), /package/);
+  assert.throws(() => verify("", osuser), /missing/);
+});
+
+test("linux isolation evidence CLI supports file arguments and --stdin-json", () => {
+  const script = fileURLToPath(new URL("../scripts/check-command-center-linux-isolation-evidence.mjs", import.meta.url));
+  const iso = log(linuxSuiteEvents(linuxIsolationTests));
+  const osuser = log(linuxSuiteEvents(linuxOSUserTests));
+  const stdinOK = spawnSync(process.execPath, [script, "--stdin-json"], {
+    input: JSON.stringify({isolation: iso, osuser}), encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(stdinOK.status, 0, stdinOK.stderr);
+  assert.match(stdinOK.stdout, /TestRealLinuxOSUserIsolationAndCancellation/);
+  const stdinBad = spawnSync(process.execPath, [script, "--stdin-json"], {
+    input: JSON.stringify({isolation: iso, osuser: ""}), encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(stdinBad.status, 1);
+
+  const tempDir = mkdtempSync(join(tmpdir(), "cc-linux-iso-"));
+  try {
+    const isoPath = join(tempDir, "iso.jsonl");
+    const osuserPath = join(tempDir, "osuser.jsonl");
+    writeFileSync(isoPath, iso);
+    writeFileSync(osuserPath, osuser);
+    const fileOK = spawnSync(process.execPath, [script, isoPath, osuserPath], {encoding: "utf8", timeout: 5000});
+    assert.equal(fileOK.status, 0, fileOK.stderr);
+    assert.match(fileOK.stdout, /TestRealDockerContainerIsolationAndCancellation/);
+  } finally {
+    rmSync(tempDir, {recursive: true, force: true});
+  }
+});
+
+test("runner log projection separates both sequential linux isolation streams and strips output", async () => {
+  const project = await loadRunnerProjector();
+  const verify = await loadLinuxIsolationVerifier();
+  const raw = runnerLog([
+    "##[group]Run linux isolation",
+    ...linuxSuiteEvents(linuxIsolationTests),
+    ...linuxSuiteEvents(linuxOSUserTests),
+    "Linux isolation passed",
+  ]);
+  const isoProj = project(raw, "linux-isolation");
+  const osuserProj = project(raw, "linux-osuser-isolation");
+  assert.deepEqual(verify(isoProj, osuserProj).tests, [...linuxIsolationTests, ...linuxOSUserTests]);
+  assert.doesNotMatch(isoProj + osuserProj, /SYNTHETIC_CREDENTIAL|"Output"/);
+  assert.throws(() => project(runnerLog(linuxSuiteEvents(linuxIsolationTests)), "linux-isolation"), /runner log/i);
 });

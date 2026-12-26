@@ -6,7 +6,7 @@ does not replace evidence in tests or the Command Center README. Per-requirement
 status and test evidence live in
 [`08-Implementation-Status.md`](08-Implementation-Status.md).
 
-## Status at 2026-12-12
+## Status at 2026-12-26
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -330,6 +330,11 @@ and excluding autonomous privilege/budget/prompt mutation.
 See [`internal/commandcenter/README.md`](internal/commandcenter/README.md) for
 implemented contracts and [`docs/phase-5-compatibility-report.md`](docs/phase-5-compatibility-report.md)
 for the conditional compatibility result.
+
+## Verification snapshot at 2026-12-26
+
+- **CVE remediation, 5-workflow release evidence (`v3`/`v2`) & full local regression (`8c927a55`, `08-Implementation-Status.md` §3.88, `docs/testing.md` §3.79)**:
+  Upgraded `golang.org/x/net` (`v0.62.0 -> v0.65.0`), `github.com/gobwas/ws` (`v1.5.0 -> v1.6.1`), and transitive `golang.org/x/*` patches under `GOTOOLCHAIN=go1.26.12` (keeping `go 1.26.0`, no `toolchain` pin), added `check-latest: true` to all 8 `actions/setup-go` steps across all 5 workflows, regenerated the license matrix (`184 modules, 0 unknown`), and verified `govulncheck v1.10.0` (`go1.26.12`, DB `2026-12-16T21:59:06Z`) returns `gate: PASS` (only the 3 allowlisted `github.com/beego/beego v1.12.14` OSVs; 0 imported-only, 0 module-only). Upgraded release verification to `openagent.release-metadata/v3` (5 workflows, 3 artifacts) and `openagent.release-evidence/v2` with the new fail-closed `web/scripts/check-command-center-linux-isolation-evidence.mjs` validator wired into `command-center-linux-isolation.yml`. Compacted `AGENTS.md` to 16,032 bytes (<24 KB) and completed all remaining status table rows. Full local checks passed: Go `-tags skipCi` (`930 PASS / 0 FAIL / 31 pkg ok / 1 SKIP`), interop (`RemoteConnector`, `OTLPCollector`), Edge 3-viewport (`21.01s`), Web (`161/161` + build), desktop/mobile (`2/2` each), TS SDK (`25/25` + tarball), Python SDK (`38/38` + 3.12 wheel), `sdk/adapter`, and live loopback conformance (`8+8`, `idempotent: true`). Remote 5-workflow CI run and 3-ZIP verification pending push.
 
 ## Verification snapshot at 2026-12-12
 

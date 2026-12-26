@@ -878,6 +878,19 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
   - `govulncheck v1.10.0`（Go `go1.26.11`，漏洞库时间 `2026-12-11T21:51:05Z`）在 3 项已 allowlist `beego` 漏洞外检出 7 项无 allowlist 阻断项（`unique OSVs: 8`、`finding records: 448`）：`GO-2026-7037`（`stdlib`）、`GO-2026-7039`（`stdlib`）、`GO-2026-7049`（`stdlib`）、`GO-2026-7051`（`stdlib` 与 `golang.org/x/net`）、`GO-2026-7052`（`stdlib` 与 `golang.org/x/net`），均指向升级至 Go `v1.26.12` 与 `golang.org/x/net v0.64.0`。
   - 因此 `0fd57c31` / `v0.3` **未通过五流全绿发布门禁**，`f4983869` 仍为最近一次同 SHA 五流全绿基线；需升级 Go 工具链与 `golang.org/x/net` 后重跑五流全绿验收。
 
+## 3.88 依赖安全阻断修复、五流发布证据管道升级（`v3`/`v2`）与本机全量回归（2026-12-26）
+
+- **依赖漏洞与工具链收口（`[upstream-touch]` 提交 `8c927a55`）**：
+  - 在 `GOTOOLCHAIN=go1.26.12` 下升级 `golang.org/x/net` `v0.62.0 -> v0.65.0`、`github.com/gobwas/ws` `v1.5.0 -> v1.6.1`（修复 `GO-2026-7051`、`GO-2026-7052` 与 `GO-2026-7150`）及联动 `golang.org/x/*` 补丁，保持 `go.mod` `go 1.26.0` 不变且不引入 `toolchain` 固定行。
+  - 在全部 5 条工作流（`build.yml`、`dependency-audit.yml`、`sdk-conformance.yml`、`command-center-browser.yml`、`command-center-linux-isolation.yml`）的 8 处 `actions/setup-go` 步骤补充 `check-latest: true`，确保 CI 始终解析最新 `1.26.x` 安全补丁而非复用旧缓存 `1.26.11`。
+  - 重生成 `docs/dependency-license-matrix.md` 与 `.json`（**184 modules, 0 unknown**）；在 `go1.26.12` 下运行 `govulncheck v1.10.0`（DB `2026-12-16T21:59:06Z`）符号级与模块级扫描，确认仅剩 3 项已 allowlist 的 `github.com/beego/beego v1.12.14`（`GO-2022-0572`: 4、`GO-2024-3331`: 195、`GO-2025-3585`: 195，共 394 条记录；`imported-only: 0`、`module-only: 0`），`tools/vulnreport` 返回 **`gate: PASS`**；详见 [docs/dependency-vulnerability-report.md](docs/dependency-vulnerability-report.md)。
+- **五流发布证据校验升级（`openagent.release-metadata/v3`、`openagent.release-evidence/v2`）**：
+  - 新增 [web/scripts/check-command-center-linux-isolation-evidence.mjs](web/scripts/check-command-center-linux-isolation-evidence.mjs)（fail-closed 校验顺序双 JSONL 流中的三项真实 Linux 隔离测试：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation`，支持文件参数与 `--stdin-json`），并接入 [.github/workflows/command-center-linux-isolation.yml](.github/workflows/command-center-linux-isolation.yml)（前置 `actions/setup-node@v4` Node 22）。
+  - 扩展 [web/scripts/project-command-center-runner-log.mjs](web/scripts/project-command-center-runner-log.mjs) 支持 `linux-isolation` 与 `linux-osuser-isolation` 脱敏投影；将 [web/scripts/check-command-center-release-metadata.mjs](web/scripts/check-command-center-release-metadata.mjs) 升为 `openagent.release-metadata/v3`（5 工作流、3 制品）；将 [tools/ccrelease-evidence](tools/ccrelease-evidence/main.go) 升为 `openagent.release-evidence/v2`（强制多成员 ZIP 精确 1:1 匹配、零磁盘解压）并扩充 [check-command-center-release-integration-evidence.mjs](web/scripts/check-command-center-release-integration-evidence.mjs) 至 5 场景。
+  - 同步精简 `AGENTS.md` 至 **16,032 字节**（低于 24 KB 截断上限）并补齐底部状态表全部空白行。
+- **本机全量回归实测（见 `docs/testing.md` §3.79）**：`gofumpt -l` 零差异、`go build ./...`、`go vet ./...`、`go vet -unsafeptr ./tool/windows_uia`、Linux `go vet ./internal/commandcenter/isolationtest`、`skillregistry -check`（54 技能）、`teamtemplate`（3 模板）、依赖回归（`routers`/`dependencyreport`/`vulnreport`/`tool`/`chain`/`model`）、`tools/ccrelease-evidence`（含 5 场景跨进程集成 `10.41s`）、全仓 `go test -tags skipCi -p 1`（**930 PASS / 0 FAIL / 31 pkg ok / 28 no-test / 1 环境 SKIP**）、跨进程互操作（`RemoteConnector` `5.34s`、`OTLPCollector` `9.38s`）、本机 Edge 三视口（`21.01s`：`390px`/`768px`/`1280px`）、Web（`typecheck`/`lint`/**161/161 PASS**/Vite 构建 `26.51s`）、`clients/desktop`（2/2）、`clients/mobile`（2/2）、TS SDK（25/25 + `typecheck` + 离线 tarball 1/1）、Python SDK（38/38 + Python 3.12 离线 wheel `76.508s`）、Go Adapter SDK 与 `sdk/conformance/runner`（`8+8` 实时回环 `idempotent: true`）全部通过。
+- **仍待远程/外部验收边界**：即将推送 `XuShan-Lyann/Agent-Organization-OS/main` 获取同 SHA 五流全绿与 3 份原始 ZIP SHA-256 `v3`/`v2` 核验；多主机生产 SSH、真实 CLI 厂商人工重登录与版本锁定兼容性（`FR-051` 保持 `进行中`）、真机与屏幕阅读器、外部生产 OTLP/Connector 部署、实模评估及 npm / PyPI / Go module 正式发包仍属开放发布门禁。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

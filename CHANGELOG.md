@@ -5,6 +5,18 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-26
+
+### Fixed / Added / Changed
+
+- Resolved all blocking Go stdlib and dependency OSVs (`GO-2026-7037`, `GO-2026-7038`, `GO-2026-7039`, `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`, `GO-2026-7150`) under `[upstream-touch]` commit `8c927a55` (`08-Implementation-Status.md` §3.88, `docs/testing.md` §3.79):
+  - Upgraded `golang.org/x/net` (`v0.62.0 -> v0.65.0`), `github.com/gobwas/ws` (`v1.5.0 -> v1.6.1`), and transitive `golang.org/x/*` patches under `GOTOOLCHAIN=go1.26.12` (keeping `go 1.26.0` unchanged with no `toolchain` pin); regenerated `docs/dependency-license-matrix.{md,json}` (`184 modules, 0 unknown`) and verified `govulncheck v1.10.0` `gate: PASS` (only the 3 allowlisted `github.com/beego/beego` OSVs).
+  - Added `check-latest: true` to all 8 `actions/setup-go` steps across all 5 CI workflows so runners resolve fresh `1.26.x` security patches.
+- Upgraded release verification across all 5 workflows and 3 raw evidence ZIPs:
+  - Added fail-closed `web/scripts/check-command-center-linux-isolation-evidence.mjs` (`--stdin-json` + file args), wired it into `.github/workflows/command-center-linux-isolation.yml` with Node 22, and extended `web/scripts/project-command-center-runner-log.mjs` for `linux-isolation` / `linux-osuser-isolation`.
+  - Upgraded `web/scripts/check-command-center-release-metadata.mjs` to `openagent.release-metadata/v3`, `web/scripts/check-command-center-release-integration-evidence.mjs` to 5 scenarios, and `tools/ccrelease-evidence` to `openagent.release-evidence/v2` with exact multi-member ZIP verification and zero disk extraction (`web/tests/command-center-browser-evidence.test.mjs` `39/39 PASS`).
+- Compacted `AGENTS.md` to 16,032 bytes (<24 KB rule cap) and completed all 10 remaining capability status rows with verified test names.
+
 ## Unreleased — 2026-12-12
 
 ### Added / Changed

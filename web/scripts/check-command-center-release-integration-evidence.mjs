@@ -8,10 +8,10 @@ import {verifyRequiredGoEvidence} from "./verify-required-go-evidence.mjs";
 
 const pkg = "github.com/the-open-agent/openagent/tools/ccrelease-evidence";
 const parent = "TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers";
-const scenarios = ["complete", "race_missing_test", "browser_missing_viewport", "incomplete_metadata"];
+const scenarios = ["complete", "race_missing_test", "browser_missing_viewport", "linux_isolation_missing_test", "incomplete_metadata"];
 const children = scenarios.map((name) => `${parent}/${name}`);
 
-// This requires evidence of the four synthetic cross-process integration
+// This requires evidence of the five synthetic cross-process integration
 // cases, not evidence of original remote artifacts or their authenticity.
 export function verifyReleaseIntegrationEvidence(jsonLines) {
   verifyRequiredGoEvidence(jsonLines, {pkg, parent, children, label: "release integration", childLabel: "scenario"});

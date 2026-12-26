@@ -8,7 +8,14 @@ import {pathToFileURL} from "node:url";
 const racePkg = "github.com/the-open-agent/openagent/internal/commandcenter";
 const integrationPkg = "github.com/the-open-agent/openagent/tools/ccrelease-evidence";
 const browserPkg = "github.com/the-open-agent/openagent/internal/commandcenter/browsertest";
-const selections = new Map([["race", racePkg], ["release-integration", integrationPkg], ["browser", browserPkg]]);
+const isolationPkg = "github.com/the-open-agent/openagent/internal/commandcenter/isolationtest";
+const selections = new Map([
+  ["race", {expected: [racePkg], targetIndex: 0}],
+  ["release-integration", {expected: [integrationPkg, browserPkg], targetIndex: 0}],
+  ["browser", {expected: [integrationPkg, browserPkg], targetIndex: 1}],
+  ["linux-isolation", {expected: [isolationPkg, isolationPkg], targetIndex: 0}],
+  ["linux-osuser-isolation", {expected: [isolationPkg, isolationPkg], targetIndex: 1}],
+]);
 const actions = new Set(["start", "run", "output", "pause", "cont", "pass", "skip", "fail"]);
 const runnerTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]+(.*)$/;
 const maxLogBytes = 64 * 1024 * 1024;
@@ -26,10 +33,10 @@ const goFields = ["Action", "Package", "ImportPath"];
 // one is selected. Non-event job output is allowed outside the streams.
 // This is a projection, not test acceptance or artifact/authenticity proof.
 export function projectRunnerLog(input, selection) {
-  const selected = selections.get(selection);
-  if (!selected) {reject("unknown evidence stream");}
+  const spec = selections.get(selection);
+  if (!spec) {reject("unknown evidence stream");}
   if (typeof input !== "string" || Buffer.byteLength(input) > maxLogBytes) {reject("invalid or oversized input");}
-  const expected = selection === "race" ? [racePkg] : [integrationPkg, browserPkg];
+  const {expected, targetIndex} = spec;
   const projected = [];
   let position = 0;
   let active;
@@ -73,7 +80,7 @@ export function projectRunnerLog(input, selection) {
       reject("event outside its expected package stream", lineNumber);
     }
 
-    if (active === selected) {
+    if (position === targetIndex) {
       const value = {Action: event.Action, Package: event.Package, ...(hasTest ? {Test: event.Test} : {})};
       // ccrace-evidence permits exactly this known platform skip reason.
       // Emit only the canonical string, never the surrounding test output.
@@ -96,7 +103,7 @@ export function projectRunnerLog(input, selection) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    if (process.argv.length !== 4) {throw new Error("usage: node project-command-center-runner-log.mjs <race|release-integration|browser> <github-job-log|->");}
+    if (process.argv.length !== 4) {throw new Error("usage: node project-command-center-runner-log.mjs <race|release-integration|browser|linux-isolation|linux-osuser-isolation> <github-job-log|->");}
     const input = readFileSync(process.argv[3] === "-" ? 0 : process.argv[3]);
     if (input.byteLength > maxLogBytes) {reject("oversized input");}
     const text = new TextDecoder("utf-8", {fatal: true}).decode(input);

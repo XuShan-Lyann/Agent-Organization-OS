@@ -38,6 +38,12 @@ const requirements = [
       "License matrix and vulnerability gate": ["Verify Beego compensating controls", "Verify generated license matrix is current", "Run govulncheck", "Enforce vulnerability allowlist", "Upload scan output"],
     },
   },
+  {
+    workflow: "command-center-linux-isolation", name: "Command Center Linux isolation", events: ["push", "workflow_dispatch"], artifact: "command-center-linux-isolation-evidence",
+    jobs: {
+      "linux-isolation": ["Verify Docker daemon and sshd availability", "Run real Linux Docker and OpenSSH isolation tests", "Retain Linux isolation test evidence"],
+    },
+  },
 ];
 
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -143,7 +149,7 @@ export function verifyReleaseMetadata(manifest, options = {}) {
   }
   const candidate = {repository: input.repository, branch: input.branch, sha: input.sha};
   if (!Array.isArray(manifest.workflows) || manifest.workflows.length !== requirements.length) {
-    fail("workflows", "require exactly one Build, SDK, browser and dependency-audit record");
+    fail("workflows", "require exactly one Build, SDK, browser, dependency-audit and Linux-isolation record");
   }
   const artifactsDir = typeof options.artifactsDir === "string" && options.artifactsDir.trim() !== ""
     ? options.artifactsDir
@@ -175,7 +181,7 @@ export function verifyReleaseMetadata(manifest, options = {}) {
     return {workflow: spec.workflow, run_id: run.id, run_attempt: run.run_attempt, event: run.event, required_jobs: requiredJobs};
   });
   return {
-    schema: "openagent.release-metadata/v2",
+    schema: "openagent.release-metadata/v3",
     metadata_consistent: true,
     artifact_contents_verified: Boolean(artifactsDir && artifacts.length > 0),
     candidate,
