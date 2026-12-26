@@ -61,9 +61,12 @@ func (s *Store) RequestRevision(ctx context.Context, p Principal, key, project, 
 	if !validText(in.Reason, 1000) {
 		return Task{}, ErrInvalid
 	}
-	return s.transition(ctx, p, key, project, id, "task.revision_requested", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.revision_requested", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != Rejected || t.ArtifactVersion <= 0 || t.ArtifactVersion >= MaxArtifactVersions {
 			return ErrConflict
+		}
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		ok, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_review_record WHERE tenant_id=? AND project_id=? AND task_id=? AND artifact_version=? AND artifact_hash=? AND approved=0)`, p.TenantID, t.ProjectID, t.ID, t.ArtifactVersion, t.ArtifactHash)
 		if err != nil {

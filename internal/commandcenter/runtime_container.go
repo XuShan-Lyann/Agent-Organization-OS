@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -217,6 +218,28 @@ func (s *Store) confirmContainerTermination(ctx context.Context, execution Execu
 	if !validContainerName(containerName) {
 		return false
 	}
+	var lockFile *os.File
+	var lockPath string
+	lockReleased := false
+	if s.lifetimeDir != "" {
+		lockPath = s.localContainerLifetimeLockPath(execution.ID)
+		f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+		if err == nil {
+			locked, lockErr := tryLockLifetimeFile(f)
+			if lockErr != nil || !locked {
+				closeLifetimeLockFile(f)
+				return false
+			}
+			lockFile = f
+			defer func() {
+				if !lockReleased {
+					closeLifetimeLockFile(lockFile)
+				}
+			}()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
 	tmpHome, err := os.MkdirTemp("", "cc-ctr-confirm-*")
 	if err != nil {
 		return false
@@ -261,7 +284,15 @@ func (s *Store) confirmContainerTermination(ctx context.Context, execution Execu
 	// A bare non-zero exit is ambiguous: daemon/socket failure, permission
 	// denial, and timeouts all exit non-zero too. Release the fence only when
 	// the runtime explicitly reports that this container object does not exist.
-	return containerInspectNotFound(ins.stderr)
+	if !containerInspectNotFound(ins.stderr) {
+		return false
+	}
+	if lockFile != nil {
+		closeLifetimeLockFile(lockFile)
+		lockReleased = true
+		_ = os.Remove(lockPath)
+	}
+	return true
 }
 
 func containerInspectNotFound(stderr string) bool {

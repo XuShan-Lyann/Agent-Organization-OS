@@ -287,7 +287,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|ide-workspace|team-matrix|policies|org-proposals|harness-handoffs|audit-archive-export|audit-archive-purge> [flags]")
+		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|ide-workspace|team-matrix|policies|org-proposals|harness-handoffs|audit-archive-export|audit-archive-purge|execution-cancel> [flags]")
 		return 2
 	}
 	switch rest[0] {
@@ -295,6 +295,8 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 		return runArchiveExportCLI(ctx, rest[1:], stdout, stderr)
 	case "audit-archive-purge":
 		return runArchivePurgeCLI(ctx, rest[1:], stdout, stderr)
+	case "execution-cancel":
+		return runExecutionCancelCLI(ctx, rest[1:], stdout, stderr)
 	}
 	client := &Client{BaseURL: *baseURL, Token: *token, HTTPClient: httpClient}
 	if strings.TrimSpace(client.BaseURL) == "" || strings.TrimSpace(client.Token) == "" {
@@ -779,4 +781,68 @@ func verifyArchiveExportFile(path, workspace string, through, expectedCount int6
 		return fmt.Errorf("file digest %s != expected %s", actualDigest, expectedDigest)
 	}
 	return nil
+}
+
+func runExecutionCancelCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	sub := flag.NewFlagSet("execution-cancel", flag.ContinueOnError)
+	sub.SetOutput(stderr)
+	dbPath := sub.String("db", "", "Command Center SQLite database path")
+	tenant := sub.String("tenant", "", "Organization/tenant id")
+	actor := sub.String("actor", "", "Operator or workspace owner actor id")
+	project := sub.String("project", "", "Project id")
+	task := sub.String("task", "", "Task id")
+	executionID := sub.String("execution", "", "Execution id")
+	key := sub.String("key", "", "Idempotency key")
+	secretsDir := sub.String("secrets-dir", "", "Optional host secret store directory for SSH/remote termination reconfirmation")
+	containerRuntime := sub.String("container-runtime", "", "Optional absolute path to docker/podman binary for container termination reconfirmation")
+	if err := sub.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*dbPath) == "" || strings.TrimSpace(*tenant) == "" || strings.TrimSpace(*actor) == "" ||
+		strings.TrimSpace(*project) == "" || strings.TrimSpace(*task) == "" || strings.TrimSpace(*executionID) == "" ||
+		strings.TrimSpace(*key) == "" {
+		fmt.Fprintln(stderr, "error: --db, --tenant, --actor, --project, --task, --execution and --key are required")
+		return 2
+	}
+	var secrets SecretResolver
+	if strings.TrimSpace(*secretsDir) != "" {
+		resolver, err := NewDirectorySecretResolver(*secretsDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		secrets = resolver
+	}
+	store, err := OpenWithSecrets(*dbPath, secrets)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	if strings.TrimSpace(*containerRuntime) != "" {
+		if err := store.SetContainerRuntime(ContainerRuntimeConfig{Binary: *containerRuntime}); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
+	result, err := store.CancelExecution(
+		ctx,
+		Principal{TenantID: *tenant, ActorID: *actor, Kind: Human},
+		*key,
+		*project,
+		*task,
+		*executionID,
+		CancelExecution{},
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(result); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	return 0
 }

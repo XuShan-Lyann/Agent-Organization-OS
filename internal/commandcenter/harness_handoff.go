@@ -79,6 +79,8 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 		return HarnessHandoffRecord{}, ErrInvalid
 	}
 
+	var locks localTerminationLocks
+	defer locks.close()
 	var executionIDs []string
 	record, err := mutate(ctx, s, p, key, "task.harness_handoff", struct {
 		Project, ID string
@@ -155,6 +157,12 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			}
 
 			reason := strings.TrimSpace(in.Reason)
+			if err := s.stageLocalTerminations(ctx, tx, &locks, p.TenantID, project, id); err != nil {
+				return HarnessHandoffRecord{}, err
+			}
+			if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+				return HarnessHandoffRecord{}, err
+			}
 			if t.State == Claimed || t.State == Running || t.State == Handoff {
 				ids, err := s.cancelTaskExecutions(ctx, tx, p, t, "harness handoff: "+reason)
 				if err != nil {
@@ -259,6 +267,7 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			}, nil
 		},
 	)
+	locks.committed = err == nil
 	if err != nil {
 		return HarnessHandoffRecord{}, err
 	}

@@ -29,6 +29,25 @@ type AutoRecoveryReport struct {
 // paused/archived/cancelled workspaces or projects, tasks with active executions,
 // or expired claim leases (which remain explicit human recovery per RecoverExpired).
 func (s *Store) ReconcileAutoRecoveryOnce(ctx context.Context) (AutoRecoveryReport, error) {
+	if s.lifetimeDir != "" {
+		if rtx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
+			candidates, qerr := queryAutoRecoveryCandidatesTx(
+				ctx,
+				rtx,
+				`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts
+				  AND EXISTS (SELECT 1 FROM cc_execution e WHERE e.tenant_id=t.tenant_id
+				    AND e.project_id=t.project_id AND e.task_id=t.id AND e.state<>? AND e.termination_confirmed=0)`,
+				FailedRetryable,
+				ExecutionRunning,
+			)
+			_ = rtx.Rollback()
+			if qerr == nil {
+				for _, c := range candidates {
+					s.reconcileLocalNonContainerTerminations(ctx, c.tenantID, c.projectID, c.taskID)
+				}
+			}
+		}
+	}
 	var report AutoRecoveryReport
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)

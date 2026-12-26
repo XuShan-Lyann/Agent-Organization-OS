@@ -91,7 +91,7 @@ func (s *Store) RetryTask(ctx context.Context, p Principal, key, project, id str
 	if err := authorize(p, Human); err != nil {
 		return Task{}, err
 	}
-	return s.transition(ctx, p, key, project, id, "task.retried", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.retried", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts {
 			return ErrConflict
 		}
@@ -115,7 +115,7 @@ func (s *Store) ReassignTask(ctx context.Context, p Principal, key, project, id 
 		return Task{}, ErrInvalid
 	}
 	var executionIDs []string
-	task, err := s.transition(ctx, p, key, project, id, "task.reassigned", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	task, err := s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.reassigned", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		switch t.State {
 		case Ready, Claimed, Running, FailedRetryable:
 		default:
@@ -123,6 +123,13 @@ func (s *Store) ReassignTask(ctx context.Context, p Principal, key, project, id 
 		}
 		if t.State == FailedRetryable && (!t.Idempotent || t.AttemptNo >= t.MaxAttempts) {
 			return ErrConflict
+		}
+		unconfirmed, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND state<>? AND termination_confirmed=0)`, p.TenantID, project, id, ExecutionRunning)
+		if err != nil {
+			return err
+		}
+		if unconfirmed {
+			return ErrBusy
 		}
 		targetPrincipal := Principal{TenantID: p.TenantID, ActorID: in.TargetActor, Kind: Mock}
 		if err := mockRegistered(ctx, tx, targetPrincipal, project); err != nil {

@@ -81,8 +81,9 @@ func (t *platformProcessTree) killGroup() error {
 	return err
 }
 
-func (t *platformProcessTree) release() {
+func (t *platformProcessTree) release() bool {
 	// Normal completion still ends the execution boundary: a descendant that
 	// outlived its parent must not keep running outside the task.
 	_ = t.killGroup()
+	return true
 }

@@ -17,7 +17,7 @@
 
 package commandcenter
 
-const currentSchemaVersion = 37
+const currentSchemaVersion = 38
 
 // Separate, namespaced tables avoid colliding with OpenAgent's existing
 // educational Task model. The schema is SQLite-specific for this milestone.

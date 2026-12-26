@@ -104,8 +104,8 @@ func requireAgentRuntimeMutable(ctx context.Context, tx *sql.Tx, tenantID, works
 		return err
 	}
 	running, err := exists(ctx, tx,
-		`SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND workspace_id=? AND requested_by=? AND state=?)`,
-		tenantID, workspaceID, string(Mock)+":"+agentID, ExecutionRunning,
+		`SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND workspace_id=? AND requested_by=? AND termination_confirmed=0)`,
+		tenantID, workspaceID, string(Mock)+":"+agentID,
 	)
 	if err != nil {
 		return err

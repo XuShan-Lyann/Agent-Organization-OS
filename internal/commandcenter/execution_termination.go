@@ -40,6 +40,8 @@ WHERE e.state='succeeded' OR (e.state<>'running' AND EXISTS (
   SELECT 1 FROM cc_adapter a
   WHERE a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id
     AND a.id=e.adapter_id AND a.kind='local'
+    AND json_valid(a.config)
+    AND COALESCE(json_extract(a.config, '$.local.isolation.mode'), '') <> 'container'
 ) AND (e.state<>'cancelled' OR EXISTS (
   SELECT 1 FROM cancelled_receipts r
   WHERE r.tenant_id=e.tenant_id AND r.requested_by=e.requested_by
@@ -73,6 +75,39 @@ WHERE e.termination_confirmed=0 AND e.state=? AND COALESCE(e.exit_code,0)>0 AND 
   WHERE a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id
     AND a.id=e.adapter_id AND a.kind='ssh'
 )`, ExecutionFailed)
+	return err
+}
+
+// migrateExecutionTerminationV38 repairs container termination_confirmed flags
+// wrongly backfilled to 1 by the v36 migration (e.g. commit 3a605210) and carried
+// into databases stamped v36 or already stamped v37 by released v37 builds.
+// Those backfills treated container-mode local adapters like plain host local
+// processes, where a recorded receipt only proved the host CLI returned, not that
+// the container workload exited on the daemon. To converge v35 -> historical v36
+// -> v38 with direct v35 -> v38 (migrateExecutionTermination excludes container
+// mode from non-succeeded backfill), non-running, non-succeeded rows of container
+// local adapters are reset to termination_confirmed=0. This is fail-closed: tasks
+// stay fenced by requireTaskExecutionIdle until OCI daemon reconfirmation
+// (confirmContainerTermination via CancelExecution) proves the container is gone.
+// Succeeded executions, non-container local rows, SSH rows (v37 backfill), and
+// running executions are never touched.
+func migrateExecutionTerminationV38(tx *sql.Tx) error {
+	present, err := tableExists(tx, "cc_execution")
+	if err != nil || !present {
+		return err
+	}
+	hasCol, err := tableHasColumn(tx, "cc_execution", "termination_confirmed")
+	if err != nil || !hasCol {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE cc_execution AS e SET termination_confirmed=0
+WHERE e.termination_confirmed=1 AND e.state<>'running' AND e.state<>'succeeded' AND EXISTS (
+  SELECT 1 FROM cc_adapter a
+  WHERE a.tenant_id=e.tenant_id AND a.workspace_id=e.workspace_id
+    AND a.id=e.adapter_id AND a.kind='local'
+    AND json_valid(a.config)
+    AND COALESCE(json_extract(a.config, '$.local.isolation.mode'), '') = ?
+)`, string(IsolationContainer))
 	return err
 }
 

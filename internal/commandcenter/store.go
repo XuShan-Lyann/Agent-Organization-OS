@@ -27,7 +27,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -113,11 +115,63 @@ func OpenWithSecrets(path string, secrets SecretResolver) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	lifetimeDir := ""
-	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
-		lifetimeDir = filepath.Join(filepath.Dir(path), "cc-lifetime-locks")
-	}
+	lifetimeDir := resolveSQLiteLifetimeDir(path)
 	return &Store{db: db, now: time.Now, secrets: secrets, lifetimeDir: lifetimeDir, running: make(map[string]*runningExecution), adapterRunning: make(map[string]int), adapterWaiters: make(map[string]int), adapterMetrics: make(map[string]*adapterMetric), queueChanged: make(map[string]chan struct{}), subRunning: make(map[string]int), subWaiters: make(map[string]int), subChanged: make(map[string]chan struct{}), done: make(chan struct{})}, nil
+}
+
+// resolveSQLiteLifetimeDir resolves the directory holding per-execution OS
+// lifetime lock files for plain paths and disk-backed SQLite file: URIs.
+// Pure in-memory databases return "".
+func resolveSQLiteLifetimeDir(dsn string) string {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" || trimmed == ":memory:" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "file:") {
+		rest := strings.TrimPrefix(trimmed, "file:")
+		queryPart := ""
+		if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
+			queryPart = rest[idx+1:]
+			if h := strings.IndexByte(queryPart, '#'); h >= 0 {
+				queryPart = queryPart[:h]
+			}
+			rest = rest[:idx]
+		}
+		if queryPart != "" {
+			if q, err := url.ParseQuery(queryPart); err == nil {
+				if strings.EqualFold(q.Get("mode"), "memory") {
+					return ""
+				}
+			} else if strings.Contains(strings.ToLower(queryPart), "mode=memory") {
+				return ""
+			}
+		}
+		if rest == "" || rest == ":memory:" {
+			return ""
+		}
+		filePath := rest
+		if strings.HasPrefix(rest, "//") {
+			u, err := url.Parse(trimmed)
+			if err != nil {
+				return ""
+			}
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				return ""
+			}
+			filePath = u.Path
+		} else if unescaped, err := url.PathUnescape(rest); err == nil {
+			filePath = unescaped
+		}
+		if runtime.GOOS == "windows" && len(filePath) >= 3 && filePath[0] == '/' && filePath[2] == ':' {
+			filePath = filePath[1:]
+		}
+		cleaned := filepath.Clean(filepath.FromSlash(filePath))
+		if cleaned == "" || cleaned == "." {
+			return ""
+		}
+		return filepath.Join(filepath.Dir(cleaned), "cc-lifetime-locks")
+	}
+	return filepath.Join(filepath.Dir(trimmed), "cc-lifetime-locks")
 }
 
 func migrate(db *sql.DB) error {
@@ -503,6 +557,11 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 37 {
 		if err := migrateExecutionTerminationV37(tx); err != nil {
+			return err
+		}
+	}
+	if version < 38 {
+		if err := migrateExecutionTerminationV38(tx); err != nil {
 			return err
 		}
 	}
@@ -1237,7 +1296,7 @@ func (s *Store) Claim(ctx context.Context, p Principal, key, project, id string,
 	if in.LeaseSeconds < 1 || in.LeaseSeconds > int64(maxLease/time.Second) {
 		return Task{}, ErrInvalid
 	}
-	return s.transition(ctx, p, key, project, id, "task.claimed", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.claimed", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != Ready {
 			return ErrConflict
 		}
@@ -1310,12 +1369,18 @@ func (s *Store) SubmitResult(ctx context.Context, p Principal, key, project, id 
 	if !validHash(in.ArtifactHash) || !validText(in.Evidence, 4000) || in.Usage < 0 {
 		return Task{}, ErrInvalid
 	}
-	return s.transition(ctx, p, key, project, id, "task.result_submitted", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.result_submitted", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if err := s.checkLease(p, t, in.LeaseID); err != nil {
 			return err
 		}
 		if t.State != Running {
 			return ErrConflict
+		}
+		// A task cannot enter review while any execution is still running or
+		// unconfirmed: clearing the lease would strand the live process and a
+		// subsequent approval would release downstream tasks onto live files.
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		if in.Usage > t.Budget-t.Usage {
 			return ErrDenied
@@ -1354,9 +1419,15 @@ func (s *Store) Review(ctx context.Context, p Principal, key, project, id string
 	if in.ArtifactVersion <= 0 || !validHash(in.ArtifactHash) || !validText(in.Reason, 1000) {
 		return Task{}, ErrInvalid
 	}
-	return s.transition(ctx, p, key, project, id, "task.reviewed", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.reviewed", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if t.State != AwaitingReview || t.ArtifactVersion != in.ArtifactVersion || t.ArtifactHash != in.ArtifactHash {
 			return ErrConflict
+		}
+		// Defense in depth for pre-fix rows already in awaiting_review: never
+		// advance to completed (which resolves dependents) while a task execution
+		// is running or lacks durable termination confirmation.
+		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+			return err
 		}
 		if in.Approve {
 			hasVerifier, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_task_verifier WHERE tenant_id=? AND project_id=? AND task_id=?)`, p.TenantID, project, id)
@@ -1430,7 +1501,7 @@ func (s *Store) RecoverExpired(ctx context.Context, p Principal, key, project, i
 	if err := authorize(p, Human); err != nil {
 		return Task{}, err
 	}
-	return s.transition(ctx, p, key, project, id, "task.lease_recovered", in.Version, in, func(tx *sql.Tx, t *Task) error {
+	return s.transitionWithLocalRecovery(ctx, p, key, project, id, "task.lease_recovered", in.Version, in, func(tx *sql.Tx, t *Task) error {
 		if (t.State != Claimed && t.State != Running) || t.LeaseExpires > s.now().Unix() {
 			return ErrConflict
 		}

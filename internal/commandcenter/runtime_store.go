@@ -310,9 +310,11 @@ type executionStart struct {
 	Adapter   Adapter
 	Plan      adapterPlan
 	timeout   time.Duration
-	// release returns the adapter and subscription concurrency slots. It is nil
-	// for an idempotent receipt replay, which starts no work.
-	release func()
+	// release returns the adapter and subscription concurrency slots and closes
+	// any unconsumed admission lifetime lock. It is nil for an idempotent
+	// receipt replay, which starts no work.
+	release  func()
+	lifetime *heldLifetimeLock
 }
 
 func executionColumns() string {
@@ -356,8 +358,9 @@ func (s *Store) durableExecutionState(ctx context.Context, id string) (Execution
 	return state, err
 }
 
-// requireTaskExecutionIdle guards a new claim, retry, or execution. Only
-// durable termination confirmation from the owning runner releases the gate.
+// requireTaskExecutionIdle guards result submission, review, revision, a new
+// claim, retry, recovery, handoff, or execution. Only durable termination
+// confirmation from the owning runner releases the gate.
 func (s *Store) requireTaskExecutionIdle(ctx context.Context, tx *sql.Tx, p Principal, project, task string) error {
 	busy, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND termination_confirmed=0)`,
 		p.TenantID, project, task)
@@ -417,7 +420,7 @@ func (s *Store) Execute(ctx context.Context, p Principal, key, project, task str
 	// workspace, so a moved or re-scoped adapter cannot read another scope's
 	// material mid-flight.
 	scope := SecretScope{TenantID: p.TenantID, WorkspaceID: started.Execution.WorkspaceID, ActorID: p.ActorID}
-	outcome := s.runPlan(ctx, scope, started.Execution.ID, started.Plan, request.Argv, timeout, maxOutput)
+	outcome := s.runPlanWithLifetime(ctx, scope, started.Execution.ID, started.Plan, request.Argv, timeout, maxOutput, started.lifetime)
 	return s.finishExecution(ctx, p, key, started, outcome)
 }
 
@@ -457,8 +460,16 @@ func (s *Store) executionReceipt(ctx context.Context, p Principal, project, key,
 	if err := requireProjectActive(ctx, tx, p, project); err != nil {
 		return Execution{}, false, err
 	}
+	return readExecutionStartReceipt(ctx, tx, p, project, key, fingerprint)
+}
+
+// An execution.start receipt binds the command to a single execution. After
+// runner loss, cancellation or migration can settle the row without a call to
+// finishExecution. Resolve its state in this same authorized read transaction.
+// Cancellation commands keep their own immutable per-key snapshots.
+func readExecutionStartReceipt(ctx context.Context, tx *sql.Tx, p Principal, project, key, fingerprint string) (Execution, bool, error) {
 	var storedHash, response string
-	err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
+	err := tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Execution{}, false, nil
 	}
@@ -472,7 +483,8 @@ func (s *Store) executionReceipt(ctx context.Context, p Principal, project, key,
 	if err := json.Unmarshal([]byte(response), &stored); err != nil {
 		return Execution{}, false, err
 	}
-	return stored, true, nil
+	current, err := readExecution(ctx, tx, p, project, stored.TaskID, stored.ID)
+	return current, true, err
 }
 
 func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprint, project, task string, request ExecutionRequest) (executionStart, error) {
@@ -493,9 +505,15 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 		return executionStart{}, err
 	}
 	subRelease := func() {}
+	var held *heldLifetimeLock
 	handoff := false
 	defer func() {
 		if !handoff {
+			if held != nil {
+				lockPath := held.path
+				held.close()
+				_ = os.Remove(lockPath)
+			}
 			if adapterRelease != nil {
 				adapterRelease()
 			}
@@ -521,20 +539,10 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	}
 	// Authorization and project binding are rechecked before a stored receipt
 	// is returned, so revocation takes effect immediately.
-	var storedHash, response string
-	err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
-	if err == nil {
-		if storedHash != fingerprint {
-			return executionStart{}, ErrConflict
-		}
-		var stored Execution
-		if err := json.Unmarshal([]byte(response), &stored); err != nil {
-			return executionStart{}, err
-		}
-		return executionStart{Execution: stored}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if stored, ok, err := readExecutionStartReceipt(ctx, tx, p, project, key, fingerprint); err != nil {
 		return executionStart{}, err
+	} else if ok {
+		return executionStart{Execution: stored}, nil
 	}
 	t, err := readTask(ctx, tx, p, project, task)
 	if err != nil {
@@ -638,30 +646,31 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 		}
 	}
 	release := func() {
+		if held != nil {
+			held.close()
+		}
 		adapterRelease()
 		subRelease()
 	}
 	if err := s.event(ctx, tx, p, project, task, "task.execution_started", t.State, t.Version); err != nil {
 		return executionStart{}, err
 	}
-	var lifetimePath string
-	if plan.kind == AdapterLocal && !localExecutionUsesContainer(plan.local) && s.lifetimeDir != "" {
-		// Create the lock file before the execution row becomes visible. The
-		// runner must acquire this exact inode before starting the child, and
-		// recovery must never confirm rows whose lock file is absent.
-		lifetimePath, err = s.prepareLocalLifetimeLock(id)
+	if plan.kind == AdapterLocal && s.lifetimeDir != "" {
+		// Pre-create and exclusively lock the lifetime file before the
+		// execution row becomes visible. Non-container runners and container
+		// host wrappers both keep this exact inode locked before starting the
+		// child so recovery/reconfirmation never mistakes a pre-start window for
+		// a terminated execution.
+		held, err = s.prepareLocalLifetimeLock(id, localExecutionUsesContainer(plan.local))
 		if err != nil {
 			return executionStart{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		if lifetimePath != "" {
-			_ = os.Remove(lifetimePath)
-		}
 		return executionStart{}, err
 	}
 	handoff = true
-	return executionStart{Execution: pending, Adapter: adapter, Plan: plan, timeout: timeout, release: release}, nil
+	return executionStart{Execution: pending, Adapter: adapter, Plan: plan, timeout: timeout, release: release, lifetime: held}, nil
 }
 
 func isUniqueViolation(err error) bool {
@@ -783,8 +792,11 @@ func (s *Store) finishExecution(ctx context.Context, p Principal, key string, st
 	if err := tx.Commit(); err != nil {
 		return Execution{}, err
 	}
-	if started.Plan.kind == AdapterLocal && !localExecutionUsesContainer(started.Plan.local) && !final.TerminationUnconfirmed {
-		_ = os.Remove(s.localLifetimeLockPath(final.ID))
+	if started.Plan.kind == AdapterLocal && !final.TerminationUnconfirmed && s.lifetimeDir != "" {
+		if started.lifetime != nil {
+			started.lifetime.close()
+		}
+		_ = os.Remove(s.localExecutionLockPath(final.ID, started.Plan.local))
 	}
 	return final, nil
 }
@@ -817,121 +829,161 @@ func boolInt(value bool) int {
 
 // CancelExecution marks the named execution terminal before signaling the
 // in-process runner, so cancellation survives a runner that has not started yet
-// or has already crashed. Repeated cancellation returns the recorded state.
+// or has already crashed. The idempotency key is bound to the target request in
+// cc_command: replaying the same key and request returns the persisted receipt
+// without side effects, while a different target or payload returns ErrConflict.
 func (s *Store) CancelExecution(ctx context.Context, p Principal, key, project, task, id string, in CancelExecution) (Execution, error) {
 	if !validID(project) || !validID(task) || !validID(id) || !validText(key, 200) {
 		return Execution{}, ErrInvalid
+	}
+	if p.Kind != Human && p.Kind != Mock {
+		return Execution{}, ErrDenied
 	}
 	lease := in.LeaseID
 	if p.Kind == Mock && !validID(lease) {
 		return Execution{}, ErrInvalid
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Execution{}, err
-	}
-	defer tx.Rollback()
-	t, err := readTask(ctx, tx, p, project, task)
-	if err != nil {
-		return Execution{}, err
-	}
-	switch p.Kind {
-	case Mock:
-		if err := mockRegistered(ctx, tx, p, project); err != nil {
-			return Execution{}, err
+	payload := struct {
+		Project, Task, Execution string
+		Request                  CancelExecution
+	}{project, task, id, in}
+	var t Task
+	var wasRunning bool
+	// Reuse the command transaction for both access checks and receipt binding.
+	// A replay still requires current membership, but a now-expired lease must
+	// not turn a previously authorized read of the same receipt into a new write.
+	stored, replay, err := mutateReplay(ctx, s, p, key, "execution.cancel", payload, func(tx *sql.Tx) error {
+		var err error
+		t, err = readTask(ctx, tx, p, project, task)
+		if err != nil {
+			return err
 		}
-		if err := s.checkLease(p, &t, lease); err != nil {
-			return Execution{}, err
+		if p.Kind == Mock {
+			return mockRegistered(ctx, tx, p, project)
 		}
-	case Human:
-		if err := requireProject(ctx, tx, p, project, writePermission); err != nil {
-			return Execution{}, err
+		return requireProject(ctx, tx, p, project, writePermission)
+	}, func(tx *sql.Tx) (Execution, error) {
+		if p.Kind == Mock {
+			if err := s.checkLease(p, &t, lease); err != nil {
+				return Execution{}, err
+			}
 		}
-	default:
-		return Execution{}, ErrDenied
-	}
-	execution, err := readExecution(ctx, tx, p, project, task, id)
-	if err != nil {
-		return Execution{}, err
-	}
-	wasRunning := execution.State == ExecutionRunning
-	if wasRunning {
+		execution, err := readExecution(ctx, tx, p, project, task, id)
+		if err != nil || execution.State != ExecutionRunning {
+			return execution, err
+		}
+		wasRunning = true
 		now := s.now().Unix()
-		if _, err := tx.ExecContext(ctx, `UPDATE cc_execution SET state=?, error=?, finished_at=? WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`, ExecutionCancelled, "cancelled by "+string(p.Kind)+":"+p.ActorID, now, p.TenantID, project, task, id, ExecutionRunning); err != nil {
+		reason := "cancelled by " + string(p.Kind) + ":" + p.ActorID
+		if _, err := tx.ExecContext(ctx, `UPDATE cc_execution SET state=?, error=?, finished_at=?, termination_confirmed=0
+WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state=?`,
+			ExecutionCancelled, reason, now, p.TenantID, project, task, id, ExecutionRunning); err != nil {
 			return Execution{}, err
 		}
-		execution.State, execution.Error, execution.FinishedAt = ExecutionCancelled, "cancelled by "+string(p.Kind)+":"+p.ActorID, now
 		if err := s.event(ctx, tx, p, project, task, "task.execution_cancel_requested", t.State, t.Version); err != nil {
 			return Execution{}, err
 		}
+		// A crash or duplicate request before the runner drains must see the
+		// cancellation as pending, never as proof that the process has exited.
+		execution.State, execution.Error, execution.FinishedAt = ExecutionCancelled, reason, now
+		execution.TerminationUnconfirmed = true
+		return execution, nil
+	})
+	if err != nil || replay || !stored.TerminationUnconfirmed {
+		return stored, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Execution{}, err
-	}
-	s.signalExecution(id)
-	// Give the runner a bounded opportunity to stop and settle; the recorded
-	// state is already terminal even if the process needs longer to exit.
-	s.waitExecution(id, 10*time.Second)
-	// The cancellation has already committed. A client disconnect must not turn
-	// that success into an error, so read back with a detached bounded context.
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	readTx, err := s.db.BeginTx(readCtx, nil)
-	if err != nil {
-		return Execution{}, err
-	}
-	defer readTx.Rollback()
-	execution, err = readExecution(readCtx, readTx, p, project, task, id)
-	if err != nil || !execution.TerminationUnconfirmed {
-		return execution, err
-	}
-	adapter, err := readAdapter(readCtx, readTx, p, execution.WorkspaceID, execution.AdapterID)
-	if err != nil {
-		return Execution{}, err
-	}
-	if err := readTx.Commit(); err != nil {
-		return Execution{}, err
-	}
-	confirmed := false
-	switch {
-	case adapter.Kind == AdapterRemote:
-		confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-		confirmed = s.confirmRemoteTermination(confirmCtx, p.TenantID, execution, adapter)
-		cancelConfirm()
-	case adapter.Kind == AdapterLocal && adapter.Local != nil && localExecutionUsesContainer(adapter.Local):
-		if !wasRunning {
-			confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
-			confirmed = s.confirmContainerTermination(confirmCtx, execution, adapter)
-			cancelConfirm()
-		}
-	case adapter.Kind == AdapterLocal && adapter.Local != nil:
-		// Non-container local termination is proven by the OS lifetime lock,
-		// regardless of whether the runner was seen by this Store.
-		confirmed = s.confirmLocalNonContainerTermination(ctx, p.TenantID, execution.ID)
-	case adapter.Kind == AdapterSSH && adapter.SSH != nil:
-		if execution.State == ExecutionFailed && execution.ExitCode > 0 {
-			// Positive exit status comes only from *ssh.ExitError: the remote
-			// command exited. Do not depend on surviving pidfile/nonces left by
-			// normal cleanup to re-confirm an already-exited remote process.
-			confirmed = true
-		} else if !wasRunning {
-			confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			confirmed = s.confirmSSHTermination(confirmCtx, p.TenantID, execution, adapter)
-			cancelConfirm()
-		}
-	}
-	if confirmed {
-		// Use a fresh detached budget so a near-expired read/confirm context
-		// cannot roll back a proven termination confirmation.
-		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, err := s.db.ExecContext(writeCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning)
-		cancelWrite()
+
+	final, err := func() (Execution, error) {
+		s.signalExecution(id)
+		// Give the runner a bounded opportunity to stop and settle; the recorded
+		// state is already terminal even if the process needs longer to exit.
+		s.waitExecution(id, 10*time.Second)
+		// The cancellation has already committed. A client disconnect must not turn
+		// that success into an error, so read back with a detached bounded context.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		readTx, err := s.db.BeginTx(readCtx, nil)
 		if err != nil {
 			return Execution{}, err
 		}
-		execution.TerminationUnconfirmed = false
+		defer readTx.Rollback()
+		current, err := readExecution(readCtx, readTx, p, project, task, id)
+		if err != nil {
+			return Execution{}, err
+		}
+		adapter, err := readAdapter(readCtx, readTx, p, current.WorkspaceID, current.AdapterID)
+		if err != nil {
+			return Execution{}, err
+		}
+		if err := readTx.Commit(); err != nil {
+			return Execution{}, err
+		}
+		if !current.TerminationUnconfirmed {
+			return current, nil
+		}
+		confirmed := false
+		switch {
+		case adapter.Kind == AdapterRemote:
+			confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			confirmed = s.confirmRemoteTermination(confirmCtx, p.TenantID, current, adapter)
+			cancelConfirm()
+		case adapter.Kind == AdapterLocal && adapter.Local != nil && localExecutionUsesContainer(adapter.Local):
+			if !wasRunning {
+				confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+				confirmed = s.confirmContainerTermination(confirmCtx, current, adapter)
+				cancelConfirm()
+			}
+		case adapter.Kind == AdapterLocal && adapter.Local != nil:
+			// Non-container local termination is proven by the OS lifetime lock,
+			// regardless of whether the runner was seen by this Store.
+			confirmed = s.confirmLocalNonContainerTermination(ctx, p.TenantID, current.ID)
+		case adapter.Kind == AdapterSSH && adapter.SSH != nil:
+			if current.State == ExecutionFailed && current.ExitCode > 0 {
+				// Positive exit status comes only from *ssh.ExitError: the remote
+				// command exited. Do not depend on surviving pidfile/nonces left by
+				// normal cleanup to re-confirm an already-exited remote process.
+				confirmed = true
+			} else if !wasRunning {
+				confirmCtx, cancelConfirm := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				confirmed = s.confirmSSHTermination(confirmCtx, p.TenantID, current, adapter)
+				cancelConfirm()
+			}
+		}
+		if confirmed {
+			// Use a fresh detached budget so a near-expired read/confirm context
+			// cannot roll back a proven termination confirmation.
+			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, err := s.db.ExecContext(writeCtx, `UPDATE cc_execution SET termination_confirmed=1 WHERE tenant_id=? AND project_id=? AND task_id=? AND id=? AND state<>?`, p.TenantID, project, task, id, ExecutionRunning)
+			cancelWrite()
+			if err != nil {
+				return Execution{}, err
+			}
+			current.TerminationUnconfirmed = false
+		}
+		return current, nil
+	}()
+	if err != nil {
+		// The initial committed cancelled snapshot remains as a truthful receipt.
+		return Execution{}, err
 	}
-	return execution, nil
+
+	// Persist the settled execution back into the receipt (finishExecution
+	// precedent) so later replays return the final result including termination
+	// confirmation, rather than the intermediate pre-wait snapshot.
+	fingerprint, err := commandFingerprint("execution.cancel", payload)
+	if err != nil {
+		return Execution{}, err
+	}
+	encodedFinal, err := json.Marshal(final)
+	if err != nil {
+		return Execution{}, err
+	}
+	receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelReceipt()
+	if _, err := s.db.ExecContext(receiptCtx, `UPDATE cc_command SET response=? WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=? AND fingerprint=?`, string(encodedFinal), p.TenantID, p.ActorID, p.Kind, key, fingerprint); err != nil {
+		return Execution{}, err
+	}
+	return final, nil
 }
 
 // Executions lists the recorded execution history of one task for humans with

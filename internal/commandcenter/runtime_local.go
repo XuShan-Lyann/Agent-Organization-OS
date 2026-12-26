@@ -58,16 +58,21 @@ type executionOutcome struct {
 // runPlan dispatches one already-authorized command. Request cancellation is
 // detached so an HTTP client disconnect never hides what the platform did.
 func (s *Store) runPlan(ctx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, timeout time.Duration, maxOutput int64) (outcome executionOutcome) {
-	return s.runPlanWithLifecycle(ctx, scope, id, plan, argv, timeout, maxOutput, true)
+	return s.runPlanWithLifetime(ctx, scope, id, plan, argv, timeout, maxOutput, nil)
 }
 
-func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64, durable bool) executionOutcome {
+func (s *Store) runPlanWithLifetime(ctx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, timeout time.Duration, maxOutput int64, held *heldLifetimeLock) (outcome executionOutcome) {
+	return s.runTrackedPlanWithLifetime(ctx, scope, id, plan, "", argv, timeout, maxOutput, true, held)
+}
+
+func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, maxOutput int64, durable bool, held *heldLifetimeLock) executionOutcome {
 	switch plan.kind {
 	case AdapterLocal:
 		var guard *localLifetimeGuard
-		if durable && id != "" && s.lifetimeDir != "" && !localExecutionUsesContainer(plan.local) {
+		if durable && id != "" && s.lifetimeDir != "" {
 			guard = &localLifetimeGuard{
-				path: s.localLifetimeLockPath(id),
+				path: s.localExecutionLockPath(id, plan.local),
+				held: held,
 				beforeStart: func() bool {
 					state, err := s.durableExecutionState(context.WithoutCancel(runCtx), id)
 					return err == nil && state == ExecutionRunning
@@ -85,14 +90,14 @@ func (s *Store) dispatchPlan(runCtx context.Context, scope SecretScope, id strin
 }
 
 func (s *Store) runPlanWithLifecycle(ctx context.Context, scope SecretScope, id string, plan adapterPlan, argv []string, timeout time.Duration, maxOutput int64, durable bool) (outcome executionOutcome) {
-	return s.runTrackedPlan(ctx, scope, id, plan, "", argv, timeout, maxOutput, durable)
+	return s.runTrackedPlanWithLifetime(ctx, scope, id, plan, "", argv, timeout, maxOutput, durable, nil)
 }
 
 func (s *Store) runVerifierPlan(ctx context.Context, scope SecretScope, id string, plan adapterPlan, adapterID string, argv []string, timeout time.Duration, maxOutput int64) executionOutcome {
-	return s.runTrackedPlan(ctx, scope, id, plan, adapterID, argv, timeout, maxOutput, false)
+	return s.runTrackedPlanWithLifetime(ctx, scope, id, plan, adapterID, argv, timeout, maxOutput, false, nil)
 }
 
-func (s *Store) runTrackedPlan(ctx context.Context, scope SecretScope, id string, plan adapterPlan, adapterID string, argv []string, timeout time.Duration, maxOutput int64, durable bool) (outcome executionOutcome) {
+func (s *Store) runTrackedPlanWithLifetime(ctx context.Context, scope SecretScope, id string, plan adapterPlan, adapterID string, argv []string, timeout time.Duration, maxOutput int64, durable bool, held *heldLifetimeLock) (outcome executionOutcome) {
 	base := ctx
 	if durable {
 		base = context.WithoutCancel(ctx)
@@ -152,7 +157,7 @@ func (s *Store) runTrackedPlan(ctx context.Context, scope SecretScope, id string
 				<-watcherDone
 			}()
 		}
-		return s.dispatchPlan(runCtx, scope, id, plan, argv, maxOutput, durable)
+		return s.dispatchPlan(runCtx, scope, id, plan, argv, maxOutput, durable, held)
 	})
 	outcome.Duration = time.Since(started)
 	// Redact before the outcome crosses into the durable store or any API
@@ -527,28 +532,33 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 	tree := newProcessTree(cfg.MemoryLimitBytes, cfg.CpuRatePercent)
 	command.Cancel = tree.kill
 
-	// Hold the OS lifetime lock before starting a durable non-container child.
-	// On Unix the child inherits this descriptor; on Windows the child is held
-	// suspended until attached to its KILL_ON_JOB_CLOSE Job Object and this
-	// process holds LockFileEx until after Wait and job release.
+	// Hold the OS lifetime lock before starting any durable local child
+	// (including container host wrappers). On Unix non-container children
+	// inherit this descriptor; on Windows non-container children are held
+	// suspended until attached to a KILL_ON_JOB_CLOSE Job Object and this
+	// process holds LockFileEx until after Wait and job drain. Container
+	// wrappers keep the host lock exclusively without passing ExtraFiles.
 	var lifetimeFile *os.File
-	if !containerized && guard != nil {
-		f, err := os.OpenFile(guard.path, os.O_RDWR, 0)
-		if err != nil {
-			tree.release()
-			return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "execution lifetime lock unavailable: " + boundedError(err)}
-		}
-		locked, err := tryLockLifetimeFile(f)
-		if err != nil || !locked {
-			closeLifetimeLockFile(f)
-			tree.release()
-			msg := "execution lifetime lock is already held by another runner"
+	if guard != nil {
+		lifetimeFile = guard.held.take()
+		if lifetimeFile == nil {
+			f, err := os.OpenFile(guard.path, os.O_RDWR, 0)
 			if err != nil {
-				msg = "execution lifetime lock failed: " + boundedError(err)
+				tree.release()
+				return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: "execution lifetime lock unavailable: " + boundedError(err)}
 			}
-			return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: msg}
+			locked, err := tryLockLifetimeFile(f)
+			if err != nil || !locked {
+				closeLifetimeLockFile(f)
+				tree.release()
+				msg := "execution lifetime lock is already held by another runner"
+				if err != nil {
+					msg = "execution lifetime lock failed: " + boundedError(err)
+				}
+				return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: msg}
+			}
+			lifetimeFile = f
 		}
-		lifetimeFile = f
 		// Re-check durable state while holding the exclusive lock so a cancel
 		// that committed before lock acquisition always prevents process start.
 		if guard.beforeStart != nil && !guard.beforeStart() {
@@ -557,7 +567,9 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 			tree.release()
 			return executionOutcome{State: ExecutionCancelled, ExitCode: -1, Error: "execution cancelled before process start"}
 		}
-		command.ExtraFiles = lifetimeLockExtraFiles(lifetimeFile)
+		if !containerized {
+			command.ExtraFiles = lifetimeLockExtraFiles(lifetimeFile)
+		}
 	}
 	defer closeLifetimeLockFile(lifetimeFile)
 
@@ -577,9 +589,9 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 		return executionOutcome{State: ExecutionFailed, ExitCode: -1, Error: boundedError(err), TerminationUnknown: containerized}
 	}
 	runErr := command.Wait()
-	tree.release()
+	treeSettled := tree.release()
 
-	lifetimeTreeGone := true
+	lifetimeTreeGone := treeSettled
 	if lifetimeFile != nil {
 		// Close only the parent's descriptor (never LOCK_UN on Unix, which
 		// would release child-inherited descriptors too) and then probe the
@@ -587,7 +599,9 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 		// holding the inherited/open description has exited.
 		closeLifetimeLockFile(lifetimeFile)
 		lifetimeFile = nil
-		lifetimeTreeGone = waitForLifetimeLockReleased(guard.path, 2*time.Second)
+		if !containerized {
+			lifetimeTreeGone = treeSettled && waitForLifetimeLockReleased(guard.path, 2*time.Second)
+		}
 	}
 
 	// A canceled host CLI can leave the container daemon running its workload.

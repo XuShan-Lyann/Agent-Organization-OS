@@ -27,5 +27,5 @@ type processTree interface {
 	// suspended, so every descendant is created inside the job object.
 	attach(*os.Process) error
 	kill() error
-	release()
+	release() bool
 }

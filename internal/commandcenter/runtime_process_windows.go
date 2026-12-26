@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -62,6 +63,41 @@ const (
 type jobObjectCpuRateControlInformation struct {
 	ControlFlags uint32
 	CpuRate      uint32
+}
+
+type jobObjectBasicAccountingInformation struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
+func waitForJobZeroProcesses(job windows.Handle, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		var acct jobObjectBasicAccountingInformation
+		err := windows.QueryInformationJobObject(
+			job,
+			windows.JobObjectBasicAccountingInformation,
+			uintptr(unsafe.Pointer(&acct)),
+			uint32(unsafe.Sizeof(acct)),
+			nil,
+		)
+		if err == nil && acct.ActiveProcesses == 0 {
+			return true
+		}
+		if err != nil && errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 }
 
 func (t *platformProcessTree) attach(process *os.Process) error {
@@ -153,16 +189,21 @@ func (t *platformProcessTree) kill() error {
 	return windows.TerminateProcess(handle, 1)
 }
 
-func (t *platformProcessTree) release() {
+func (t *platformProcessTree) release() bool {
 	t.mu.Lock()
 	job := t.job
 	t.job, t.pid = 0, 0
 	t.mu.Unlock()
-	if job != 0 {
-		// Closing the last handle with KILL_ON_JOB_CLOSE also reaps a descendant
-		// that outlived its parent.
-		_ = windows.CloseHandle(job)
+	if job == 0 {
+		return true
 	}
+	// Terminate and drain the Job Object before closing the handle and before
+	// the caller releases the OS lifetime lock, because KILL_ON_JOB_CLOSE
+	// tears down surviving descendants asynchronously.
+	_ = windows.TerminateJobObject(job, 1)
+	settled := waitForJobZeroProcesses(job, 2*time.Second)
+	_ = windows.CloseHandle(job)
+	return settled
 }
 
 func (t *platformProcessTree) isKilled() bool {
