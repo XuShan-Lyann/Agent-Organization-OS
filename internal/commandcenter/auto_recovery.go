@@ -29,25 +29,10 @@ type AutoRecoveryReport struct {
 // paused/archived/cancelled workspaces or projects, tasks with active executions,
 // or expired claim leases (which remain explicit human recovery per RecoverExpired).
 func (s *Store) ReconcileAutoRecoveryOnce(ctx context.Context) (AutoRecoveryReport, error) {
-	if s.lifetimeDir != "" {
-		if rtx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
-			candidates, qerr := queryAutoRecoveryCandidatesTx(
-				ctx,
-				rtx,
-				`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts
-				  AND EXISTS (SELECT 1 FROM cc_execution e WHERE e.tenant_id=t.tenant_id
-				    AND e.project_id=t.project_id AND e.task_id=t.id AND e.state<>? AND e.termination_confirmed=0)`,
-				FailedRetryable,
-				ExecutionRunning,
-			)
-			_ = rtx.Rollback()
-			if qerr == nil {
-				for _, c := range candidates {
-					s.reconcileLocalNonContainerTerminations(ctx, c.tenantID, c.projectID, c.taskID)
-				}
-			}
-		}
-	}
+	s.recoveryMu.Lock()
+	defer s.recoveryMu.Unlock()
+	var locks localTerminationLocks
+	defer locks.close()
 	var report AutoRecoveryReport
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -56,24 +41,66 @@ func (s *Store) ReconcileAutoRecoveryOnce(ctx context.Context) (AutoRecoveryRepo
 	}
 	defer tx.Rollback()
 
+	next, err := s.recoverLocalPage(ctx, tx, &locks)
+	if err != nil {
+		return report, err
+	}
 	if cleared, err := s.clearElapsedQuotaCooldownsTx(ctx, tx, now); err != nil {
 		return report, err
 	} else {
 		report.CooldownCleared = cleared
 	}
 	if retried, err := s.retryEligibleTasksTx(ctx, tx); err != nil {
-		return report, err
+		return AutoRecoveryReport{}, err
 	} else {
 		report.RetriedTasks = retried
 	}
 	if err := tx.Commit(); err != nil {
 		return AutoRecoveryReport{}, err
 	}
+	locks.committed = true
+	s.recoveryAfter = next
 	return report, nil
 }
 
+const recoveryPageSize = 100
+
 type autoRecoveryCandidate struct {
 	tenantID, workspaceID, projectID, taskID string
+}
+
+// A missing lifetime file can keep a task fenced indefinitely. Seek past the
+// last examined key, even if none of the page's executions could be confirmed.
+// The cursor only schedules probes. Eligibility always comes from this transaction.
+func (s *Store) recoverLocalPage(ctx context.Context, tx *sql.Tx, locks *localTerminationLocks) (autoRecoveryCandidate, error) {
+	var start autoRecoveryCandidate
+	if s.lifetimeDir == "" {
+		return start, nil
+	}
+	page := func(after autoRecoveryCandidate) ([]autoRecoveryCandidate, error) {
+		return queryAutoRecoveryCandidatesTx(ctx, tx,
+			`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts
+			  AND (t.tenant_id,t.project_id,t.id) > (?,?,?)
+			  AND EXISTS (SELECT 1 FROM cc_execution e WHERE e.tenant_id=t.tenant_id
+			    AND e.project_id=t.project_id AND e.task_id=t.id AND e.state<>? AND e.termination_confirmed=0)`,
+			FailedRetryable, after.tenantID, after.projectID, after.taskID, ExecutionRunning)
+	}
+	candidates, err := page(s.recoveryAfter)
+	if err == nil && len(candidates) == 0 && s.recoveryAfter != start {
+		candidates, err = page(start)
+	}
+	if err != nil {
+		return start, err
+	}
+	for _, c := range candidates {
+		if err := s.stageLocalTerminations(ctx, tx, locks, c.tenantID, c.projectID, c.taskID); err != nil {
+			return start, err
+		}
+	}
+	if len(candidates) == recoveryPageSize {
+		return candidates[len(candidates)-1], nil
+	}
+	return start, nil
 }
 
 func queryAutoRecoveryCandidatesTx(ctx context.Context, tx *sql.Tx, whereClause string, args ...any) ([]autoRecoveryCandidate, error) {
@@ -86,8 +113,8 @@ func queryAutoRecoveryCandidatesTx(ctx context.Context, tx *sql.Tx, whereClause 
 		WHERE ` + whereClause + `
 		  AND t.control_owner='' AND p.state='active' AND w.state='active'
 		ORDER BY t.tenant_id ASC, t.project_id ASC, t.id ASC
-		LIMIT 100`
-	rows, err := tx.QueryContext(ctx, query, args...)
+		LIMIT ?`
+	rows, err := tx.QueryContext(ctx, query, append(args, recoveryPageSize)...)
 	if err != nil {
 		return nil, err
 	}

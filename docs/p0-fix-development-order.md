@@ -89,3 +89,11 @@ go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd
 | 5　Git 暂存差异 | [本地差异读取](../cmd/cc-desktop/git_inspector.go)把仅有暂存改动的已跟踪文件显示为整文件新增 | 区分已跟踪、未跟踪与暂存状态。仅暂存时工作区差异为空，暂存视图只显示真实改动，未跟踪文件仍按新增显示 |
 
 前两项优先处理任务何时能继续、何时允许换执行者。后三项按创建任务、处理提醒、查看文件变更的工作顺序推进。每项完成后更新[状态表](../08-Implementation-Status.md)与[测试记录](testing.md)，再单独核对[外部发布门禁](release-decisions-and-external-verification.md)。
+
+## 4 P1 实施记录（2026-12-27）
+
+### P1-1 自动恢复扫描
+
+每轮最多检查 100 个候选任务，按租户、项目和任务 ID 续查。整页都缺少终止证据也会前进，到末尾后重新检查队首。普通本地执行的终止确认与自动重试在同一事务中处理。游标仅在提交后推进，重启后从头扫描，任务资格始终以数据库为准。
+
+**验收**　`TestAutoRecoveryAdvancesPastBlockedPageAndWraps` 验证第 101 条自动恢复，前 100 条保持阻断。补齐队首证据后下一轮可恢复，重复扫描不新增事件或改变预算。

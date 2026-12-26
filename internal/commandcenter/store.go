@@ -51,6 +51,9 @@ type Store struct {
 	// lifetimeDir stores per-execution OS lifetime lock files for durable
 	// non-container local executions so orphaned runs can be confirmed safely.
 	lifetimeDir string
+	// Serialize recovery passes and advance the local lock scan only on commit.
+	recoveryMu    sync.Mutex
+	recoveryAfter autoRecoveryCandidate
 	// mu guards in-process executions only. Event readers have a separate
 	// bounded, process-local admission/wakeup registry.
 	mu      sync.Mutex

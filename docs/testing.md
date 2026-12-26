@@ -1317,6 +1317,12 @@ go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copyloc
 - 另用独立的只读审查用例复验了[后续清单](p0-fix-development-order.md#3-后续开发顺序)中的五项问题，仍可复现。它们不在上述仓库测试统计内。
 - 本轮没有运行真实 Linux 容器或 SSH、真机与屏幕阅读器、Chromium 浏览器验收、生产外部服务、实模凭证或远程 CI。交叉静态检查仅覆盖编译目标。
 
+
+### 3.88 五项 P1 定向回归（2026-12-27）
+
+Windows amd64，Go 1.27.4，Node v24.20.0。使用合成任务、临时 SQLite 和本地测试工作区。各批次有重叠。
+- **P1-1 自动恢复扫描**　修复前第二轮重试 0 条，预期 1 条。修复后 `go test -tags skipCi -count=1 -v -timeout 4m ./internal/commandcenter -run '^Test(AutoRecovery|LocalNonContainerOrphanHeals|LifecycleReplay|UnconfirmedExecution)'` 的 7 个顶层测试通过。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

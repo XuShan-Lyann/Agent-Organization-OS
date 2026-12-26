@@ -5,10 +5,80 @@ package commandcenter
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAutoRecoveryAdvancesPastBlockedPageAndWraps(t *testing.T) {
+	f := newLocalFixture(t)
+	s := f.store
+	for i := 1; i <= 101; i++ {
+		id := fmt.Sprintf("recover-%03d", i)
+		in := taskInput(id)
+		in.Idempotent, in.MaxAttempts = true, 3
+		running := start(t, s, mustTask(t)(s.CreateTask(ctx, operator, "create-"+id, "demo", in)))
+		failed := mustTask(t)(s.FailTask(ctx, mock, "failed-"+id, "demo", id, FailureReport{
+			LeaseCommand: LeaseCommand{Version: running.Version, LeaseID: running.LeaseID}, Reason: "fixture", Retryable: true,
+		}))
+		if failed.State != FailedRetryable {
+			t.Fatal(failed.State)
+		}
+		insertUnconfirmedExecutionForRecovery(t, s, f.adapter.ID, id, "exec-"+id, ExecutionCancelled, -1)
+	}
+	release := func(id string) {
+		t.Helper()
+		lock := okVal[*heldLifetimeLock](t)(s.prepareLocalLifetimeLock("exec-"+id, false))
+		lock.close()
+	}
+	budget := okVal[WorkspaceBudget](t)(s.WorkspaceBudget(ctx, operator, DefaultWorkspace))
+	pass := func(want int) {
+		t.Helper()
+		got := okVal[AutoRecoveryReport](t)(s.ReconcileAutoRecoveryOnce(ctx))
+		if got.RetriedTasks != want {
+			t.Fatalf("retried %d, want %d", got.RetriedTasks, want)
+		}
+	}
+	release("recover-101")
+	pass(0) // Never enlarge the first page to bypass a missing lifetime lock.
+	// Lose the event write after staging confirmation. The next pass must
+	// revisit this page with the original lock file and the original budget.
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_retry BEFORE INSERT ON cc_event
+		WHEN NEW.type='task.auto_retried' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := s.ReconcileAutoRecoveryOnce(ctx); err == nil || report != (AutoRecoveryReport{}) {
+		t.Fatalf("expected rolled back recovery, got %+v err=%v", report, err)
+	}
+	if _, err := s.db.Exec("DROP TRIGGER fail_retry"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.localLifetimeLockPath("exec-recover-101")); err != nil {
+		t.Fatal(err)
+	}
+	requireError(t, taskExecutionIdleForRecovery(t, s, "recover-101"), ErrBusy)
+	pass(1)
+	last := mustTask(t)(s.GetTask(ctx, operator, "demo", "recover-101"))
+	if last.State != Ready || last.AttemptNo != 1 {
+		t.Fatalf("last task state=%s attempt=%d", last.State, last.AttemptNo)
+	}
+	var blocked int
+	if err := s.db.QueryRow(`SELECT count(*) FROM cc_task WHERE project_id='demo' AND id LIKE 'recover-%' AND state=?`, FailedRetryable).Scan(&blocked); err != nil || blocked != 100 {
+		t.Fatalf("still blocked=%d err=%v", blocked, err)
+	}
+	release("recover-001")
+	pass(1)
+	pass(0)
+	var events int
+	if err := s.db.QueryRow(`SELECT count(*) FROM cc_event WHERE type='task.auto_retried'`).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("retry events=%d err=%v", events, err)
+	}
+	if got := okVal[WorkspaceBudget](t)(s.WorkspaceBudget(ctx, operator, DefaultWorkspace)); got != budget {
+		t.Fatal("automatic retries changed the reserved budget")
+	}
+}
 
 func TestAutoRecoveryWaitsForDurableTerminationAcrossStores(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recovery.db")
