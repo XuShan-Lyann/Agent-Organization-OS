@@ -1,0 +1,1135 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const htmlSource = readFileSync(new URL("./desktop.html", import.meta.url), "utf8");
+const scriptSource = readFileSync(new URL("./desktop.js", import.meta.url), "utf8");
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function decodeEntities(text) {
+  return text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"');
+}
+
+class MockElement {
+  constructor(tagName, ownerDocument) {
+    this.nodeType = 1;
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.parentNode = null;
+    this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.selected = false;
+    this.type = this.tagName === "BUTTON" ? "submit" : "";
+    this._value = undefined;
+    this._explicitValue = undefined;
+  }
+
+  get id() {
+    return this.attributes.get("id") || "";
+  }
+
+  set id(value) {
+    this.attributes.set("id", String(value));
+  }
+
+  get value() {
+    if (this.tagName === "SELECT") {
+      const opts = this._options();
+      if (this._explicitValue !== undefined && opts.some((o) => o.value === this._explicitValue)) {
+        return this._explicitValue;
+      }
+      const selected = opts.filter((o) => o.selected);
+      if (selected.length) return selected[selected.length - 1].value;
+      return opts[0]?.value ?? "";
+    }
+    return this._value ?? "";
+  }
+
+  set value(v) {
+    if (this.tagName === "SELECT") {
+      this._explicitValue = String(v);
+      for (const o of this._options()) o.selected = o.value === String(v);
+      return;
+    }
+    this._value = String(v);
+  }
+
+  get textContent() {
+    return this.children.map((c) => (c.nodeType === 3 ? c.text : c.textContent)).join("");
+  }
+
+  set textContent(v) {
+    this.replaceChildren();
+    if (v !== "" && v !== null && v !== undefined) {
+      this.children.push({ nodeType: 3, text: String(v), parentNode: this });
+    }
+  }
+
+  get classList() {
+    const self = this;
+    const parts = () => self.className.split(/\s+/).filter(Boolean);
+    return {
+      add(...tokens) {
+        const s = new Set(parts());
+        for (const t of tokens) s.add(t);
+        self.className = [...s].join(" ");
+      },
+      remove(...tokens) {
+        const s = new Set(parts());
+        for (const t of tokens) s.delete(t);
+        self.className = [...s].join(" ");
+      },
+      toggle(token, force) {
+        const s = new Set(parts());
+        const want = force === undefined ? !s.has(token) : Boolean(force);
+        if (want) s.add(token);
+        else s.delete(token);
+        self.className = [...s].join(" ");
+        return want;
+      },
+      contains(token) {
+        return parts().includes(token);
+      },
+    };
+  }
+
+  get elements() {
+    const fields = collectElements(this).filter((e) => e.nameAttribute && e.tagName !== "BUTTON");
+    return {
+      namedItem(name) {
+        return fields.find((f) => f.nameAttribute === name) ?? null;
+      },
+    };
+  }
+
+  get nameAttribute() {
+    return this.attributes.get("name") || "";
+  }
+
+  _options() {
+    return collectElements(this).filter((e) => e.tagName === "OPTION");
+  }
+
+  setAttribute(name, value) {
+    const str = String(value);
+    this.attributes.set(name, str);
+    if (name === "class") this.className = str;
+    if (name === "id") this.id = str;
+    if (name === "type") this.type = str;
+    if (name === "value") {
+      this._value = str;
+      if (this.tagName === "SELECT") this._explicitValue = str;
+    }
+    if (name === "hidden") this.hidden = true;
+    if (name === "disabled") this.disabled = true;
+    if (name === "selected") this.selected = true;
+  }
+
+  getAttribute(name) {
+    if (name === "class") return this.className;
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  hasAttribute(name) {
+    if (name === "class") return this.className !== "";
+    return this.attributes.has(name);
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === null || node === undefined) continue;
+      const child = typeof node === "string" || typeof node === "number"
+        ? { nodeType: 3, text: String(node), parentNode: this }
+        : node;
+      if (child.parentNode && child.parentNode.children) {
+        child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+    }
+  }
+
+  replaceChildren(...nodes) {
+    for (const old of this.children) {
+      if (old && old.nodeType === 1) old.parentNode = null;
+    }
+    this.children = [];
+    this.append(...nodes);
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+
+  click() {
+    if (this.disabled) return { blockedByDisabled: true, done: Promise.resolve([]) };
+    return fireEvent(this, "click");
+  }
+
+  focus() {}
+
+  reset() {
+    for (const el of collectElements(this)) {
+      if (el.tagName === "SELECT") {
+        el._explicitValue = undefined;
+        el.selected = el.hasAttribute("selected");
+      } else if ("_value" in el) {
+        el._value = el.attributes.get("value") ?? "";
+      }
+    }
+  }
+}
+
+function collectElements(root) {
+  const out = [];
+  const stack = [...root.children].reverse();
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || cur.nodeType !== 1) continue;
+    out.push(cur);
+    for (let i = cur.children.length - 1; i >= 0; i--) stack.push(cur.children[i]);
+  }
+  return out;
+}
+
+function matchesSimple(el, selector) {
+  const sel = selector.trim();
+  if (!sel) return false;
+  if (sel.startsWith("[")) {
+    const inner = sel.slice(1, -1);
+    const eq = inner.indexOf("=");
+    if (eq === -1) return el.hasAttribute(inner.trim());
+    const key = inner.slice(0, eq).trim();
+    const val = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    return el.getAttribute(key) === val;
+  }
+  const m = sel.match(/^([a-zA-Z0-9-]+)(?:\[([^\]=]+)="([^"]*)"\])?$/);
+  if (!m) return false;
+  if (el.tagName !== m[1].toUpperCase()) return false;
+  if (m[2]) return el.getAttribute(m[2]) === m[3];
+  return true;
+}
+
+function matchesSelector(el, selector) {
+  return selector.split(",").some((part) => matchesSimple(el, part));
+}
+
+function fireEvent(target, type) {
+  const event = {
+    type,
+    target,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+  };
+  const listeners = target.listeners?.get(type) || [];
+  const results = [];
+  for (const fn of listeners) {
+    try {
+      results.push(Promise.resolve(fn(event)));
+    } catch (err) {
+      results.push(Promise.reject(err));
+    }
+  }
+  return { event, done: Promise.all(results) };
+}
+
+function parseHTML(source) {
+  const doc = {
+    listeners: new Map(),
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    },
+    createElement(tag) {
+      return new MockElement(tag, doc);
+    },
+    querySelectorAll(sel) {
+      return collectElements(doc.documentElement).filter((el) => matchesSelector(el, sel));
+    },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] ?? null;
+    },
+    getElementById(id) {
+      return collectElements(doc.documentElement).find((el) => el.id === id) ?? null;
+    },
+  };
+  const root = new MockElement("#document", doc);
+  doc.root = root;
+  const stack = [root];
+  const tokenRe = /<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+/g;
+  let match;
+  while ((match = tokenRe.exec(source)) !== null) {
+    const token = match[0];
+    if (token.startsWith("<!--") || token.startsWith("<!")) continue;
+    if (token.startsWith("</")) {
+      const name = token.slice(2, -1).trim().toLowerCase();
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tagName.toLowerCase() === name) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    if (token.startsWith("<")) {
+      const inner = token.slice(1, token.endsWith("/>") ? -2 : -1).trim();
+      const spaceIdx = inner.search(/\s/);
+      const tagName = (spaceIdx === -1 ? inner : inner.slice(0, spaceIdx)).toLowerCase();
+      const el = new MockElement(tagName, doc);
+      const attrText = spaceIdx === -1 ? "" : inner.slice(spaceIdx);
+      const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am;
+      while ((am = attrRe.exec(attrText)) !== null) {
+        const name = am[1];
+        const val = am[2] ?? am[3] ?? am[4] ?? "";
+        el.setAttribute(name, decodeEntities(val));
+      }
+      if (el.type === "" && tagName !== "button") el.type = el.getAttribute("type") || "";
+      if (tagName === "button") el.type = el.getAttribute("type") || "submit";
+      stack[stack.length - 1].append(el);
+      if (tagName === "html") doc.documentElement = el;
+      if (!VOID_TAGS.has(tagName)) stack.push(el);
+      continue;
+    }
+    const text = decodeEntities(token);
+    if (text.trim()) {
+      const cur = stack[stack.length - 1];
+      cur.children.push({ nodeType: 3, text, parentNode: cur });
+    }
+  }
+  if (!doc.documentElement) throw new Error("HTML fixture is missing <html>");
+  return doc;
+}
+
+class MockFormData {
+  constructor(form) {
+    this._entries = [];
+    if (form) {
+      for (const el of collectElements(form)) {
+        const name = el.getAttribute("name");
+        if (!name || el.tagName === "BUTTON") continue;
+        this._entries.push([name, el.value]);
+      }
+    }
+  }
+
+  *entries() {
+    yield* this._entries;
+  }
+}
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle(turns = 15) {
+  for (let i = 0; i < turns; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function jsonResponse(data, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() {
+      return JSON.stringify(data);
+    },
+  };
+}
+
+const DEFAULT_PROJECTS = [
+  { id: "alpha", name: "Alpha", workspace_id: "default" },
+  { id: "beta", name: "Beta", workspace_id: "default" },
+];
+
+function makeTask(id, version, overrides = {}) {
+  return {
+    id,
+    title: `${id} title`,
+    objective: `${id} objective`,
+    acceptance: "pass tests",
+    version,
+    state: "running",
+    claimant: "mock-1",
+    ...overrides,
+  };
+}
+
+function bootstrapPayload({ projectId, taskId = "", tasks = [], artifacts = [], facts = null, transcripts = [], executions = [] }) {
+  const task = tasks.find((item) => item.id === taskId);
+  const latest = artifacts.at(-1);
+  return {
+    configured: true,
+    project_id: projectId,
+    task_id: taskId,
+    projects: DEFAULT_PROJECTS,
+    budget: { spent: 3, limit: 100 },
+    ide_workspace: {
+      protocol_version: "1.0",
+      project: { id: projectId, workspace_id: "default" },
+      workspace_id: "default",
+      task_id: taskId || undefined,
+      graph: {
+        tasks: tasks.map((item) => ({
+          project_id: projectId, artifact_version: item === task && latest ? latest.version : 0,
+          artifact_hash: item === task ? latest?.hash : undefined, ...item,
+        })),
+        dependencies: [],
+      },
+      scoped_artifacts: taskId ? artifacts.map((a) => ({ task_id: taskId, version: a.version, hash: a.hash, size: 12 })) : [],
+      transcripts,
+      adapters: [],
+      executions,
+      side_effects: false,
+    },
+    attention: { items: [] },
+    task_facts: task ? { project_id: projectId, task_id: task.id, task_version: task.version, side_effects: false, ...(facts ?? defaultFacts(0)) } : null,
+    deliverables: taskId ? { artifacts, reviews: [], revisions: [], verifications: [] } : null,
+  };
+}
+
+function defaultFacts(count = 1) {
+  return {
+    agent_claims: { artifact_claims: [], message_claims: [] },
+    harness_events: { events: Array.from({ length: count }, (_, i) => ({ id: `ev-${i}` })), executions: [] },
+    objective_evidence: { verifications: [] },
+  };
+}
+
+async function createHarness(routeHandlers = []) {
+  const doc = parseHTML(htmlSource);
+  const calls = [];
+  const routes = [...routeHandlers];
+  const intervals = [];
+
+  const route = (when, respond) => {
+    routes.unshift({ when, respond });
+  };
+
+  const fetchMock = (url, options = {}) => {
+    const method = (options.method || "GET").toUpperCase();
+    const parsed = new URL(url, "http://127.0.0.1:14002");
+    let body = null;
+    if (typeof options.body === "string" && options.body !== "") {
+      try { body = JSON.parse(options.body); } catch { body = options.body; }
+    }
+    const req = { url: parsed.pathname + parsed.search, path: parsed.pathname, query: parsed.searchParams, method, body, headers: options.headers || {} };
+    calls.push(req);
+
+    for (const r of routes) {
+      if (r.when(req)) {
+        return Promise.resolve().then(() => r.respond(req)).then(toResponse);
+      }
+    }
+    if (req.path === "/api/state") {
+      return Promise.resolve(jsonResponse({
+        vault_backend: "mock-vault",
+        stream_status: "ready",
+        stream_cursor: 0,
+        deliveries: [],
+        local_entries: [],
+        recent_events: [],
+        active_profile: null,
+      }));
+    }
+    if (req.path === "/api/git/status") {
+      return Promise.resolve(jsonResponse({ configured: false, is_git_repo: false, worktrees: [], changes: [] }));
+    }
+    if (req.path === "/api/git/diff") {
+      return Promise.resolve(jsonResponse({ path: "", staged: false, diff: "" }));
+    }
+    if (req.path === "/api/stream/select" || req.path === "/api/deliveries/poll" || req.path === "/api/deliveries/ack") {
+      return Promise.resolve(jsonResponse({ ok: true, stream_status: "connecting" }));
+    }
+    return Promise.resolve(jsonResponse({ error: `unmocked route ${req.path}` }, 404));
+  };
+
+  function toResponse(value) {
+    if (value && typeof value.text === "function") return value;
+    if (value && typeof value === "object" && "status" in value && "data" in value) {
+      return jsonResponse(value.data, value.status);
+    }
+    return jsonResponse(value ?? {});
+  }
+
+  const sandbox = {
+    document: doc,
+    fetch: fetchMock,
+    FormData: MockFormData,
+    URL,
+    URLSearchParams,
+    console: { log() {}, warn() {}, error() {} },
+    crypto: globalThis.crypto,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn) {
+      intervals.push(fn);
+      return intervals.length;
+    },
+    clearInterval() {},
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(scriptSource, sandbox, { filename: "desktop.js" });
+
+  const $ = (id) => {
+    const found = doc.getElementById(id);
+    if (!found) throw new Error(`missing element #${id}`);
+    return found;
+  };
+  const actionButtons = () => doc.querySelectorAll("[data-action]");
+  const actionButton = (action) => {
+    const found = actionButtons().find((b) => b.getAttribute("data-action") === action);
+    if (!found) throw new Error(`missing [data-action=${action}]`);
+    return found;
+  };
+  const triagePosts = () => calls.filter((c) => c.path === "/api/triage" && c.method === "POST");
+  const assertAllGovernanceDisabled = (message) => {
+    for (const btn of actionButtons()) {
+      assert.equal(btn.disabled, true, `${message}: button ${btn.getAttribute("data-action")} must be disabled`);
+    }
+  };
+  const assertAllGovernanceEnabled = (message) => {
+    for (const btn of actionButtons()) {
+      assert.equal(btn.disabled, false, `${message}: button ${btn.getAttribute("data-action")} should be enabled`);
+    }
+  };
+  const boot = async () => {
+    await settle(20);
+  };
+
+  return {
+    doc,
+    calls,
+    route,
+    intervals,
+    $,
+    actionButtons,
+    actionButton,
+    triagePosts,
+    assertAllGovernanceDisabled,
+    assertAllGovernanceEnabled,
+    boot,
+    settle,
+    fire: fireEvent,
+  };
+}
+
+test("same-project refresh failure invalidates the old snapshot until a successful reload", async () => {
+  const good = bootstrapPayload({
+    projectId: "alpha", taskId: "work", tasks: [makeTask("work", 3)],
+    artifacts: [{ version: 1, hash: "alpha-artifact" }],
+  });
+  let response = good;
+  const h = await createHarness([{ when: (r) => r.path === "/api/ade/bootstrap", respond: () => response }]);
+  await h.boot();
+  h.assertAllGovernanceEnabled("before refresh");
+  response = { status: 503, data: { error: "unavailable" } };
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  h.assertAllGovernanceDisabled("failed refresh of the same project");
+  assert.equal(h.$("artifacts-count").textContent, "0");
+  h.fire(h.actionButton("cancel-request"), "click");
+  h.$("message-text").value = "synthetic";
+  h.fire(h.$("message-form"), "submit");
+  h.fire(h.$("task-form"), "submit");
+  await h.settle();
+  assert.equal(h.calls.filter((r) => r.method === "POST").length, 0);
+  response = good;
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  h.assertAllGovernanceEnabled("recovered");
+});
+
+test("a valid envelope cannot authorize mismatched nested IDE, task or facts data", async () => {
+  for (const [name, corrupt] of [
+    ["project", (data) => { data.ide_workspace.project.id = "beta"; }],
+    ["IDE task", (data) => { data.ide_workspace.task_id = "different"; }],
+    ["graph", (data) => { data.ide_workspace.graph.tasks[0].project_id = "beta"; }],
+    ["facts project", (data) => { data.task_facts.project_id = "beta"; }],
+    ["facts task", (data) => { data.task_facts.task_id = "different"; }],
+    ["facts version", (data) => { data.task_facts.task_version++; }],
+    ["missing task facts", (data) => { data.task_facts = null; }],
+    ["unavailable deliverables", (data) => { data.deliverables = null; }],
+    ["artifact hash", (data) => { data.deliverables.artifacts[0].hash = "wrong-hash"; }],
+    ["artifact version", (data) => { data.deliverables.artifacts[0].version++; }],
+    ["scoped artifact", (data) => { data.ide_workspace.scoped_artifacts[0].task_id = "different"; }],
+  ]) {
+    const data = bootstrapPayload({
+      projectId: "alpha", taskId: "work", tasks: [makeTask("work", 3)],
+      artifacts: [{ version: 1, hash: "unbound-artifact" }],
+    });
+    corrupt(data);
+    const h = await createHarness([{ when: (r) => r.path === "/api/ade/bootstrap", respond: () => data }]);
+    await h.boot();
+    h.assertAllGovernanceDisabled(name);
+    h.fire(h.actionButton("review-approve"), "click");
+    await h.settle();
+    assert.equal(h.triagePosts().length, 0, name);
+    assert.equal(h.$("artifacts-count").textContent, "0", name);
+  }
+});
+
+test("an empty project accepts project messages without reusing the last task", async () => {
+  const h = await createHarness([{
+    when: (r) => r.path === "/api/ade/bootstrap",
+    respond: (r) => r.query.get("project") === "beta"
+      ? bootstrapPayload({ projectId: "beta" })
+      : bootstrapPayload({ projectId: "alpha", taskId: "work", tasks: [makeTask("work", 3)] }),
+  }]);
+  await h.boot();
+  h.$("project-select").value = "beta";
+  h.fire(h.$("project-select"), "change");
+  await h.settle();
+  h.assertAllGovernanceDisabled("empty project");
+  h.$("message-text").value = "synthetic project message";
+  h.fire(h.$("message-form"), "submit");
+  await h.settle();
+  const messages = h.calls.filter((r) => r.path === "/api/messages/send");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].body.project_id, "beta");
+  assert.equal(messages[0].body.task_id, "");
+});
+
+test("saving a profile invalidates the old context even if device registration fails", async () => {
+  const saving = deferred();
+  const h = await createHarness([
+    { when: (r) => r.path === "/api/profile", respond: () => saving.promise },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({ projectId: "alpha", taskId: "work", tasks: [makeTask("work", 3)] }),
+    },
+  ]);
+  await h.boot();
+  h.assertAllGovernanceEnabled("before changing profile");
+  h.fire(h.$("profile-form"), "submit");
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  h.assertAllGovernanceDisabled("while saving");
+  h.fire(h.actionButton("cancel-request"), "click");
+  saving.resolve({ status: 403, data: { error: "device registration rejected" } });
+  await h.settle();
+  h.assertAllGovernanceDisabled("after registration failure");
+  h.fire(h.actionButton("cancel-request"), "click");
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0);
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  h.assertAllGovernanceEnabled("after fresh bootstrap");
+});
+
+test("P0-3 reproduction: switching Alpha -> Beta immediately clears Alpha task, locks governance and sends no cancel for stale work v3", async () => {
+  const alphaTask = makeTask("work", 3, { title: "Alpha work" });
+  const betaTask = makeTask("work", 7, { title: "Beta work" });
+  const betaLoad = deferred();
+  const streamSelect = deferred();
+  let streamCalls = 0;
+
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => betaLoad.promise,
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && !r.query.get("project"),
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "work",
+        tasks: [alphaTask],
+        artifacts: [{ version: 1, hash: "alpha-art-hash" }],
+        facts: defaultFacts(2),
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/stream/select",
+      respond: () => {
+        streamCalls++;
+        if (streamCalls === 1) return streamSelect.promise;
+        return { watched_project_id: "beta", stream_status: "connecting" };
+      },
+    },
+    {
+      when: (r) => r.path === "/api/triage",
+      respond: () => ({ ok: true }),
+    },
+  ]);
+  await h.boot();
+
+  const projectSelect = h.$("project-select");
+  const cancelBtn = h.actionButton("cancel-request");
+  assert.match(h.$("active-task-meta").textContent, /work.*v3/);
+  assert.equal(cancelBtn.disabled, false, "Alpha cancel button is initially enabled after load");
+
+  projectSelect.value = "beta";
+  const changeDone = h.fire(projectSelect, "change").done;
+  await h.settle();
+
+  // Phase A: stream selection POST has not even returned yet; clicking current Cancel must produce zero writes.
+  cancelBtn.click();
+  // Programmatic click dispatch (bypasses native disabled behavior) must also be rejected by handler guard.
+  h.fire(cancelBtn, "click");
+  await h.settle();
+  assert.equal(
+    h.triagePosts().length,
+    0,
+    `no /api/triage allowed while Beta is loading; captured=${JSON.stringify(h.triagePosts().map((r) => r.body))}`,
+  );
+
+  // UI lock and stale DOM clearing are also enforced immediately on switch.
+  h.assertAllGovernanceDisabled("during Beta stream switch before Beta data loads");
+  assert.doesNotMatch(h.$("active-task-meta").textContent, /v3/, "Alpha v3 meta must not remain as active task after switching to Beta");
+  assert.notEqual(h.$("active-task-title").textContent, "Alpha work", "Alpha title must not remain rendered as active task");
+
+  // Phase B: stream select resolves, Beta bootstrap still in flight; still locked and zero side effects.
+  streamSelect.resolve({ watched_project_id: "beta", stream_status: "connecting" });
+  await h.settle();
+  h.assertAllGovernanceDisabled("after stream selected while Beta bootstrap still loading");
+  h.actionButton("cancel-request").click();
+  h.actionButton("review-approve").click();
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0, "still zero governed writes before Beta bootstrap resolves");
+
+  // Beta finishes loading; it happens to have a task with the SAME id 'work' but version 7.
+  betaLoad.resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "work",
+    tasks: [betaTask],
+    artifacts: [{ version: 1, hash: "beta-art-hash" }],
+    facts: defaultFacts(1),
+  }));
+  await changeDone;
+  await h.settle();
+
+  assert.equal(projectSelect.value, "beta");
+  assert.match(h.$("active-task-meta").textContent, /work.*v7/, "Beta loaded version v7 must be displayed");
+  h.assertAllGovernanceEnabled("after Beta context fully loaded");
+
+  // Now a click must act on Beta's actual task/version, never Alpha's v3.
+  h.actionButton("cancel-request").click();
+  await h.settle();
+  assert.equal(h.triagePosts().length, 1, "exactly one cancel after Beta loaded");
+  const body = h.triagePosts()[0].body;
+  assert.equal(body.project_id, "beta");
+  assert.equal(body.task_id, "work");
+  assert.equal(body.action, "cancel-request");
+  assert.equal(body.body.version, 7, "version must come from Beta's loaded task (7), not Alpha's stale v3");
+});
+
+test("out-of-order ADE bootstrap responses (older project request or superseded refresh) are ignored", async () => {
+  const alphaDeferreds = [];
+  const betaDeferreds = [];
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => {
+        const d = deferred();
+        betaDeferreds.push(d);
+        return d.promise;
+      },
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "alpha",
+      respond: () => {
+        const d = deferred();
+        alphaDeferreds.push(d);
+        return d.promise;
+      },
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && !r.query.get("project"),
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "work",
+        tasks: [makeTask("work", 3)],
+        artifacts: [{ version: 1, hash: "alpha-hash" }],
+      }),
+    },
+    { when: (r) => r.path === "/api/triage", respond: () => ({ ok: true }) },
+  ]);
+  await h.boot();
+
+  // Start slow Alpha refresh R1 while viewing Alpha.
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  assert.equal(alphaDeferreds.length, 1, "manual refresh issued Alpha bootstrap request");
+
+  // Switch to Beta before Alpha R1 completes.
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+  assert.equal(betaDeferreds.length, 1, "Beta bootstrap issued without waiting for Alpha R1");
+
+  betaDeferreds[0].resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-work",
+    tasks: [makeTask("b-work", 2, { title: "Beta Work Item" })],
+    artifacts: [{ version: 1, hash: "beta-hash" }],
+  }));
+  await h.settle();
+  h.assertAllGovernanceEnabled("Beta loaded despite older Alpha request still in flight");
+  assert.equal(sel.value, "beta");
+
+  // Late Alpha R1 arrives with a completely different project/task graph: must be discarded.
+  alphaDeferreds[0].resolve(bootstrapPayload({
+    projectId: "alpha",
+    taskId: "work",
+    tasks: [makeTask("work", 99, { title: "Stale Alpha Work" })],
+    artifacts: [{ version: 1, hash: "stale-alpha-hash" }],
+  }));
+  await h.settle();
+
+  assert.equal(sel.value, "beta", "late Alpha response must not revert project selector to alpha");
+  assert.equal(h.$("active-task-title").textContent, "Beta Work Item", "late Alpha response must not overwrite Beta active task");
+
+  // Same-context supersession: issue two rapid manual refreshes, resolve newer first, older last.
+  const betaNewer = deferred();
+  const betaOlder = deferred();
+  let countForBetaTask = 0;
+  h.route((r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta", () => {
+    countForBetaTask++;
+    return countForBetaTask === 1 ? betaOlder.promise : betaNewer.promise;
+  });
+  h.$("refresh-ade-btn").click();
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  assert.equal(countForBetaTask, 2, "two manual refreshes issued for current context");
+
+  betaNewer.resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-work",
+    tasks: [makeTask("b-work", 8, { title: "Newest Beta Title" })],
+    artifacts: [{ version: 1, hash: "beta-hash" }],
+  }));
+  await h.settle();
+  betaOlder.resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-work",
+    tasks: [makeTask("b-work", 4, { title: "Older Beta Title" })],
+    artifacts: [{ version: 1, hash: "beta-hash" }],
+  }));
+  await h.settle();
+
+  assert.equal(h.$("active-task-title").textContent, "Newest Beta Title", "superseded older refresh response must not overwrite newer response");
+  assert.match(h.$("active-task-meta").textContent, /v8/);
+});
+
+test("switching tasks within one project locks governance so Approve never mixes new task id with old task deliverables", async () => {
+  const tOne = makeTask("t-one", 3, { state: "awaiting_review" });
+  const tTwo = makeTask("t-two", 5, { state: "awaiting_review" });
+  const tTwoLoad = deferred();
+
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("task") === "t-two",
+      respond: () => tTwoLoad.promise,
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: (r) => {
+        const taskParam = r.query.get("task");
+        const selected = taskParam === "t-one" || !taskParam ? "t-one" : "t-two";
+        const tasks = selected === "t-one" ? [tOne, tTwo] : [tOne, tTwo];
+        const art = selected === "t-one" ? { version: 1, hash: "hash-art-one" } : { version: 2, hash: "hash-art-two" };
+        return bootstrapPayload({ projectId: "alpha", taskId: selected, tasks, artifacts: [art], facts: defaultFacts(selected === "t-one" ? 3 : 9) });
+      },
+    },
+    { when: (r) => r.path === "/api/triage", respond: () => ({ ok: true }) },
+  ]);
+  await h.boot();
+
+  h.assertAllGovernanceEnabled("initial task loaded");
+  assert.match(h.$("deliverables-list").textContent, /v1/);
+
+  // Find the t-two button in the task list and click it.
+  const taskButtons = h.$("task-list").children.filter((li) => li.nodeType === 1).map((li) => li.children.find((c) => c.nodeType === 1)).filter(Boolean);
+  const tTwoButton = taskButtons.find((btn) => btn.textContent.includes("t-two"));
+  assert.ok(tTwoButton, "t-two button rendered in task list");
+  tTwoButton.click();
+  await h.settle();
+
+  // While t-two loads: Approve must be locked and handler must refuse even direct dispatch.
+  h.assertAllGovernanceDisabled("during task switch t-one -> t-two");
+  h.fire(h.actionButton("review-approve"), "click");
+  h.actionButton("review-approve").click();
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0, "no review submitted while t-two deliverables are not loaded");
+
+  tTwoLoad.resolve(bootstrapPayload({
+    projectId: "alpha",
+    taskId: "t-two",
+    tasks: [tOne, tTwo],
+    artifacts: [{ version: 2, hash: "hash-art-two" }],
+    facts: defaultFacts(9),
+  }));
+  await h.settle();
+
+  h.assertAllGovernanceEnabled("after t-two loaded");
+  h.actionButton("review-approve").click();
+  await h.settle();
+
+  assert.equal(h.triagePosts().length, 1);
+  const req = h.triagePosts()[0].body;
+  assert.equal(req.project_id, "alpha");
+  assert.equal(req.task_id, "t-two");
+  assert.equal(req.action, "review");
+  assert.equal(req.body.version, 5);
+  assert.equal(req.body.artifact_version, 2);
+  assert.equal(req.body.artifact_hash, "hash-art-two", "artifact hash must belong to t-two, never t-one");
+});
+
+test("attention pointer jump and command palette task jump share the same project/task context fence", async () => {
+  const betaLoad = deferred();
+  const tBLoad = deferred();
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("task") === "t-b",
+      respond: () => tBLoad.promise,
+    },
+    {
+      when: (r) => r.path === "/api/state",
+      respond: () => ({
+        vault_backend: "mock-vault",
+        stream_status: "ready",
+        stream_cursor: 0,
+        deliveries: [{ id: "dl-1", kind: "attention", title: "Beta needs review", project_id: "beta", task_id: "b-task", state: "awaiting_review" }],
+        local_entries: [],
+        recent_events: [],
+        active_profile: null,
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => betaLoad.promise,
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: (r) => {
+        const t = r.query.get("task") || "t-a";
+        const tasks = [makeTask("t-a", 2, { state: "awaiting_review" }), makeTask("t-b", 4, { state: "awaiting_review" })];
+        const selected = tasks.find((x) => x.id === t) || tasks[0];
+        return bootstrapPayload({
+          projectId: "alpha",
+          taskId: selected.id,
+          tasks,
+          artifacts: [{ version: selected.id === "t-a" ? 1 : 3, hash: `hash-${selected.id}` }],
+          facts: defaultFacts(1),
+        });
+      },
+    },
+    { when: (r) => r.path === "/api/triage", respond: () => ({ ok: true }) },
+  ]);
+  await h.boot();
+
+  // Cross-project delivery jump via "定位" button.
+  const deliveryButtons = h.$("deliveries-list").children
+    .flatMap((li) => (li.nodeType === 1 ? collectElements(li).filter((e) => e.tagName === "BUTTON") : []));
+  const jumpBtn = deliveryButtons.find((b) => b.textContent === "定位");
+  assert.ok(jumpBtn, "delivery jump button rendered");
+  jumpBtn.click();
+  await h.settle();
+
+  h.assertAllGovernanceDisabled("after cross-project delivery jump while Beta loads");
+  assert.equal(h.$("project-select").value, "beta", "project dropdown reflects jumped-to project");
+  h.fire(h.actionButton("cancel-request"), "click");
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0);
+  assert.ok(
+    h.calls.some((c) => c.path === "/api/stream/select" && c.body?.project_id === "beta"),
+    "delivery jump to another project must also switch the watched event stream",
+  );
+
+  betaLoad.resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-task",
+    tasks: [makeTask("b-task", 6, { state: "awaiting_review" })],
+    artifacts: [{ version: 1, hash: "beta-b-hash" }],
+  }));
+  await h.settle();
+  h.assertAllGovernanceEnabled("after Beta delivery target loaded");
+
+  // Command palette jump from Beta is same project here; switch back via command palette is tested by task jump list.
+  // Build command items directly from loaded Alpha context: switch back via project dropdown first.
+  const sel = h.$("project-select");
+  sel.value = "alpha";
+  h.fire(sel, "change");
+  await h.settle();
+  // Alpha bootstrap is auto-responded by default route handler above.
+  await h.settle();
+  h.assertAllGovernanceEnabled("Alpha reloaded");
+
+  // Open Ctrl+K palette and invoke "跳转任务：t-b".
+  h.$("cmdk-trigger").click();
+  h.fire(h.$("cmdk-input"), "input");
+  await h.settle();
+  const cmdButtons = collectElements(h.$("cmdk-list")).filter((e) => e.tagName === "BUTTON");
+  const jumpTaskB = cmdButtons.find((b) => b.textContent.includes("t-b"));
+  assert.ok(jumpTaskB, "command palette lists task t-b");
+  jumpTaskB.click();
+  await h.settle();
+
+  // While t-b deliverables are still loading, Approve must stay locked and emit nothing.
+  h.assertAllGovernanceDisabled("during command palette jump to t-b while deliverables load");
+  h.fire(h.actionButton("review-approve"), "click");
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0, "no Approve emitted while command-palette target task is still loading");
+
+  tBLoad.resolve(bootstrapPayload({
+    projectId: "alpha",
+    taskId: "t-b",
+    tasks: [makeTask("t-a", 2, { state: "awaiting_review" }), makeTask("t-b", 4, { state: "awaiting_review" })],
+    artifacts: [{ version: 3, hash: "hash-t-b" }],
+    facts: defaultFacts(4),
+  }));
+  await h.settle();
+
+  h.assertAllGovernanceEnabled("after command palette jump load completes");
+  h.actionButton("review-approve").click();
+  await h.settle();
+  const approveReq = h.triagePosts().at(-1).body;
+  assert.equal(approveReq.project_id, "alpha");
+  assert.equal(approveReq.task_id, "t-b");
+  assert.equal(approveReq.body.version, 4);
+  assert.equal(approveReq.body.artifact_hash, "hash-t-b");
+});
+
+test("mismatched project payload or failed project load never unlocks governed buttons; open-workbench never mixes projects", async () => {
+  let betaMode = "mismatch";
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => {
+        if (betaMode === "mismatch") {
+          // Adversarial/buggy response: asked for beta, got alpha's project_id and graph.
+          return bootstrapPayload({
+            projectId: "alpha",
+            taskId: "work",
+            tasks: [makeTask("work", 3)],
+            artifacts: [{ version: 1, hash: "alpha-hash" }],
+          });
+        }
+        return { status: 503, data: { error: "upstream unavailable" } };
+      },
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "work",
+        tasks: [makeTask("work", 3)],
+        artifacts: [{ version: 1, hash: "alpha-hash" }],
+      }),
+    },
+    { when: (r) => r.path === "/api/open-workbench", respond: (r) => ({ url: r.body.target }) },
+  ]);
+  await h.boot();
+
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+
+  // Mismatched response arrived: must be ignored, never render Alpha data under Beta, never enable actions.
+  h.assertAllGovernanceDisabled("when response project_id mismatches selected project");
+  assert.equal(h.$("active-task-title").textContent.includes("work title"), false, "mismatched Alpha task must not be rendered");
+
+  // Even programmatic click cannot trigger governed write while context is not loaded.
+  h.fire(h.actionButton("cancel-request"), "click");
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0);
+
+  // openFullWorkbench during failed/unloaded Beta context may only open /projects/beta (or /command-center), never Alpha's task path.
+  h.$("open-wb-btn").click();
+  await h.settle();
+  const openCalls = h.calls.filter((c) => c.path === "/api/open-workbench");
+  assert.equal(openCalls.length, 1);
+  assert.notEqual(openCalls[0].body.target, "/projects/beta/tasks/work");
+  assert.ok(openCalls[0].body.target === "/projects/beta" || openCalls[0].body.target === "/command-center");
+
+  // Now retry Beta with failing network: still fail-closed, no governed writes.
+  betaMode = "fail";
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  h.assertAllGovernanceDisabled("after Beta bootstrap failed");
+  h.fire(h.actionButton("cancel-request"), "click");
+  await h.settle();
+  assert.equal(h.triagePosts().length, 0);
+});
+
+test("governed action in-flight lock prevents duplicate clicks and late Alpha completion cannot clobber Beta", async () => {
+  const triageDeferreds = [];
+  const betaLoad = deferred();
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => betaLoad.promise,
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "work",
+        tasks: [makeTask("work", 3)],
+        artifacts: [{ version: 1, hash: "alpha-hash" }],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/triage",
+      respond: () => {
+        const d = deferred();
+        triageDeferreds.push(d);
+        return d.promise;
+      },
+    },
+  ]);
+  await h.boot();
+  h.assertAllGovernanceEnabled("Alpha loaded");
+
+  // Click cancel twice rapidly: only one /api/triage submission is allowed.
+  h.actionButton("cancel-request").click();
+  h.actionButton("cancel-request").click();
+  await h.settle();
+  assert.equal(h.triagePosts().length, 1, "second rapid click while first cancel is in flight must not submit a duplicate");
+
+  // While Alpha cancel is still in flight, user switches to Beta.
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+
+  betaLoad.resolve(bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-work",
+    tasks: [makeTask("b-work", 11, { title: "Beta loaded cleanly" })],
+    artifacts: [{ version: 1, hash: "beta-11-hash" }],
+  }));
+  await h.settle();
+  assert.equal(sel.value, "beta");
+  assert.match(h.$("active-task-meta").textContent, /b-work.*v11/);
+  h.assertAllGovernanceEnabled("Beta context loaded independently of in-flight Alpha action");
+
+  // Alpha triage resolves late: must not overwrite Beta context or trigger a stale Alpha refresh overwriting screen.
+  triageDeferreds[0].resolve({ ok: true, state: "cancel_requested" });
+  await h.settle();
+  await h.settle();
+
+  assert.equal(sel.value, "beta");
+  assert.match(h.$("active-task-meta").textContent, /b-work.*v11/);
+  h.assertAllGovernanceEnabled("Beta remains usable after Alpha late completion");
+});

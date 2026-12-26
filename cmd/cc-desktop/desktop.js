@@ -25,6 +25,13 @@
     diffStaged: false,
     activeDiffFile: "",
     splitIdx: 0,
+    loadingContext: false,
+    savingProfile: false,
+    actionInFlight: false,
+    contextEpoch: 0,
+    adeRequestSeq: 0,
+    loadedProjectId: "",
+    loadedTaskId: "",
   };
 
   const SPLIT_MODES = ["50-50", "65-35", "35-65"];
@@ -77,9 +84,66 @@
     container.append(div);
   }
 
+  function hasLoadedProject() {
+    return !state.loadingContext && !state.savingProfile && Boolean(state.projectId) && state.loadedProjectId === state.projectId;
+  }
+
   function activeTaskObject() {
-    const tasks = state.ide?.graph?.tasks ?? [];
-    return tasks.find((t) => t.id === state.taskId) ?? tasks[0] ?? null;
+    // Governance actions may only target a task belonging to an ADE snapshot
+    // that was explicitly loaded and verified for the current project/task.
+    if (!hasLoadedProject() || !state.taskId) return null;
+    if (!state.loadedTaskId || state.loadedTaskId !== state.taskId) return null;
+    const tasks = Array.isArray(state.ide?.graph?.tasks) ? state.ide.graph.tasks : [];
+    return tasks.find((t) => t.id === state.taskId) ?? null;
+  }
+
+  function updateGovernanceControls() {
+    const ready = !state.loadingContext && !state.actionInFlight && Boolean(activeTaskObject());
+    for (const btn of document.querySelectorAll("[data-action]")) {
+      btn.disabled = !ready;
+    }
+    const bar = el("governance-bar");
+    if (bar) {
+      bar.setAttribute("data-context-state", state.loadingContext ? "loading" : (ready ? "ready" : "empty"));
+    }
+  }
+
+  function clearLoadedContext() {
+    state.ide = null;
+    state.facts = null;
+    state.deliverables = null;
+    state.budget = null;
+    state.attention = null;
+    state.loadedProjectId = "";
+    state.loadedTaskId = "";
+  }
+
+  // Single entry point for every project/task context change (project select,
+  // task click, delivery jump, command palette, profile change). Immediately
+  // invalidates in-flight ADE requests, clears previous-context state, renders
+  // empty context, and locks governance controls until the new context loads.
+  function beginContextSelection(projectId, taskId, { syncStream = false, clearProjectList = false } = {}) {
+    const previousProject = state.projectId;
+    state.contextEpoch += 1;
+    state.adeRequestSeq += 1;
+    state.projectId = projectId || "";
+    state.taskId = taskId || "";
+    state.loadingContext = true;
+    state.actionInFlight = false;
+    clearLoadedContext();
+    if (clearProjectList) state.projects = [];
+    if (state.projectId !== previousProject) state.recentEvents = [];
+    renderProjects();
+    renderBudget();
+    renderTasks();
+    renderCenter();
+    renderDeliverables();
+    updateGovernanceControls();
+    if (syncStream && state.projectId) {
+      // Do not block refreshing the selected context on stream subscription.
+      void apiPost("/api/stream/select", { project_id: state.projectId }).catch(() => {});
+    }
+    return refreshADE();
   }
 
   function statusClass(xy) {
@@ -228,11 +292,12 @@
       if (p.id === current) opt.selected = true;
       sel.append(opt);
     }
+    if (current && state.projects.some((p) => p.id === current)) sel.value = current;
   }
 
   function renderTasks() {
     const list = el("task-list");
-    const allTasks = state.ide?.graph?.tasks ?? [];
+    const allTasks = state.loadingContext ? [] : (state.ide?.graph?.tasks ?? []);
     const filtered = allTasks.filter((t) => {
       if (state.taskFilter === "running") return t.state === "running" || t.state === "claimed";
       if (state.taskFilter === "review") return t.state === "awaiting_review";
@@ -240,7 +305,8 @@
       return true;
     });
     if (!filtered.length) {
-      clearAndAppendEmpty(list, state.configured ? "当前筛选下无任务。" : "点击右上角「连接配置」接入控制平面。");
+      const msg = !state.configured ? "点击右上角「连接配置」接入控制平面。" : (state.loadingContext ? "正在加载所选项目任务…" : "当前筛选下无任务。");
+      clearAndAppendEmpty(list, msg);
       return;
     }
     list.replaceChildren();
@@ -270,8 +336,7 @@
       title.textContent = t.title || t.id;
       btn.append(row, title);
       btn.addEventListener("click", () => {
-        state.taskId = t.id;
-        void refreshADE();
+        void beginContextSelection(state.projectId, t.id);
       });
       li.append(btn);
       list.append(li);
@@ -301,9 +366,9 @@
       jump.className = "mini-btn";
       jump.textContent = "定位";
       jump.addEventListener("click", () => {
-        state.projectId = item.project_id;
-        state.taskId = item.task_id;
-        void refreshADE();
+        const nextProject = item.project_id || state.projectId;
+        const crossProject = nextProject !== state.projectId && Boolean(nextProject);
+        void beginContextSelection(nextProject, item.task_id || "", { syncStream: crossProject });
       });
       const ack = document.createElement("button");
       ack.type = "button";
@@ -327,7 +392,6 @@
   function renderCenter() {
     const task = activeTaskObject();
     if (task) {
-      state.taskId = task.id;
       el("active-task-dot").setAttribute("data-state", task.state);
       el("active-task-title").textContent = task.title || task.id;
       el("active-task-badge").textContent = task.state;
@@ -335,21 +399,25 @@
       el("active-task-objective").textContent = `${task.objective || ""}${task.acceptance ? " | 验收：" + task.acceptance : ""}`;
     } else {
       el("active-task-dot").setAttribute("data-state", "none");
-      el("active-task-title").textContent = state.configured ? "暂无选中任务" : "欢迎使用 OpenAgent ADE 桌面端";
-      el("active-task-badge").textContent = "idle";
+      el("active-task-title").textContent = state.loadingContext ? "正在加载所选上下文…" : (state.configured ? "暂无选中任务" : "欢迎使用 OpenAgent ADE 桌面端");
+      el("active-task-badge").textContent = state.loadingContext ? "loading" : "idle";
       el("active-task-meta").textContent = "";
-      el("active-task-objective").textContent = state.configured ? "可点击左侧「+ 新建」创建受控任务。" : "请点击右上角「连接配置」绑定控制平面地址、OS Vault 凭据与本地 Git 仓库。";
+      el("active-task-objective").textContent = state.loadingContext
+        ? "正在同步当前项目与任务的最新状态，期间已锁定治理操作。"
+        : (state.configured ? "可点击左侧任务或「+ 新建」创建受控任务。" : "请点击右上角「连接配置」绑定控制平面地址、OS Vault 凭据与本地 Git 仓库。");
     }
 
-    const claims = (state.facts?.agent_claims?.artifact_claims?.length ?? 0) + (state.facts?.agent_claims?.message_claims?.length ?? 0);
-    const events = state.facts?.harness_events?.events?.length ?? 0;
-    const verified = state.facts?.objective_evidence?.verifications?.length ?? 0;
+    const facts = task ? state.facts : null;
+    const claims = (facts?.agent_claims?.artifact_claims?.length ?? 0) + (facts?.agent_claims?.message_claims?.length ?? 0);
+    const events = (facts?.harness_events?.events?.length ?? 0);
+    const verified = (facts?.objective_evidence?.verifications?.length ?? 0);
     el("fact-claims").textContent = `Agent 自述: ${claims} (不可信)`;
     el("fact-events").textContent = `平台事件: ${events}`;
     el("fact-evidence").textContent = `客观验证: ${verified} (已校验)`;
 
-    const hasUnconfirmed = (state.facts?.harness_events?.executions || []).some((ex) => ex.termination_unconfirmed === true);
+    const hasUnconfirmed = (facts?.harness_events?.executions || []).some((ex) => ex.termination_unconfirmed === true);
     el("termination-warning").hidden = !hasUnconfirmed;
+    updateGovernanceControls();
 
     // Collaboration timeline
     const feed = el("timeline-feed");
@@ -416,7 +484,7 @@
 
   function renderDeliverables() {
     const container = el("deliverables-list");
-    const artifacts = state.deliverables?.artifacts || state.ide?.scoped_artifacts || [];
+    const artifacts = activeTaskObject() ? (state.deliverables?.artifacts || []) : [];
     el("artifacts-count").textContent = String(artifacts.length);
     if (!artifacts.length) {
       clearAndAppendEmpty(container, "当前任务暂无不可变产物版本。");
@@ -509,38 +577,96 @@
     }
   }
 
+  function matchesADEScope(data) {
+    const { project_id: project, task_id: task, ide_workspace: ide, task_facts: facts, deliverables } = data;
+    if (typeof project !== "string" || typeof task !== "string") return false;
+    if (!project) return !task && !ide && !facts && !deliverables;
+    if (ide?.protocol_version !== "1.0" || ide.side_effects !== false || ide.project?.id !== project ||
+        !ide.workspace_id || ide.project.workspace_id !== ide.workspace_id || (ide.task_id ?? "") !== task) return false;
+    const tasks = ide.graph?.tasks;
+    if (!Array.isArray(tasks) || tasks.some((t) => !t?.id || t.project_id !== project || !Number.isSafeInteger(t.version) || t.version < 1)) return false;
+    if (!task) return tasks.length === 0 && !facts && !deliverables;
+    const selected = tasks.find((t) => t.id === task);
+    if (!selected || facts?.project_id !== project || facts.task_id !== task ||
+        facts.task_version !== selected.version || facts.side_effects !== false) return false;
+    if (ide.scoped_artifacts?.some((ref) => ref.task_id !== task) || !Array.isArray(deliverables?.artifacts)) return false;
+    const latest = deliverables.artifacts.at(-1);
+    if (!latest) return selected.artifact_version === 0 && !selected.artifact_hash;
+    return latest.version > 0 && latest.version === selected.artifact_version &&
+      (!selected.artifact_hash || latest.hash === selected.artifact_hash);
+  }
+
   async function refreshADE() {
+    if (state.savingProfile) return;
+    const epoch = state.contextEpoch;
+    const seq = ++state.adeRequestSeq;
+    const requestedProject = state.projectId || "";
+    const requestedTask = state.taskId || "";
+    const isCurrent = () => epoch === state.contextEpoch && seq === state.adeRequestSeq;
+
+    state.loadingContext = true;
+    updateGovernanceControls();
+
     try {
       const params = new URLSearchParams();
-      if (state.projectId) params.set("project", state.projectId);
-      if (state.taskId) params.set("task", state.taskId);
+      if (requestedProject) params.set("project", requestedProject);
+      if (requestedTask) params.set("task", requestedTask);
       const query = params.toString() ? `?${params.toString()}` : "";
       const data = await apiGet(`/api/ade/bootstrap${query}`);
-      state.configured = Boolean(data.configured);
-      if (!state.configured) {
+      // Fence 1: ignore responses from a superseded context or an older request.
+      if (!isCurrent()) return;
+
+      if (!data.configured) {
+        state.configured = false;
+        clearLoadedContext();
+        state.projects = [];
+        state.projectId = "";
+        state.taskId = "";
+        state.loadingContext = false;
         renderProjects();
+        renderBudget();
         renderTasks();
         renderCenter();
         renderDeliverables();
         return;
       }
-      state.projects = Array.isArray(data.projects) ? data.projects : [];
-      state.projectId = data.project_id || "";
+
+      const responseProject = typeof data.project_id === "string" ? data.project_id : "";
+      const effectiveTaskId = typeof data.task_id === "string" ? data.task_id : "";
+      // Fence 2: payload must belong to the requested project and requested task
+      // (host task_id identifies the exact task facts/deliverables were fetched for).
+      if ((requestedProject && responseProject !== requestedProject) || (requestedTask && effectiveTaskId !== requestedTask) ||
+          !matchesADEScope(data)) {
+        throw new Error("工作台数据归属不匹配或版本已变化，请重新刷新。");
+      }
+
+      state.configured = true;
+      state.projects = Array.isArray(data.projects) ? data.projects : state.projects;
+      state.projectId = responseProject;
+      state.taskId = effectiveTaskId;
       state.budget = data.budget || null;
       state.ide = data.ide_workspace || null;
       state.attention = data.attention || null;
-      state.facts = data.task_facts || null;
-      state.deliverables = data.deliverables || null;
-      if (!state.taskId && state.ide?.graph?.tasks?.length) {
-        state.taskId = state.ide.graph.tasks[0].id;
-      }
+      state.facts = effectiveTaskId ? (data.task_facts || null) : null;
+      state.deliverables = effectiveTaskId ? (data.deliverables || null) : null;
+      state.loadedProjectId = responseProject;
+      state.loadedTaskId = effectiveTaskId;
+      state.loadingContext = false;
+
       renderProjects();
       renderBudget();
       renderTasks();
       renderCenter();
       renderDeliverables();
     } catch (err) {
+      if (!isCurrent()) return;
+      clearLoadedContext();
+      state.loadingContext = false;
       setStatus(`刷新工作台失败：${err.message}`);
+      renderBudget();
+      renderTasks();
+      renderCenter();
+      renderDeliverables();
     }
   }
 
@@ -576,9 +702,16 @@
   }
 
   async function runGovernedAction(actionName) {
+    if (state.loadingContext || state.actionInFlight) {
+      setStatus(state.loadingContext ? "当前项目/任务上下文正在加载，已锁定治理操作。" : "上一项治理操作仍在提交中，请勿重复点击。");
+      return;
+    }
+    const targetProject = state.projectId;
+    const epoch = state.contextEpoch;
     const task = activeTaskObject();
-    if (!task || !state.projectId) {
-      setStatus("请先选择任务。");
+    if (!task || !targetProject || state.loadedProjectId !== targetProject || state.loadedTaskId !== task.id) {
+      setStatus("请先选择已加载完成的任务。");
+      updateGovernanceControls();
       return;
     }
     const reason = el("triage-reason").value.trim() || "desktop ADE action";
@@ -615,18 +748,33 @@
       body = { version: task.version, lease_id: task.control_lease_id, reason };
     }
 
+    // Snapshot the immutable target & request body before any await so a
+    // subsequent context switch cannot alter what is being submitted.
+    const payload = {
+      action,
+      project_id: targetProject,
+      task_id: task.id,
+      idempotency_key: makeIdemKey(`desk-${action}`),
+      body,
+    };
+    state.actionInFlight = true;
+    updateGovernanceControls();
+
     try {
-      await apiPost("/api/triage", {
-        action,
-        project_id: state.projectId,
-        task_id: task.id,
-        idempotency_key: makeIdemKey(`desk-${action}`),
-        body,
-      });
-      setStatus(`已提交受控操作 ${actionName} -> ${task.id}`);
-      await refreshADE();
+      await apiPost("/api/triage", payload);
+      if (epoch === state.contextEpoch) {
+        setStatus(`已提交受控操作 ${actionName} -> ${targetProject}/${task.id}`);
+        await refreshADE();
+      }
     } catch (err) {
-      setStatus(`操作被拒绝：${err.message}`);
+      if (epoch === state.contextEpoch) {
+        setStatus(`操作被拒绝：${err.message}`);
+      }
+    } finally {
+      if (epoch === state.contextEpoch) {
+        state.actionInFlight = false;
+      }
+      updateGovernanceControls();
     }
   }
 
@@ -683,7 +831,7 @@
       { label: "打开完整 Web 管理工作台", hint: "Web", run: () => void openFullWorkbench() },
     ];
     for (const t of state.ide?.graph?.tasks || []) {
-      items.push({ label: `跳转任务：${t.id} — ${t.title}`, hint: t.state, run: () => { state.taskId = t.id; void refreshADE(); } });
+      items.push({ label: `跳转任务：${t.id} — ${t.title}`, hint: t.state, run: () => { void beginContextSelection(state.projectId, t.id); } });
     }
     for (const ch of state.git?.changes || []) {
       items.push({ label: `查看 Diff：${ch.path}`, hint: ch.status, run: () => { setRightTab("diff"); state.activeDiffFile = ch.path; renderChanges(); void loadDiff(ch.path); } });
@@ -727,7 +875,7 @@
   async function openFullWorkbench() {
     try {
       const target = state.projectId
-        ? (state.taskId ? `/projects/${state.projectId}/tasks/${state.taskId}` : `/projects/${state.projectId}`)
+        ? (activeTaskObject() ? `/projects/${state.projectId}/tasks/${state.taskId}` : `/projects/${state.projectId}`)
         : "/command-center";
       const out = await apiPost("/api/open-workbench", { target });
       setStatus(`已校验工作台地址：${out.url}`);
@@ -764,14 +912,8 @@
     }
   });
 
-  el("project-select").addEventListener("change", async (e) => {
-    const pid = e.target.value;
-    state.projectId = pid;
-    state.taskId = "";
-    if (pid) {
-      try { await apiPost("/api/stream/select", { project_id: pid }); } catch { /* ignore */ }
-    }
-    await refreshADE();
+  el("project-select").addEventListener("change", (e) => {
+    void beginContextSelection(e.target.value, "", { syncStream: true });
   });
 
   for (const btn of document.querySelectorAll("[data-center-set]")) {
@@ -852,18 +994,22 @@
   el("message-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = el("message-text").value.trim();
-    if (!text || !state.projectId) {
-      setStatus("请先选择项目并输入消息内容。");
+    if (!text || !hasLoadedProject()) {
+      setStatus(state.loadingContext ? "当前项目上下文正在加载，请稍候再发送消息。" : "请先选择项目并输入消息内容。");
       return;
     }
+    const epoch = state.contextEpoch;
+    const targetProject = state.projectId;
+    const targetTask = state.loadedTaskId;
     try {
       await apiPost("/api/messages/send", {
-        project_id: state.projectId,
-        task_id: state.taskId,
+        project_id: targetProject,
+        task_id: targetTask,
         message_type: el("message-type").value,
         text,
         idempotency_key: makeIdemKey("desk-msg"),
       });
+      if (epoch !== state.contextEpoch) return;
       el("message-text").value = "";
       setStatus("已发送协作消息。");
       await refreshADE();
@@ -874,11 +1020,24 @@
 
   el("profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.savingProfile) return;
     const raw = Object.fromEntries(new FormData(e.target).entries());
     const secret = raw.secret || "";
     delete raw.secret;
+    state.savingProfile = true;
+    void beginContextSelection("", "", { clearProjectList: true });
     try {
       await apiPost("/api/profile", { profile: raw, secret });
+    } catch (err) {
+      state.loadingContext = false;
+      renderTasks();
+      renderCenter();
+      setStatus(err.message);
+      return;
+    } finally {
+      state.savingProfile = false;
+    }
+    try {
       e.target.elements.namedItem("secret").value = "";
       closeModal("profile-modal");
       setStatus("配置已加密保存，桌面设备已注册。");
@@ -892,10 +1051,12 @@
 
   el("task-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.projectId) {
-      setStatus("请先选择项目。");
+    if (!hasLoadedProject()) {
+      setStatus(state.loadingContext ? "当前项目上下文正在加载，请稍候。" : "请先选择项目。");
       return;
     }
+    const epoch = state.contextEpoch;
+    const targetProject = state.projectId;
     const raw = Object.fromEntries(new FormData(e.target).entries());
     const deps = (raw.dependencies || "").split(",").map((s) => s.trim()).filter(Boolean);
     const taskBody = {
@@ -908,10 +1069,11 @@
     if (deps.length) taskBody.dependencies = deps;
     try {
       await apiPost("/api/tasks/create", {
-        project_id: state.projectId,
+        project_id: targetProject,
         idempotency_key: makeIdemKey("desk-task"),
         task: taskBody,
       });
+      if (epoch !== state.contextEpoch) return;
       e.target.reset();
       closeModal("task-modal");
       setStatus("已创建受控任务。");

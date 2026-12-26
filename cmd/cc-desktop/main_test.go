@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -639,5 +641,366 @@ func TestLocalGitInspectorUsesGitDiagnosticsProtectsSecretsAndReadsDiff(t *testi
 	}
 	if _, err := InspectLocalGitWorkspace(ctx, repo, foreign); err == nil {
 		t.Fatal("expected foreign worktree rejection")
+	}
+}
+
+func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node binary unavailable for desktop.js unit tests: %v", err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "desktop.test.mjs")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "--test", "--test-reporter=tap", script)
+	out, runErr := cmd.CombinedOutput()
+	text := string(out)
+	if runErr != nil {
+		t.Fatalf("desktop.test.mjs failed: %v\n%s", runErr, text)
+	}
+	// AGENTS.md §6: a zero-test or skipped-only run is not a pass.
+	passCount, failCount, skipCount := -1, -1, -1
+	if m := regexp.MustCompile(`(?m)^# pass ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
+		passCount, _ = strconv.Atoi(m[1])
+	}
+	if m := regexp.MustCompile(`(?m)^# fail ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
+		failCount, _ = strconv.Atoi(m[1])
+	}
+	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
+		skipCount, _ = strconv.Atoi(m[1])
+	}
+	if passCount < 10 || failCount != 0 || skipCount != 0 {
+		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
+	}
+}
+
+func TestDesktopProfileSwitchCommitsAfterRegistration(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/default/devices" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer synthetic-accepted" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		writeJSON(w, http.StatusOK, cc.Device{ID: "device"})
+	}))
+	defer srv.Close()
+	const host = "127.0.0.1:19448"
+	app, err := newDesktopApp(host, t.TempDir(), true, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	old := Profile{
+		ID: "local", Label: "Original", BaseURL: srv.URL, WorkspaceID: "default",
+		CredentialRef: "ref", AuthMode: "bearer", DeviceID: "device", DeviceLabel: "Desktop", DefaultProjectID: "alpha",
+	}
+	if _, err := app.profiles.Upsert(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.vault.Set(old.CredentialRef, "synthetic-old"); err != nil {
+		t.Fatal(err)
+	}
+	app.activeProfile = &old
+	app.watchedProjectID = "alpha"
+	app.recentStreamEvents = []json.RawMessage{json.RawMessage(`{"project_id":"alpha"}`)}
+	next := old
+	next.Label, next.DefaultProjectID = "New", ""
+	save := func(secret string, status int) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"profile": next, "secret": secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/profile", bytes.NewReader(raw))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", app.csrf)
+		app.ServeHTTP(w, req)
+		if w.Code != status || strings.Contains(w.Body.String(), secret) {
+			t.Fatalf("profile response status=%d, want %d without secret", w.Code, status)
+		}
+	}
+	save("synthetic-rejected", http.StatusForbidden)
+	if got, err := app.currentProfile(); err != nil || got.Label != old.Label {
+		t.Error("rejected registration replaced the active profile")
+	}
+	if stored, err := app.profiles.Load(); err != nil || len(stored) != 1 || stored[0].Label != old.Label {
+		t.Error("rejected registration changed persisted profiles")
+	}
+	if secret, err := app.resolveAuth(old); err != nil || secret != "synthetic-old" {
+		t.Error("rejected registration replaced the active credential")
+	}
+	save("synthetic-accepted", http.StatusOK)
+	if got, err := app.currentProfile(); err != nil || got.Label != next.Label || app.watchedProjectID != "" || len(app.recentStreamEvents) != 0 {
+		t.Error("accepted profile inherited the previous stream selection")
+	}
+	if secret, err := app.resolveAuth(next); err != nil || secret != "synthetic-accepted" {
+		t.Error("accepted credential was not persisted")
+	}
+}
+
+func TestADEBootstrapRejectsUnavailableOrMismatchedTaskScope(t *testing.T) {
+	for _, failure := range []string{"scoped-fetch", "project", "task", "graph", "facts", "facts-version", "deliverables", "artifact", "artifact-ref"} {
+		t.Run(failure, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/projects":
+					writeJSON(w, http.StatusOK, []cc.Project{{ID: "alpha", WorkspaceID: "default"}})
+				case "/v1/projects/alpha/ide-workspace":
+					ide := cc.IDEWorkspaceView{
+						ProtocolVersion: cc.ProtocolVersion, WorkspaceID: "default",
+						Project: cc.Project{ID: "alpha", WorkspaceID: "default"},
+						Graph:   cc.Graph{Tasks: []cc.Task{{ProjectID: "alpha", ID: "work", Version: 3}}},
+						TaskID:  r.URL.Query().Get("task"),
+					}
+					if ide.TaskID != "" {
+						switch failure {
+						case "scoped-fetch":
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						case "project":
+							ide.Project.ID = "beta"
+						case "task":
+							ide.TaskID = "different"
+						case "graph":
+							ide.Graph.Tasks[0].ProjectID = "beta"
+						case "artifact":
+							ide.Graph.Tasks[0].ArtifactVersion = 1
+							ide.Graph.Tasks[0].ArtifactHash = "expected"
+						case "artifact-ref":
+							ide.ScopedArtifacts = []cc.IDEArtifactRef{{TaskID: "different"}}
+						}
+					}
+					writeJSON(w, http.StatusOK, ide)
+				case "/v1/projects/alpha/tasks/work/facts":
+					facts := cc.TaskFactModel{ProjectID: "alpha", TaskID: "work", TaskVersion: 3}
+					if failure == "facts" {
+						facts.ProjectID = "beta"
+					} else if failure == "facts-version" {
+						facts.TaskVersion++
+					}
+					writeJSON(w, http.StatusOK, facts)
+				case "/v1/projects/alpha/tasks/work/deliverables":
+					if failure == "deliverables" {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					d := cc.Deliverables{Artifacts: []cc.ArtifactVersion{}}
+					if failure == "artifact" {
+						d.Artifacts = append(d.Artifacts, cc.ArtifactVersion{Version: 1, Hash: "unrelated"})
+					}
+					writeJSON(w, http.StatusOK, d)
+				default:
+					writeJSON(w, http.StatusOK, struct{}{})
+				}
+			}))
+			defer srv.Close()
+			app, err := newDesktopApp("127.0.0.1:19447", t.TempDir(), true, srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close()
+			app.activeProfile = &Profile{BaseURL: srv.URL, WorkspaceID: "default", CredentialRef: "test-ref", AuthMode: "bearer"}
+			if err := app.vault.Set("test-ref", "synthetic-desktop-token"); err != nil {
+				t.Fatal(err)
+			}
+			for _, query := range []string{"?project=alpha", "?project=alpha&task=work"} {
+				w := httptest.NewRecorder()
+				app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19447/api/ade/bootstrap"+query, nil))
+				if w.Code < 400 || strings.Contains(w.Body.String(), `"ide_workspace"`) {
+					t.Errorf("%s %s: unsafe bootstrap response status=%d", failure, query, w.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables(t *testing.T) {
+	ctx := context.Background()
+	store, err := cc.Open(filepath.Join(t.TempDir(), "bootstrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	owner := cc.Principal{TenantID: "org-boot", ActorID: "owner-boot", Kind: cc.Human}
+	mock := cc.Principal{TenantID: "org-boot", ActorID: "mock-boot", Kind: cc.Mock}
+	org, err := store.CreateOrganization(ctx, owner, "boot-org", "Bootstrap Org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.TenantID = org.ID
+	mock.TenantID = org.ID
+
+	const projectID = "boot-proj"
+	if _, err := store.CreateProject(ctx, owner, "boot-proj-key", projectID, "Bootstrap Project"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateAgent(ctx, owner, "boot-agent-key", cc.DefaultWorkspace, mock.ActorID, "Bootstrap Mock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterMock(ctx, owner, "boot-reg-mock", projectID, mock.ActorID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two tasks each carrying a distinct immutable artifact hash.
+	taskIDs := []string{"boot-task-a", "boot-task-b"}
+	hashes := map[string]string{}
+	for i, id := range taskIDs {
+		task, err := store.CreateTask(ctx, owner, "boot-create-"+id, projectID, cc.NewTask{
+			ID: id, Title: id, Objective: "objective " + id, Acceptance: "accept " + id, Budget: 10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := store.Claim(ctx, mock, "boot-claim-"+id, projectID, id, cc.Claim{Version: task.Version, LeaseSeconds: 120})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := store.Start(ctx, mock, "boot-start-"+id, projectID, id, cc.LeaseCommand{Version: claimed.Version, LeaseID: claimed.LeaseID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := []byte("bootstrap artifact content for " + id + "\n")
+		sum := sha256.Sum256(payload)
+		hash := hex.EncodeToString(sum[:])
+		hashes[id] = hash
+		submitted, err := store.SubmitResult(ctx, mock, "boot-submit-"+id, projectID, id, cc.Result{
+			LeaseCommand: cc.LeaseCommand{Version: started.Version, LeaseID: started.LeaseID},
+			ArtifactHash: hash,
+			Evidence:     "evidence " + id,
+			Usage:        int64(i + 1),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AttachArtifactContent(ctx, mock, "boot-attach-"+id, projectID, id, submitted.ArtifactVersion, cc.ArtifactContentUpload{
+			Hash: hash, Content: payload,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tok, err := store.CreateAccessToken(ctx, owner, "boot-tok", cc.DefaultWorkspace, cc.NewAccessToken{
+		Name: "bootstrap-owner", Scopes: []cc.AccessTokenScope{cc.ScopeRead}, ExpiresInDays: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authFn := func(r *http.Request) (cc.Principal, error) {
+		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(secret) == "" {
+			return cc.Principal{}, cc.ErrDenied
+		}
+		p, _, authErr := store.AuthenticateAccessToken(r.Context(), strings.TrimSpace(secret))
+		return p, authErr
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", cc.NewHTTPHandler(store, authFn))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	app, err := newDesktopApp("127.0.0.1:19446", t.TempDir(), true, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	wSave := httptest.NewRecorder()
+	rawSave, _ := json.Marshal(map[string]any{
+		"profile": map[string]any{
+			"id": "boot-profile", "label": "Boot", "baseUrl": srv.URL, "workspaceId": cc.DefaultWorkspace,
+			"authMode": "bearer", "credentialRef": "boot-cred", "deviceId": "boot-dev-1", "deviceLabel": "Boot Device",
+		},
+		"secret": tok.Secret,
+	})
+	wSaveReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19446/api/profile", bytes.NewReader(rawSave))
+	wSaveReq.Header.Set("Origin", "http://127.0.0.1:19446")
+	wSaveReq.Header.Set("X-CSRF-Token", app.csrf)
+	wSaveReq.Header.Set("Content-Type", "application/json")
+	app.ServeHTTP(wSave, wSaveReq)
+	if wSave.Code != http.StatusOK {
+		t.Fatalf("save profile failed: %d %s", wSave.Code, wSave.Body.String())
+	}
+
+	type scopedArt struct {
+		TaskID string `json:"task_id"`
+		Hash   string `json:"hash"`
+	}
+	type artifactItem struct {
+		Hash string `json:"hash"`
+	}
+	fetchBootstrap := func(query string) (string, string, []string, []string, []string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19446/api/ade/bootstrap"+query, nil)
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("bootstrap %s = %d %s", query, w.Code, w.Body.String())
+		}
+		var payload struct {
+			ProjectID string `json:"project_id"`
+			TaskID    string `json:"task_id"`
+			IDE       struct {
+				TaskID          string      `json:"task_id"`
+				ScopedArtifacts []scopedArt `json:"scoped_artifacts"`
+			} `json:"ide_workspace"`
+			Deliverables *struct {
+				Artifacts []artifactItem `json:"artifacts"`
+			} `json:"deliverables"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		var scopedTaskIDs, scopedHashes, deliverableHashes []string
+		for _, s := range payload.IDE.ScopedArtifacts {
+			scopedTaskIDs = append(scopedTaskIDs, s.TaskID)
+			scopedHashes = append(scopedHashes, s.Hash)
+		}
+		if payload.Deliverables != nil {
+			for _, a := range payload.Deliverables.Artifacts {
+				deliverableHashes = append(deliverableHashes, a.Hash)
+			}
+		}
+		return payload.ProjectID, payload.TaskID, scopedTaskIDs, scopedHashes, deliverableHashes
+	}
+
+	// 1. Bootstrap without explicit task query: resolved task_id, ide_workspace.task_id, scoped_artifacts and deliverables must all match.
+	pid, gotTask, scopedTaskIDs, scopedHashes, delHashes := fetchBootstrap("?project=" + projectID)
+	if pid != projectID || gotTask != taskIDs[0] {
+		t.Fatalf("default task must resolve to %q, got project=%q task=%q", taskIDs[0], pid, gotTask)
+	}
+	for _, id := range scopedTaskIDs {
+		if id != gotTask {
+			t.Fatalf("scoped_artifacts contains another task %q when resolved task is %q", id, gotTask)
+		}
+	}
+	if len(scopedHashes) != 1 || scopedHashes[0] != hashes[taskIDs[0]] {
+		t.Fatalf("scoped_artifacts hashes = %v, want only %s", scopedHashes, hashes[taskIDs[0]])
+	}
+	if len(delHashes) != 1 || delHashes[0] != hashes[taskIDs[0]] {
+		t.Fatalf("deliverables hashes = %v, want only %s (never %s)", delHashes, hashes[taskIDs[0]], hashes[taskIDs[1]])
+	}
+
+	// 2. Explicit second task: deliverables and scoped artifacts strictly bound to that task.
+	_, gotTask2, scopedTaskIDs2, _, delHashes2 := fetchBootstrap("?project=" + projectID + "&task=" + taskIDs[1])
+	if gotTask2 != taskIDs[1] {
+		t.Fatalf("explicit task_id = %q, want %q", gotTask2, taskIDs[1])
+	}
+	for _, id := range scopedTaskIDs2 {
+		if id != taskIDs[1] {
+			t.Fatalf("explicit task scoped_artifacts leaked %q", id)
+		}
+	}
+	if len(delHashes2) != 1 || delHashes2[0] != hashes[taskIDs[1]] {
+		t.Fatalf("explicit task deliverables hashes = %v, want only %s", delHashes2, hashes[taskIDs[1]])
 	}
 }

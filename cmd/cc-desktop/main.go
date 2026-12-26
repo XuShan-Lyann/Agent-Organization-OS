@@ -101,6 +101,7 @@ type desktopApp struct {
 	vault      SecretVault
 	httpClient *http.Client
 
+	profileSaveMu      sync.Mutex
 	mu                 sync.Mutex
 	activeProfile      *Profile
 	watchedProjectID   string
@@ -333,6 +334,34 @@ func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func matchesADEProject(ide cc.IDEWorkspaceView, projectID, taskID string) bool {
+	if ide.ProtocolVersion != cc.ProtocolVersion || ide.SideEffects || ide.Project.ID != projectID ||
+		ide.WorkspaceID == "" || ide.Project.WorkspaceID != ide.WorkspaceID || ide.TaskID != taskID || ide.Graph.Tasks == nil {
+		return false
+	}
+	for _, task := range ide.Graph.Tasks {
+		if task.ProjectID != projectID || !validIDPattern.MatchString(task.ID) || task.Version < 1 {
+			return false
+		}
+	}
+	for _, ref := range ide.ScopedArtifacts {
+		if taskID != "" && ref.TaskID != taskID {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesADEArtifact(task cc.Task, artifacts []cc.ArtifactVersion) bool {
+	if len(artifacts) == 0 {
+		return artifacts != nil && task.ArtifactVersion == 0 && task.ArtifactHash == ""
+	}
+	latest := artifacts[len(artifacts)-1]
+	// A requested revision clears the current hash but retains version history.
+	return latest.Version == task.ArtifactVersion && latest.Version > 0 &&
+		(task.ArtifactHash == "" || latest.Hash == task.ArtifactHash)
+}
+
 func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) {
 	p, err := a.currentProfile()
 	if err != nil {
@@ -394,7 +423,7 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 	}
 
 	taskID := strings.TrimSpace(r.URL.Query().Get("task"))
-	if taskID != "" && !validIDPattern.MatchString(taskID) {
+	if taskID != "" && (projectID == "" || !validIDPattern.MatchString(taskID)) {
 		writeError(w, http.StatusBadRequest, "invalid task id")
 		return
 	}
@@ -405,24 +434,78 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if projectID != "" {
-		idePath := "/v1/projects/" + url.PathEscape(projectID) + "/ide-workspace"
+		// Never publish a task ID alongside an unscoped or partially loaded IDE.
+		// Decode the same redacted response that the renderer will receive.
+		load := func(path string, dst any) (json.RawMessage, bool) {
+			raw, status, err := a.callUpstream(r.Context(), p, http.MethodGet, path, nil, "")
+			if err != nil || status < 200 || status >= 300 {
+				writeError(w, http.StatusBadGateway, "cannot load the selected task context")
+				return nil, false
+			}
+			data := bytes.TrimSpace(scrubJSON(raw))
+			if len(data) == 0 || data[0] != '{' || json.Unmarshal(data, dst) != nil {
+				writeError(w, http.StatusBadGateway, "invalid task context response")
+				return nil, false
+			}
+			return data, true
+		}
+		base := "/v1/projects/" + url.PathEscape(projectID)
+		var selected cc.Task
+		for {
+			path := base + "/ide-workspace"
+			if taskID != "" {
+				path += "?task=" + url.QueryEscape(taskID)
+			}
+			var ide cc.IDEWorkspaceView
+			var ok bool
+			ideJSON, ok = load(path, &ide)
+			if !ok {
+				return
+			}
+			if !matchesADEProject(ide, projectID, taskID) {
+				writeError(w, http.StatusBadGateway, "inconsistent IDE workspace")
+				return
+			}
+			if taskID == "" && len(ide.Graph.Tasks) > 0 {
+				taskID = ide.Graph.Tasks[0].ID
+				continue // Resolve the default task once, then fetch its scoped IDE.
+			}
+			for _, task := range ide.Graph.Tasks {
+				if task.ID == taskID {
+					selected = task
+					break
+				}
+			}
+			break
+		}
 		if taskID != "" {
-			idePath += "?task=" + url.QueryEscape(taskID)
+			if selected.ID != taskID {
+				writeError(w, http.StatusBadGateway, "selected task missing from IDE workspace")
+				return
+			}
+			baseTask := base + "/tasks/" + url.PathEscape(taskID)
+			var facts cc.TaskFactModel
+			var ok bool
+			factsJSON, ok = load(baseTask+"/facts", &facts)
+			if !ok {
+				return
+			}
+			if facts.SideEffects || facts.ProjectID != projectID || facts.TaskID != taskID || facts.TaskVersion != selected.Version {
+				writeError(w, http.StatusConflict, "task facts changed or belong to another task")
+				return
+			}
+			var deliverables cc.Deliverables
+			deliverablesJSON, ok = load(baseTask+"/deliverables", &deliverables)
+			if !ok {
+				return
+			}
+			if !matchesADEArtifact(selected, deliverables.Artifacts) {
+				writeError(w, http.StatusConflict, "task deliverables changed or belong to another task")
+				return
+			}
 		}
-		if raw, st, iErr := a.callUpstream(r.Context(), p, http.MethodGet, idePath, nil, ""); iErr == nil && st >= 200 && st < 300 {
-			ideJSON = scrubJSON(raw)
-		}
-		if raw, st, aErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/projects/"+url.PathEscape(projectID)+"/attention?limit=25", nil, ""); aErr == nil && st >= 200 && st < 300 {
+		if raw, st, aErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/attention?limit=25", nil, ""); aErr == nil && st >= 200 && st < 300 {
 			attentionJSON = scrubJSON(raw)
-		}
-		if taskID != "" {
-			baseTask := "/v1/projects/" + url.PathEscape(projectID) + "/tasks/" + url.PathEscape(taskID)
-			if raw, st, fErr := a.callUpstream(r.Context(), p, http.MethodGet, baseTask+"/facts", nil, ""); fErr == nil && st >= 200 && st < 300 {
-				factsJSON = scrubJSON(raw)
-			}
-			if raw, st, dErr := a.callUpstream(r.Context(), p, http.MethodGet, baseTask+"/deliverables", nil, ""); dErr == nil && st >= 200 && st < 300 {
-				deliverablesJSON = scrubJSON(raw)
-			}
 		}
 	}
 
@@ -605,8 +688,35 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// A failed registration must not swap the active profile or overwrite a
+	// credential reference that the previous workspace is still using.
+	a.profileSaveMu.Lock()
+	defer a.profileSaveMu.Unlock()
+	secret := strings.TrimSpace(in.Secret)
+	if secret == "" {
+		secret, err = a.resolveAuth(p)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "profile credential unavailable")
+			return
+		}
+	}
+	regBody, err := json.Marshal(cc.RegisterDevice{ID: p.DeviceID, Label: p.DeviceLabel, Platform: cc.PlatformDesktop})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "invalid device registration")
+		return
+	}
+	respBytes, status, err := a.sendUpstream(r.Context(), p, http.MethodPost,
+		"/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/devices", regBody, "desk-reg-"+randomHex(12), secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSecrets(err.Error(), secret))
+		return
+	}
+	if status < 200 || status >= 300 {
+		writeError(w, status, fmt.Sprintf("device registration rejected (%d)", status))
+		return
+	}
 	if strings.TrimSpace(in.Secret) != "" {
-		if err := a.vault.Set(p.CredentialRef, strings.TrimSpace(in.Secret)); err != nil {
+		if err := a.vault.Set(p.CredentialRef, secret); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -625,26 +735,8 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 	a.seenOrder = nil
 	a.mu.Unlock()
 
-	regBody := cc.RegisterDevice{
-		ID:       p.DeviceID,
-		Label:    p.DeviceLabel,
-		Platform: cc.PlatformDesktop,
-	}
-	idemKey := "desk-reg-" + randomHex(12)
-	respBytes, status, err := a.callUpstream(r.Context(), p, http.MethodPost,
-		"/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/devices", regBody, idemKey)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, RedactSecrets(err.Error(), in.Secret))
-		return
-	}
-	if status < 200 || status >= 300 {
-		writeError(w, status, fmt.Sprintf("device registration rejected (%d)", status))
-		return
-	}
-
-	if p.DefaultProjectID != "" {
-		a.startStreamWatcher(p)
-	}
+	// An empty default project also clears the previous profile's watcher.
+	a.startStreamWatcher(p)
 
 	var dev cc.Device
 	_ = json.Unmarshal(respBytes, &dev)
@@ -904,6 +996,10 @@ func (a *desktopApp) callUpstreamRaw(ctx context.Context, p Profile, method, pat
 	if err != nil {
 		return nil, 0, err
 	}
+	return a.sendUpstream(ctx, p, method, path, rawBody, idemKey, secret)
+}
+
+func (a *desktopApp) sendUpstream(ctx context.Context, p Profile, method, path string, rawBody []byte, idemKey, secret string) ([]byte, int, error) {
 	var reader io.Reader
 	if len(rawBody) > 0 {
 		reader = bytes.NewReader(rawBody)

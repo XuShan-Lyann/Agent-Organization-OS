@@ -18,6 +18,9 @@
 - **OS-sealed credentials**: Uses Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows and permission-checked `0600` AES-256-GCM (`vault.key` + per-ref AAD) on POSIX. Non-secret `profiles.json` rejects raw tokens and `ccpat_` literals.
 - **Isolated app window**: Launches via Edge/Chrome/Chromium `--app=` mode with zero credentials in argv. Only strictly same-origin `/command-center` and `/command-center/app` URLs (without credential query params) are permitted.
 - **Read-only local Git & no local orchestration**: All Git commands run with `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `--no-ext-diff`, `--no-color`, and 5s timeout. Governed writes proxy 1-to-1 to `/v1/` with `Idempotency-Key` and optimistic `version`.
+- **Project and task selection**. Changing projects, tasks or profiles immediately clears the displayed task, facts and artifacts. The renderer ignores late responses and holds governed actions until the selected context has loaded. A failed refresh also invalidates an existing selection. A successful empty project can still receive project messages and new tasks. The action bar locks during submission and snapshots the project, task, task version, artifact version, hash and control lease before sending the request.
+- **Consistent bootstrap**. When the request omits a task, the host selects the first available task and refetches its scoped IDE. A scoped request failure returns an error. Both host and renderer check IDE project, task, graph membership, fact version, artifact references and the latest deliverable against the selected task. A revision can retain version history after its current hash has been cleared. Budget and attention remain optional. If a task changes during loading, refresh to get a consistent snapshot.
+- **Profile changes**. The host registers the device before replacing a stored credential or activating the new profile. Registration failure preserves the previous local profile and credential. Saving a profile without a default project clears the old watcher. The UI requires a fresh bootstrap before submitting further actions.
 
 ## Usage
 ```bash
@@ -27,8 +30,19 @@ go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-d
 
 ## Verification
 ```bash
+# Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
+# which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
+# The wrapper requires at least ten passes, zero failures and zero skips.
+# A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
+
+# Direct JS run (zero npm dependencies; parses real desktop.html in a mock DOM):
+node --test cmd/cc-desktop/desktop.test.mjs
+
 GOOS=linux GOARCH=amd64 go build ./cmd/cc-desktop
 GOOS=darwin GOARCH=arm64 go build ./cmd/cc-desktop
 GOOS=windows GOARCH=amd64 go build ./cmd/cc-desktop
 ```
+CI runs `go test ./cmd/cc-desktop -count=1 -timeout 2m` in `.github/workflows/sdk-conformance.yml` (after `actions/setup-node@v4`) and `go test ... -tags skipCi` in `.github/workflows/build.yml` without modifying workflow files.
+
+See the [v38 development and verification notes](../../docs/p0-fix-development-order.md) for the regression scenarios and remaining follow-up work.
