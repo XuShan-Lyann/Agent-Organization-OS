@@ -16,8 +16,11 @@ type preparedTaskSpecification struct {
 	verifierJSON string
 }
 
+// ValidTaskID shares the task creation rule with first-party client hosts.
+func ValidTaskID(id string) bool { return validID(id) }
+
 func prepareTaskSpecification(in NewTask) (preparedTaskSpecification, error) {
-	if !validID(in.ID) || !validText(in.Title, 300) || !validText(in.Objective, 4000) || !validText(in.Acceptance, 4000) || in.Budget <= 0 || in.MaxAttempts < 0 || in.MaxAttempts > MaxTaskAttempts || in.MaxRounds < 0 || in.MaxRounds > MaxTaskMessageRounds {
+	if !ValidTaskID(in.ID) || !validText(in.Title, 300) || !validText(in.Objective, 4000) || !validText(in.Acceptance, 4000) || in.Budget <= 0 || in.MaxAttempts < 0 || in.MaxAttempts > MaxTaskAttempts || in.MaxRounds < 0 || in.MaxRounds > MaxTaskMessageRounds {
 		return preparedTaskSpecification{}, ErrInvalid
 	}
 	gates, depIDs, err := normalizeTaskDependencies(in.ID, in.Dependencies, in.DependencyGates)

@@ -28,6 +28,7 @@
     loadingContext: false,
     savingProfile: false,
     actionInFlight: false,
+    taskAttempt: null,
     contextEpoch: 0,
     adeRequestSeq: 0,
     loadedProjectId: "",
@@ -130,6 +131,8 @@
     state.taskId = taskId || "";
     state.loadingContext = true;
     state.actionInFlight = false;
+    state.taskAttempt = null;
+    el("task-submit").disabled = false;
     clearLoadedContext();
     if (clearProjectList) state.projects = [];
     if (state.projectId !== previousProject) state.recentEvents = [];
@@ -1051,6 +1054,7 @@
 
   el("task-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.taskAttempt?.pending) return;
     if (!hasLoadedProject()) {
       setStatus(state.loadingContext ? "当前项目上下文正在加载，请稍候。" : "请先选择项目。");
       return;
@@ -1058,19 +1062,31 @@
     const epoch = state.contextEpoch;
     const targetProject = state.projectId;
     const raw = Object.fromEntries(new FormData(e.target).entries());
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(raw.id || "") || raw.id === "." || raw.id === "..") {
+      setStatus("请输入合法的任务 ID，格式见输入框下方说明。");
+      e.target.elements.namedItem("id")?.focus?.();
+      return;
+    }
     const deps = (raw.dependencies || "").split(",").map((s) => s.trim()).filter(Boolean);
     const taskBody = {
+      id: raw.id,
       title: raw.title.trim(),
       objective: raw.objective.trim(),
       acceptance: raw.acceptance.trim(),
       budget: Number(raw.budget) || 100,
     };
-    if (raw.id?.trim()) taskBody.id = raw.id.trim();
     if (deps.length) taskBody.dependencies = deps;
+    const signature = JSON.stringify([targetProject, taskBody]);
+    if (state.taskAttempt?.signature !== signature) {
+      state.taskAttempt = { signature, key: makeIdemKey("desk-task") };
+    }
+    const attempt = state.taskAttempt;
+    attempt.pending = true;
+    el("task-submit").disabled = true;
     try {
       await apiPost("/api/tasks/create", {
         project_id: targetProject,
-        idempotency_key: makeIdemKey("desk-task"),
+        idempotency_key: attempt.key,
         task: taskBody,
       });
       if (epoch !== state.contextEpoch) return;
@@ -1079,7 +1095,12 @@
       setStatus("已创建受控任务。");
       await refreshADE();
     } catch (err) {
-      setStatus(`创建失败：${err.message}`);
+      if (epoch === state.contextEpoch) setStatus(`创建失败：${err.message}`);
+    } finally {
+      if (epoch === state.contextEpoch) {
+        attempt.pending = false;
+        el("task-submit").disabled = false;
+      }
     }
   });
 

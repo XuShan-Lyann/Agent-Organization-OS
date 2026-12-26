@@ -103,3 +103,9 @@ go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd
 交接前先等旧执行退出，或由操作员用 `ccctl execution-cancel` 显式停止执行。若 `termination_unconfirmed=true`，用新 `--key` 再确认。待退出后刷新任务版本与控制租约，再发起交接。HTTP 409 保留 `execution_busy` 并返回操作提示，CLI 将未确认提醒写入 stderr，Web 显示相同步骤。交接本身不会暗中终止旧进程。
 
 **验收**　`TestHarnessHandoffWaitsForExplicitProcessExit` 验证真实子进程退出前不转交、确认后同键重试只写一次。`TestExecutionCancelCLIWarnsBeforeUnconfirmedHandoff` 检查 JSON 输出与提示分离，`TestTaskExecutionIdleGate` 拒绝状态与退出标志矛盾的执行。
+
+### P1-3 桌面创建任务
+
+任务 ID 必填。允许 1–100 个英文字母、数字、点、下划线或连字符，排除单独的 `.` 和 `..`。桌面宿主与核心共用 `ValidTaskID`。页面拦截无效输入和连续提交，同一上下文中原样重试复用幂等键。
+
+**验收**　`TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 验证非法 ID 及同键双提交。`TestDesktopJSContextIsolationAndRaceRegression` 覆盖空 ID 零请求、连续点击和超时后重试。

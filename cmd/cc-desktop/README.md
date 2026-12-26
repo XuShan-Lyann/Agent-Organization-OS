@@ -22,6 +22,8 @@
 - **Consistent bootstrap**. When the request omits a task, the host selects the first available task and refetches its scoped IDE. A scoped request failure returns an error. Both host and renderer check IDE project, task, graph membership, fact version, artifact references and the latest deliverable against the selected task. A revision can retain version history after its current hash has been cleared. Budget and attention remain optional. If a task changes during loading, refresh to get a consistent snapshot.
 - **Profile changes**. The host registers the device before replacing a stored credential or activating the new profile. Registration failure preserves the previous local profile and credential. Saving a profile without a default project clears the old watcher. The UI requires a fresh bootstrap before submitting further actions.
 
+- **Task creation**. Supply a task ID of 1–100 ASCII letters, digits, underscores, dots or hyphens. The names `.` and `..` are reserved. Retrying an unchanged submission in the same context reuses its idempotency key.
+
 ## Usage
 ```bash
 go run ./cmd/cc-desktop doctor -config-dir ~/.openagent-desktop
@@ -32,7 +34,7 @@ go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-d
 ```bash
 # Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
 # which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
-# The wrapper requires at least ten passes, zero failures and zero skips.
+# The wrapper requires at least 11 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
 

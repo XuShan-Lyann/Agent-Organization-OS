@@ -641,6 +641,13 @@ func (a *desktopApp) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "project_id, idempotency_key, and task are required")
 		return
 	}
+	var task struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(in.Task, &task) != nil || !cc.ValidTaskID(task.ID) {
+		writeError(w, http.StatusBadRequest, "task.id must contain 1-100 letters (A-Z, a-z), digits, dots, underscores or hyphens and cannot be . or ..")
+		return
+	}
 	p, err := a.currentProfile()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

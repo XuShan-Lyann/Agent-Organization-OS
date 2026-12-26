@@ -387,6 +387,24 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 	}); wOwnerSave.Code != http.StatusOK {
 		t.Fatalf("owner POST /api/profile = %d %s", wOwnerSave.Code, wOwnerSave.Body.String())
 	}
+	newTask := cc.NewTask{Title: "Desktop task", Objective: "Check ID", Acceptance: "Created once", Budget: 1}
+	create := func() *httptest.ResponseRecorder {
+		return ownerPost("/api/tasks/create", map[string]any{"project_id": projectID, "idempotency_key": "desk-new-task", "task": newTask})
+	}
+	for _, id := range []string{"", ".", "..", "a:b", "bad id", strings.Repeat("z", 101)} {
+		newTask.ID = id
+		if w := create(); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "task.id") {
+			t.Errorf("invalid ID %q did not produce a local task.id error (status %d)", id, w.Code)
+		}
+	}
+	newTask.ID = "Task-1.a_b"
+	for i := 0; i < 2; i++ {
+		w := create()
+		var got cc.Task
+		if w.Code < 200 || w.Code >= 300 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != newTask.ID || got.Version != 1 {
+			t.Fatalf("create replay %d status=%d", i, w.Code)
+		}
+	}
 	wMsg := ownerPost("/api/messages/send", map[string]any{
 		"project_id":      projectID,
 		"task_id":         taskID,
@@ -673,7 +691,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 10 || failCount != 0 || skipCount != 0 {
+	if passCount < 11 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }

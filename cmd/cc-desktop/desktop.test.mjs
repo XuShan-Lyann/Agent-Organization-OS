@@ -531,6 +531,42 @@ async function createHarness(routeHandlers = []) {
   };
 }
 
+test("task creation requires a valid ID and retries the same draft with one key", async () => {
+  const pending = deferred();
+  let attempt = 0;
+  const h = await createHarness([
+    { when: (r) => r.path === "/api/ade/bootstrap", respond: () => bootstrapPayload({ projectId: "alpha" }) },
+    { when: (r) => r.path === "/api/tasks/create", respond: () => ++attempt === 1 ? pending.promise : { id: "Task-1.a_b" } },
+  ]);
+  await h.boot();
+  const form = h.$("task-form");
+  const id = form.elements.namedItem("id");
+  const posts = () => h.calls.filter((r) => r.path === "/api/tasks/create");
+  for (const field of ["title", "objective", "acceptance"]) form.elements.namedItem(field).value = "fixture";
+  for (const value of ["", "  ", ".", "..", "bad id", "a:b", "bad/part", "x".repeat(101)]) {
+    id.value = value;
+    h.fire(form, "submit");
+    await h.settle();
+    assert.equal(posts().length, 0, `invalid task ID ${value}`);
+  }
+  assert.equal(id.hasAttribute("required"), true);
+  id.value = "Task-1.a_b";
+  h.fire(form, "submit");
+  h.fire(form, "submit");
+  await h.settle();
+  assert.equal(posts().length, 1);
+  assert.equal(posts()[0].body.task.id, id.value);
+  pending.resolve({ status: 503, data: { error: "synthetic timeout" } });
+  await h.settle();
+  assert.equal(id.value, "Task-1.a_b");
+  h.fire(form, "submit");
+  await h.settle();
+  assert.equal(posts().length, 2);
+  assert.ok(posts()[0].body.idempotency_key);
+  assert.equal(posts()[1].body.idempotency_key, posts()[0].body.idempotency_key);
+  assert.equal(id.value, "");
+});
+
 test("same-project refresh failure invalidates the old snapshot until a successful reload", async () => {
   const good = bootstrapPayload({
     projectId: "alpha", taskId: "work", tasks: [makeTask("work", 3)],

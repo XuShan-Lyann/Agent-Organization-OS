@@ -240,7 +240,10 @@
         <button type="button" class="icon-btn" data-close-modal="task-modal" aria-label="关闭">✕</button>
       </div>
       <form id="task-form" class="form-grid">
-        <label>Task ID（可选） <input name="id" placeholder="auto"></label>
+        <label class="span-2">Task ID（必填）
+          <input name="id" required maxlength="100" placeholder="例如 task-01" aria-describedby="task-id-help">
+          <small id="task-id-help">1–100 个英文字母、数字、点、下划线或连字符，不能单独使用 . 或 ..</small>
+        </label>
         <label>Budget <input name="budget" type="number" min="1" value="100" required></label>
         <label class="span-2">Title <input name="title" required placeholder="例如：核查桌面端 Diff 脱敏边界"></label>
         <label class="span-2">Objective <input name="objective" required placeholder="明确的目标描述"></label>
@@ -248,7 +251,7 @@
         <label class="span-2">Dependencies（逗号分隔） <input name="dependencies" placeholder="task-1, task-2"></label>
         <div class="modal-actions span-2">
           <button type="button" class="btn-compact" data-close-modal="task-modal">取消</button>
-          <button type="submit" class="btn-compact btn-primary">创建任务</button>
+          <button type="submit" id="task-submit" class="btn-compact btn-primary">创建任务</button>
         </div>
       </form>
     </div>
