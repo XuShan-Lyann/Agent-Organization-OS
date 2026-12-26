@@ -1,3 +1,6 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Generates two deterministic PNG icons without extra dependencies.
 // The centered branch motif fits the maskable safe circle; its background
 // fills the entire canvas so the OS can crop it into any mask shape.

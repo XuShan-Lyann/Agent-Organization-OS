@@ -1,10 +1,20 @@
+// Copyright 2026 The OpenAgent Authors. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync, realpathSync} from "node:fs";
+import {createRequire} from "node:module";
+import {resolve} from "node:path";
 import test from "node:test";
+import {fileURLToPath} from "node:url";
 import {runInNewContext} from "node:vm";
-import React from "react";
-import {renderToStaticMarkup} from "react-dom/server";
 import {createServer} from "vite";
+
+const canonicalWebRoot = realpathSync.native(fileURLToPath(new URL("..", import.meta.url)));
+const canonicalRequire = createRequire(resolve(canonicalWebRoot, "package.json"));
+const React = canonicalRequire("react");
+const {renderToStaticMarkup} = canonicalRequire("react-dom/server");
+const createSSRServer = () => createServer({root: canonicalWebRoot, server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
 import {commandCenterAppPath, commandCenterManifest, commandCenterAppPresentation, commandCenterLaunchURL, commandCenterInstallPrompt, createInstallPromptController, isCommandCenterAppPath, isStandaloneDisplay, registerCommandCenterInstallEvents, syncCommandCenterAppMetadata} from "../src/lib/command-center-app.ts";
 
 test("app path and shared address are fixed and contain no session or project data", () => {
@@ -129,7 +139,7 @@ const tagAttribute = (markup, name) => markup?.match(new RegExp(`\\b${name}="([^
 const booleanDisabled = /\sdisabled(?:=""|(?=[\s>]))/;
 
 test("PWA shell keeps the browser install action focusable through a single offer and announces its outcome", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {CommandCenterAppShell} = await server.ssrLoadModule("/src/lib/command-center-app-shell.tsx");
     const render = (props) => renderToStaticMarkup(React.createElement(CommandCenterAppShell, {...fixtureShellProps, ...props}, React.createElement("main", null, React.createElement("h1", null, "Command Center"))));
@@ -156,7 +166,7 @@ test("PWA shell keeps the browser install action focusable through a single offe
 });
 
 test("PWA shell discloses a labeled read-only address and exposes persistent network and copy status regions", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {CommandCenterAppShell} = await server.ssrLoadModule("/src/lib/command-center-app-shell.tsx");
     const render = (online) => renderToStaticMarkup(React.createElement(CommandCenterAppShell, {...fixtureShellProps, online}, React.createElement("main", null, React.createElement("h1", null, "Command Center"))));

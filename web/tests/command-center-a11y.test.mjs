@@ -2,18 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync, realpathSync} from "node:fs";
+import {createRequire} from "node:module";
+import {resolve} from "node:path";
 import test from "node:test";
-import React from "react";
-import {renderToStaticMarkup} from "react-dom/server";
+import {fileURLToPath} from "node:url";
 import {createServer} from "vite";
+
+// Canonicalize the Vite root and CJS React/ReactDOM resolutions to native path
+// casing (e.g. C:\ vs c:\ on Windows) so SSR-loaded modules share one React
+// instance even when tests start from a lowercase drive-letter cwd.
+const canonicalWebRoot = realpathSync.native(fileURLToPath(new URL("..", import.meta.url)));
+const canonicalRequire = createRequire(resolve(canonicalWebRoot, "package.json"));
+const React = canonicalRequire("react");
+const {renderToStaticMarkup} = canonicalRequire("react-dom/server");
+const createSSRServer = () => createServer({root: canonicalWebRoot, server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
 
 function collectMatches(text, regex) {
   return [...text.matchAll(regex)];
 }
 
 test("CommandCenterPage renders valid landmarks, heading hierarchy, ARIA tabs, and labeled controls", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   let html = "";
   try {
     const mod = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
@@ -70,7 +80,7 @@ test("CommandCenterPage renders valid landmarks, heading hierarchy, ARIA tabs, a
 });
 
 test("Compact task navigation exposes the current detail title and a named task-list focus fallback", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {default: Page} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const html = renderToStaticMarkup(React.createElement(Page));
@@ -96,7 +106,7 @@ test("Compact task navigation exposes the current detail title and a named task-
 });
 
 test("Task-list return focus prefers the visible selected card and falls back when the card is filtered out", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {taskGraphReturnTarget} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const visible = {disabled: false, getClientRects: () => [{height: 64}]};
@@ -191,7 +201,7 @@ test("Attention focus is one-shot, generation-bound and targets only the request
 });
 
 test("Unavailable attention destination names the task graph and renders no unrelated task details", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {Dashboard} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const {demoProject, demoWorkspace, demoSnapshot} = await server.ssrLoadModule("/src/lib/command-center-demo.ts");
@@ -316,7 +326,7 @@ test("Notification focus and description remain bound to the exact project and g
 });
 
 test("Notification destination region describes the confirmed project or an unavailable notice without substitute content", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {ProjectWorkspaceRegion} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const navigation = {revision: 3, workspaceID: "workspace-a", projectID: "target", status: "found", focusPending: true};
@@ -401,7 +411,7 @@ test("Phase 5 panels expose semantic headings, decorative icons, and announced l
 });
 
 test("Attention counters reflect only successful results from the current query", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {attentionViewForQuery, AttentionCountBadges} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const key = "synthetic-current";
@@ -549,7 +559,7 @@ test("Delivery project focus delegates only confirmed task routes to the fresh t
 });
 
 test("Delivery task buttons are named, available only for populated reads, and independent of acknowledgement", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {DeviceDeliveryResult} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const phone = fixtureDevice("synthetic-phone", "Fixture phone");
@@ -596,7 +606,7 @@ test("Device panel opens structured delivery pointers through fresh catalogs and
 });
 
 test("Device read views bind inventory and delivery results to the active query generation", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {deviceViewsForQuery} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const phone = fixtureDevice("synthetic-phone", "Fixture phone");
@@ -660,7 +670,7 @@ test("Device read views bind inventory and delivery results to the active query 
 });
 
 test("Device inventory and delivery feedback distinguish pending, error, empty and populated results", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {DeviceInventoryResult, DeviceDeliveryResult} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const phone = fixtureDevice("synthetic-phone", "Fixture phone");
@@ -748,7 +758,7 @@ test("Device panel consumes only query-scoped read states and refreshes the appr
 });
 
 test("Replay view only presents settled results belonging to the current query", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {replayViewForQuery} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const success = {queryKey: "fixture-query-1", status: "success", data: {through: 6, frames: []}};
@@ -782,7 +792,7 @@ test("Replay cursor feedback is associated with the input and invalid queries hi
 });
 
 test("Observability results distinguish loading, failure, empty success, and populated success", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {ObservabilityResult} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     const render = (state, empty) => renderToStaticMarkup(React.createElement(ObservabilityResult, {
@@ -833,7 +843,7 @@ test("Observability tracks independent requests and keeps reload pending until b
 });
 
 test("responsive fixture serves populated Phase 5 records through the real client and stays read-only", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   const originalFetch = globalThis.fetch;
   try {
     const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
@@ -887,7 +897,7 @@ test("responsive fixture serves populated Phase 5 records through the real clien
 });
 
 test("responsive fixture serves populated Phase 7 governance, team matrix, and IDE workspace records and stays read-only", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   const originalFetch = globalThis.fetch;
   try {
     const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
@@ -933,7 +943,7 @@ test("responsive fixture serves populated Phase 7 governance, team matrix, and I
 });
 
 test("Opt-in attention fixture exposes an unavailable pointer without inventing a task record", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   const originalFetch = globalThis.fetch;
   try {
     const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
@@ -956,7 +966,7 @@ test("Opt-in attention fixture exposes an unavailable pointer without inventing 
 });
 
 test("Opt-in notification fixture exposes an unavailable project pointer without inventing a catalog entry", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   const originalFetch = globalThis.fetch;
   try {
     const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
@@ -978,7 +988,7 @@ test("Opt-in notification fixture exposes an unavailable project pointer without
 });
 
 test("Opt-in delivery fixture exposes an unavailable task pointer without inventing task records or writes", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   const originalFetch = globalThis.fetch;
   try {
     const {createReadOnlyFixtureFetch} = await server.ssrLoadModule("/tests/command-center-responsive-fixture.ts");
@@ -1060,7 +1070,7 @@ test("Governance and notification panels hide decorative icons and announce load
 });
 
 test("TokenPanel binds MCP audit results and JSON exports to the loaded filter with polite loading announcements", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {tokenAuditViewForQuery} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
     assert.equal(typeof tokenAuditViewForQuery, "function", "missing tokenAuditViewForQuery");
@@ -1166,7 +1176,7 @@ test("TeamMatrixPanel exposes semantic headings, decorative icon, live status, n
 });
 
 test("IDEWorkbenchPanel and Task details surface accessible warnings for unconfirmed execution termination", async () => {
-  const server = await createServer({server: {middlewareMode: true}, appType: "custom", logLevel: "silent"});
+  const server = await createSSRServer();
   try {
     const {IDEWorkbenchPanel} = await server.ssrLoadModule("/src/lib/command-center-ide-workbench.tsx");
     const {Dashboard} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
