@@ -1335,7 +1335,16 @@ Windows amd64，Go 1.26.12，Node v24.20.0。仅变更 `cmd/cc-desktop`（零新
 - `go test -vet=... ./cmd/cc-desktop ./clients/conformance -tags skipCi -count=1 -timeout 120s`：`clients/conformance` PASS（0.389s）；修复测试符号后 `go test -vet=... ./cmd/cc-desktop -tags skipCi -count=1 -timeout 120s` PASS（14.577s）。
 - `go test -v ./cmd/cc-desktop -count=1 -timeout 120s`：PASS（14.554s，含 `TestDesktopTaskGroupChatStructuredMessagesAndReadState` 与要求 ≥16 PASS 的 `TestDesktopJSContextIsolationAndRaceRegression`）；`go test ./clients/conformance -count=1 -timeout 120s` PASS（4.250s）。
 - 三平台交叉编译（`linux/amd64`、`darwin/arm64`、`windows/amd64`）：均通过；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**；`gofmt -l cmd/cc-desktop` 无输出。
-- 未验证：真实厂商 CLI/Agent 并发发言体验、Web 端群聊改造（本期仅桌面端）、跨 OS 实机图形窗口与屏幕阅读器、远程 CI。
+- 未验证：真实厂商 CLI/Agent 并发发言体验、Web 端群聊页面（本期仅桌面端）、跨 OS 实机图形窗口与屏幕阅读器、远程 CI。
+
+### 3.90 验收器并发幂等与执行未结束栅栏回归（2026-12-27）
+
+Windows amd64，Go 1.26.12，零 schema 变更（v38），零新增依赖（`git diff -- go.mod go.sum` 为空）。
+
+- 定向非竞态：`go test -v ./internal/commandcenter -run "^(TestVerifier|TestDisableAdapterStopsInFlightVerifierCheck|TestQueuedAdapterSlotDoesNotBlockDatabase|TestSubmitResultBlockedWhileExecutionRunning|TestReviewAndRequestRevisionFenceUnconfirmedExecutions|TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands)" -count=1 -timeout 3m`：**14/14 PASS**（32.553s）。
+- 定向 `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：同上 regex **14/14 PASS**（59.707s，无 `DATA RACE`）。
+- CI 等价全包回归：`go test "-vet=composites,copylocks,lostcancel,nilfunc,printf,shift,structtag,unmarshal" ./internal/commandcenter ./routers ./cmd/cc-desktop -tags skipCi -count=1 -timeout 5m`：`internal/commandcenter` PASS（237.486s）、`routers` PASS（10.296s）、`cmd/cc-desktop` PASS（14.333s）。
+- 未验证：多进程共享数据库场景下的跨进程等待合并（当前进程内合并，跨进程看到持久化占位将 fail-closed 返回 `409 conflict` 不重复执行外部程序）、真实生产 SSH/容器验收器与远程 CI。
 
 ## 4. 仍属集成层的测试
 

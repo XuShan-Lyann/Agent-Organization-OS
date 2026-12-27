@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -206,6 +207,113 @@ func validateVerifierAdapter(ctx context.Context, tx *sql.Tx, p Principal, works
 	return nil
 }
 
+type pendingVerificationReceipt struct {
+	PendingVerificationID string `json:"pending_verification_id,omitempty"`
+}
+
+func decodeVerificationCommandReceipt(storedHash, fingerprint, response string) (VerificationRecord, string, error) {
+	if storedHash != fingerprint {
+		return VerificationRecord{}, "", ErrConflict
+	}
+	var pending pendingVerificationReceipt
+	if err := json.Unmarshal([]byte(response), &pending); err == nil && pending.PendingVerificationID != "" {
+		return VerificationRecord{}, pending.PendingVerificationID, nil
+	}
+	var rec VerificationRecord
+	if err := json.Unmarshal([]byte(response), &rec); err != nil {
+		return VerificationRecord{}, "", err
+	}
+	if rec.ID == "" || rec.Sequence <= 0 {
+		return VerificationRecord{}, "", ErrConflict
+	}
+	return rec, "", nil
+}
+
+func (s *Store) registerInFlightVerification(verifID string) func() {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	if s.verifying == nil {
+		s.verifying = make(map[string]chan struct{})
+	}
+	s.verifying[verifID] = ch
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.verifying[verifID] == ch {
+				delete(s.verifying, verifID)
+			}
+			s.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+func (s *Store) lookupInFlightVerification(verifID string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.verifying[verifID]
+}
+
+// readOrWaitVerificationReceipt checks cc_command for an existing verification
+// receipt or an in-flight pending reservation while re-checking current access.
+// Finalized records are returned only after re-authorizing in a fresh
+// transaction; interrupted or crashed pending reservations fail closed with
+// ErrConflict so external adapter checks never auto-replay on the same key.
+func (s *Store) readOrWaitVerificationReceipt(ctx context.Context, p Principal, project, key, fingerprint string) (VerificationRecord, bool, error) {
+	readOnce := func() (VerificationRecord, string, bool, error) {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return VerificationRecord{}, "", false, err
+		}
+		defer tx.Rollback()
+		if _, _, err := requireProjectVerifier(ctx, tx, p, project); err != nil {
+			return VerificationRecord{}, "", false, err
+		}
+		if err := requireProjectOpen(ctx, tx, p, project); err != nil {
+			return VerificationRecord{}, "", false, err
+		}
+		var storedHash, response string
+		err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
+		if errors.Is(err, sql.ErrNoRows) {
+			return VerificationRecord{}, "", false, nil
+		}
+		if err != nil {
+			return VerificationRecord{}, "", false, err
+		}
+		rec, pendingID, err := decodeVerificationCommandReceipt(storedHash, fingerprint, response)
+		if err != nil {
+			return VerificationRecord{}, "", false, err
+		}
+		return rec, pendingID, true, nil
+	}
+	rec, pendingID, found, err := readOnce()
+	if err != nil || !found {
+		return VerificationRecord{}, false, err
+	}
+	if pendingID == "" {
+		return rec, true, nil
+	}
+	if waitCh := s.lookupInFlightVerification(pendingID); waitCh != nil {
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return VerificationRecord{}, false, ctx.Err()
+		case <-s.done:
+			return VerificationRecord{}, false, ErrConflict
+		}
+	}
+	rec2, pendingID2, found2, err2 := readOnce()
+	if err2 != nil {
+		return VerificationRecord{}, false, err2
+	}
+	if !found2 || pendingID2 != "" {
+		return VerificationRecord{}, false, ErrConflict
+	}
+	return rec2, true, nil
+}
+
 // verifierAdapterCheckTarget resolves the adapter used by an AdapterCheck in
 // a short transaction. It lets VerifyTask acquire the queue slot before any
 // transaction holds the single SQLite connection.
@@ -257,22 +365,31 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		return VerificationRecord{}, err
 	}
 
+	if stored, ok, err := s.readOrWaitVerificationReceipt(ctx, p, project, key, fingerprint); err != nil {
+		return VerificationRecord{}, err
+	} else if ok {
+		return stored, nil
+	}
+
 	// Phase 1: check authorization, idempotent replay, task/artifact state and
 	// deterministic rule checks inside a short transaction. If an adapter check
-	// is required and rules passed, acquire its concurrency slot and exit the
-	// transaction before running the adapter (never holding the SQLite pool).
+	// is required and rules passed, persist an in-flight cc_command reservation
+	// and acquire the subscription slot before committing and exiting the
+	// transaction (never holding the SQLite pool while the adapter runs).
 	type precheck struct {
-		replayed    bool
-		stored      VerificationRecord
-		workspace   string
-		spec        *VerifierSpec
-		checks      []VerificationCheckResult
-		rulesPassed bool
-		adapter     Adapter
-		plan        adapterPlan
-		release     func()
-		runID       string
-		timeout     time.Duration
+		replayed       bool
+		waitPendingID  string
+		stored         VerificationRecord
+		workspace      string
+		spec           *VerifierSpec
+		checks         []VerificationCheckResult
+		rulesPassed    bool
+		adapter        Adapter
+		plan           adapterPlan
+		release        func()
+		finishInFlight func()
+		runID          string
+		timeout        time.Duration
 	}
 
 	// A bounded adapter queue wait must not hold the single SQLite connection.
@@ -293,6 +410,13 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 			adapterRelease, err = s.acquireAdapterSlot(ctx, p.TenantID, preWorkspace, preAdapterID, preLimit, preDepth)
 		}
 		if err != nil {
+			if errors.Is(err, ErrBusy) {
+				if stored, ok, rErr := s.readOrWaitVerificationReceipt(ctx, p, project, key, fingerprint); rErr != nil {
+					return VerificationRecord{}, rErr
+				} else if ok {
+					return stored, nil
+				}
+			}
 			return VerificationRecord{}, err
 		}
 	}
@@ -303,6 +427,8 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	}()
 
 	prep, err := func() (precheck, error) {
+		var phase1Locks localTerminationLocks
+		defer phase1Locks.close()
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return precheck{}, err
@@ -318,12 +444,12 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		var storedHash, response string
 		err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
 		if err == nil {
-			if storedHash != fingerprint {
-				return precheck{}, ErrConflict
+			rec, pendingID, decErr := decodeVerificationCommandReceipt(storedHash, fingerprint, response)
+			if decErr != nil {
+				return precheck{}, decErr
 			}
-			var rec VerificationRecord
-			if err := json.Unmarshal([]byte(response), &rec); err != nil {
-				return precheck{}, err
+			if pendingID != "" {
+				return precheck{waitPendingID: pendingID}, nil
 			}
 			return precheck{replayed: true, stored: rec}, nil
 		}
@@ -355,6 +481,12 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 			rulesPassed: rulesPassed,
 		}
 		if spec.AdapterCheck != nil && rulesPassed {
+			if err := s.stageLocalTerminations(ctx, tx, &phase1Locks, p.TenantID, project, id); err != nil {
+				return precheck{}, err
+			}
+			if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
+				return precheck{}, err
+			}
 			adapter, err := readAdapter(ctx, tx, p, workspace, spec.AdapterCheck.AdapterID)
 			if err != nil {
 				return precheck{}, err
@@ -409,15 +541,27 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 					return precheck{}, err
 				}
 			}
-			if err := tx.Commit(); err != nil {
+			pendingBytes, err := json.Marshal(pendingVerificationReceipt{PendingVerificationID: verifID})
+			if err != nil {
 				return precheck{}, err
 			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO cc_command(tenant_id, actor_id, actor_kind, idempotency_key, fingerprint, response) VALUES(?,?,?,?,?,?)`,
+				p.TenantID, p.ActorID, p.Kind, key, fingerprint, string(pendingBytes)); err != nil {
+				return precheck{}, err
+			}
+			finishInFlight := s.registerInFlightVerification(verifID)
+			if err := tx.Commit(); err != nil {
+				finishInFlight()
+				return precheck{}, err
+			}
+			phase1Locks.committed = true
 			out.adapter = adapter
 			out.plan = plan
 			out.release = func() {
 				adapterRelease()
 				subRelease()
 			}
+			out.finishInFlight = finishInFlight
 			subHandoff = true
 			out.runID = verifID
 		}
@@ -428,6 +572,26 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	}
 	if prep.replayed {
 		return prep.stored, nil
+	}
+	if prep.waitPendingID != "" {
+		// Release any acquired adapter slot before waiting on the in-flight run.
+		if adapterRelease != nil {
+			adapterRelease()
+			adapterRelease = nil
+		}
+		stored, ok, wErr := s.readOrWaitVerificationReceipt(ctx, p, project, key, fingerprint)
+		if wErr != nil {
+			return VerificationRecord{}, wErr
+		}
+		if !ok {
+			return VerificationRecord{}, ErrConflict
+		}
+		return stored, nil
+	}
+	// Register finishInFlight before release so LIFO defers free adapter and
+	// subscription slots before waking coalesced same-key waiters.
+	if prep.finishInFlight != nil {
+		defer prep.finishInFlight()
 	}
 	if prep.release != nil {
 		handoff = true
@@ -442,7 +606,7 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		timeout, maxOutput := verifierBounds(prep.spec.AdapterCheck)
 		timeout = min(timeout, prep.timeout)
 		scope := SecretScope{TenantID: p.TenantID, WorkspaceID: prep.workspace, ActorID: p.ActorID}
-		outcome = s.runVerifierPlan(ctx, scope, "verify-"+prep.runID, prep.plan, prep.spec.AdapterCheck.AdapterID, prep.spec.AdapterCheck.Argv, timeout, maxOutput)
+		outcome = s.runVerifierPlan(context.WithoutCancel(ctx), scope, "verify-"+prep.runID, prep.plan, prep.spec.AdapterCheck.AdapterID, prep.spec.AdapterCheck.Argv, timeout, maxOutput)
 		hasOutcome = true
 		// A completed adapter check consumed its subscription even if the
 		// subsequent verification commit is rejected (e.g. stale artifact).
@@ -489,33 +653,60 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	}
 
 	// Phase 2: commit the immutable verification record, event and receipt.
-	tx, err := s.db.BeginTx(ctx, nil)
+	phase2Ctx := ctx
+	if prep.runID != "" {
+		var cancelCommit context.CancelFunc
+		phase2Ctx, cancelCommit = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelCommit()
+	}
+	var phase2Locks localTerminationLocks
+	defer phase2Locks.close()
+	tx, err := s.db.BeginTx(phase2Ctx, nil)
 	if err != nil {
 		return VerificationRecord{}, err
 	}
 	defer tx.Rollback()
-	if _, _, err := requireProjectVerifier(ctx, tx, p, project); err != nil {
+	if _, _, err := requireProjectVerifier(phase2Ctx, tx, p, project); err != nil {
 		return VerificationRecord{}, err
 	}
-	if err := requireProjectOpen(ctx, tx, p, project); err != nil {
+	if err := requireProjectOpen(phase2Ctx, tx, p, project); err != nil {
 		return VerificationRecord{}, err
 	}
 	var storedHash, response string
-	err = tx.QueryRowContext(ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
-	if err == nil {
-		if storedHash != fingerprint {
-			return VerificationRecord{}, ErrConflict
-		}
-		var rec VerificationRecord
-		if err := json.Unmarshal([]byte(response), &rec); err != nil {
+	err = tx.QueryRowContext(phase2Ctx, `SELECT fingerprint, response FROM cc_command WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=?`, p.TenantID, p.ActorID, p.Kind, key).Scan(&storedHash, &response)
+	if prep.runID != "" {
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return VerificationRecord{}, ErrConflict
+			}
 			return VerificationRecord{}, err
 		}
+		_, pendingID, decErr := decodeVerificationCommandReceipt(storedHash, fingerprint, response)
+		if decErr != nil {
+			return VerificationRecord{}, decErr
+		}
+		if pendingID != prep.runID {
+			return VerificationRecord{}, ErrConflict
+		}
+	} else if err == nil {
+		rec, pendingID, decErr := decodeVerificationCommandReceipt(storedHash, fingerprint, response)
+		if decErr != nil {
+			return VerificationRecord{}, decErr
+		}
+		if pendingID != "" {
+			return VerificationRecord{}, ErrConflict
+		}
 		return rec, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return VerificationRecord{}, err
 	}
-	t, err := readTask(ctx, tx, p, project, id)
+	if err := s.stageLocalTerminations(phase2Ctx, tx, &phase2Locks, p.TenantID, project, id); err != nil {
+		return VerificationRecord{}, err
+	}
+	if err := s.requireTaskExecutionIdle(phase2Ctx, tx, p, project, id); err != nil {
+		return VerificationRecord{}, err
+	}
+	t, err := readTask(phase2Ctx, tx, p, project, id)
 	if err != nil {
 		return VerificationRecord{}, err
 	}
@@ -523,7 +714,7 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		return VerificationRecord{}, ErrConflict
 	}
 	if hasOutcome {
-		currentAdapter, err := readAdapter(ctx, tx, p, prep.workspace, prep.spec.AdapterCheck.AdapterID)
+		currentAdapter, err := readAdapter(phase2Ctx, tx, p, prep.workspace, prep.spec.AdapterCheck.AdapterID)
 		if err != nil {
 			return VerificationRecord{}, err
 		}
@@ -563,7 +754,7 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 		record.OutputTruncated = outcome.Truncated
 		record.DurationMS = outcome.Duration.Milliseconds()
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO cc_verification_record
+	res, err := tx.ExecContext(phase2Ctx, `INSERT INTO cc_verification_record
 		(id,tenant_id,project_id,task_id,task_version,artifact_version,artifact_hash,verifier_actor,passed,summary,checks_json,adapter_id,exit_code,output,output_truncated,duration_ms,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		record.ID, p.TenantID, project, id, record.TaskVersion, record.ArtifactVersion, record.ArtifactHash, record.VerifierActor,
@@ -580,20 +771,32 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 	if err != nil {
 		return VerificationRecord{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO cc_command(tenant_id, actor_id, actor_kind, idempotency_key, fingerprint, response) VALUES(?,?,?,?,?,?)`,
-		p.TenantID, p.ActorID, p.Kind, key, fingerprint, string(encoded)); err != nil {
-		return VerificationRecord{}, err
+	if prep.runID != "" {
+		resCmd, err := tx.ExecContext(phase2Ctx, `UPDATE cc_command SET response=? WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND idempotency_key=? AND fingerprint=?`,
+			string(encoded), p.TenantID, p.ActorID, p.Kind, key, fingerprint)
+		if err != nil {
+			return VerificationRecord{}, err
+		}
+		if n, err := resCmd.RowsAffected(); err != nil || n != 1 {
+			return VerificationRecord{}, ErrConflict
+		}
+	} else {
+		if _, err := tx.ExecContext(phase2Ctx, `INSERT INTO cc_command(tenant_id, actor_id, actor_kind, idempotency_key, fingerprint, response) VALUES(?,?,?,?,?,?)`,
+			p.TenantID, p.ActorID, p.Kind, key, fingerprint, string(encoded)); err != nil {
+			return VerificationRecord{}, err
+		}
 	}
 	eventType := "task.verification_failed"
 	if passed {
 		eventType = "task.verified"
 	}
-	if err := s.event(ctx, tx, p, project, id, eventType, t.State, t.Version); err != nil {
+	if err := s.event(phase2Ctx, tx, p, project, id, eventType, t.State, t.Version); err != nil {
 		return VerificationRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return VerificationRecord{}, err
 	}
+	phase2Locks.committed = true
 	return record, nil
 }
 

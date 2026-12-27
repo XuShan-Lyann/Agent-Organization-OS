@@ -1020,6 +1020,15 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | 全 7 类结构化协作消息与幂等重试 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（覆盖 `message.send`、`request.help`、`request.tool`、`proposal.replan`、`causation_id`、超 `max_rounds=4` 返回 HTTP 409 及任务/预算零变动）、`TestDesktopJSContextIsolationAndRaceRegression`（`structured message composer builds mutually-exclusive payload for request.tool and proposal.replan and reuses idempotency key on retry`） |
 | 私有已读游标与跨项目竞态栅栏 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（`viewer` 标记已读前后 `unread_count` 4→0）、`TestDesktopJSContextIsolationAndRaceRegression`（`chat mark-read advances cursor with version, fences stale responses, and clears unread badges`） |
 
+## 3.99 验收器在途幂等占位与执行空闲栅栏补齐（2026-12-27）
+
+零 schema 变更（保持 v38）、零新增依赖。实测命令与结果见 [测试指南](docs/testing.md) §3.90。
+
+| 问题 | 状态 | 证据 |
+|---|---|---|
+| `VerifyTask` 并发同键重复执行外部程序（采用方案 `A+1`） | 完成 | 在第一阶段事务提交前向 `cc_command` 写入 `{"pending_verification_id":"<id>"}` 占位并注册进程内等待通道；并发同键同参请求释放多余适配器槽位后等待首个结果并重验权限返回同一 `VerificationRecord`，同键异参立即返回 `ErrConflict`，中止或崩溃重启后保留占位并 fail-closed 返回 `ErrConflict` 不自动重放副作用。`TestVerifierConcurrentSameKeyExecutesAdapterOnce` 覆盖 5 轮 HTTP 并发（仅执行 1 次、配额与速率限额仅扣 1 次）、在途异参冲突、`DisableAdapter` 中止与重开库崩溃占位。 |
+| `SubmitResult` / `Review` / `RequestRevision` / `VerifyTask` 执行未结束栅栏 | 完成 | `SubmitResult`、`Review` 与 `RequestRevision` 的 `requireTaskExecutionIdle` + `transitionWithLocalRecovery` 已在本地未推送提交 `44e33ba5` 落地（远端 `564e3480` 尚不包含）；本轮补齐 `VerifyTask` 在 Phase 1（`AdapterCheck` 路径）与 Phase 2（规则/失败路径）的 `stageLocalTerminations` + `requireTaskExecutionIdle` 检查（且严格置于回执重放与权限检查之后）。`TestVerifierFencesRunningAndUnconfirmedTaskExecutions` 验证运行中/未确认执行阻断 `SubmitResult`、`VerifyTask` 与 `Review`（零执行、零回执、零验收行、撤权调用不删锁），已退出本地执行经授权后恢复并正常解锁下游。 |
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |

@@ -56,8 +56,9 @@ type Store struct {
 	recoveryAfter autoRecoveryCandidate
 	// mu guards in-process executions only. Event readers have a separate
 	// bounded, process-local admission/wakeup registry.
-	mu      sync.Mutex
-	running map[string]*runningExecution
+	mu        sync.Mutex
+	running   map[string]*runningExecution
+	verifying map[string]chan struct{}
 	// adapterRunning counts in-flight executions per adapter. It is reserved
 	// only after the durable running row commits and released once the outcome
 	// is processed, so a failed commit never consumes a slot and a replayed
