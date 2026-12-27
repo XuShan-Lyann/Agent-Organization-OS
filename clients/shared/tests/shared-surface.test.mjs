@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   InMemorySecretStorage,
   MAX_STREAM_FRAME_BYTES,
+  MAX_RESPONSE_BYTES,
   ORGANIZATION_HEADER,
   STREAM_CLIENT_PROTOCOL_CODE,
   STREAM_CLIENT_TIMEOUT_CODE,
@@ -246,6 +247,104 @@ test("SurfaceClient enforces 4 MiB response cap and fail-closed TaskFactModel ch
   }
 });
 
+test("SurfaceClient bounds streaming reads and cancels oversized response bodies", async () => {
+  const chunkSize = 64 * 1024;
+  const makeClient = (body, headers = {}) => new SurfaceClient({
+    baseUrl: "https://cc.example.com",
+    token: "tok",
+    workspaceId: "ws-1",
+    deviceId: "desk-1",
+    platform: "desktop",
+    fetchImpl: async () => new Response(body, {
+      status: 200,
+      headers: { "Content-Type": "application/json", ...headers },
+    }),
+  });
+
+  let pulls = 0;
+  let cancels = 0;
+  const streamedBody = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls <= (MAX_RESPONSE_BYTES / chunkSize) * 2) {
+        controller.enqueue(new Uint8Array(chunkSize));
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      cancels += 1;
+    },
+  });
+  await assert.rejects(
+    () => makeClient(streamedBody).getMe(),
+    (err) => err instanceof SurfaceClientError && err.code === "response_too_large",
+  );
+  assert.equal(cancels, 1, "oversized stream must be cancelled");
+  // ReadableStream may have one additional in-flight pull when cancellation arrives.
+  assert.ok(pulls <= MAX_RESPONSE_BYTES / chunkSize + 2, `oversized stream was fully buffered (${pulls} chunks)`);
+
+  let declaredPulls = 0;
+  let declaredCancels = 0;
+  const declaredBody = new ReadableStream({
+    pull(controller) {
+      declaredPulls += 1;
+      if (declaredPulls <= 2) {
+        controller.enqueue(new Uint8Array(chunkSize));
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      declaredCancels += 1;
+    },
+  });
+  await assert.rejects(
+    () => makeClient(declaredBody, { "Content-Length": String(MAX_RESPONSE_BYTES + 1) }).getMe(),
+    (err) => err instanceof SurfaceClientError && err.code === "response_too_large",
+  );
+  // Response construction may schedule one prefetch before the header is inspected.
+  assert.ok(declaredPulls <= 1, "oversized Content-Length should not trigger sustained body reads");
+  assert.equal(declaredCancels, 1, "declared oversized body must be cancelled");
+});
+
+test("SurfaceClient rejects baseUrl query parameters and fragments", () => {
+  for (const baseUrl of ["https://cc.example.com?token=leak", "https://cc.example.com/#fragment"]) {
+    assert.throws(() => new SurfaceClient({
+      baseUrl,
+      token: "tok",
+      workspaceId: "ws-1",
+      deviceId: "desk-1",
+      platform: "desktop",
+    }), /query parameters or fragments/);
+  }
+});
+
+test("SurfaceClient preserves chunked UTF-8 JSON responses", async () => {
+  const expected = { actor_id: "操作员-😀", organization_id: "org-1" };
+  const bytes = new TextEncoder().encode(JSON.stringify(expected));
+  const body = new ReadableStream({
+    start(controller) {
+      for (let offset = 0; offset < bytes.length; offset += 3) {
+        controller.enqueue(bytes.slice(offset, Math.min(offset + 3, bytes.length)));
+      }
+      controller.close();
+    },
+  });
+  const client = new SurfaceClient({
+    baseUrl: "https://cc.example.com",
+    token: "tok",
+    workspaceId: "ws-1",
+    deviceId: "desk-1",
+    platform: "desktop",
+    fetchImpl: async () => new Response(body, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  });
+  assert.deepEqual(await client.getMe(), expected);
+});
+
 test("parseStreamFrame rejects oversized, malformed, foreign-project, and wrong-version frames", () => {
   assert.throws(() => parseStreamFrame("x".repeat(MAX_STREAM_FRAME_BYTES + 1), "proj-1"), /64 KiB/);
   assert.throws(() => parseStreamFrame("{bad-json", "proj-1"), /JSON/);
@@ -258,6 +357,33 @@ test("parseStreamFrame rejects oversized, malformed, foreign-project, and wrong-
   assert.equal(ok.cursor, 3);
   assert.equal(streamRetryDelayMs(1, 100, 0), 80);
   assert.equal(streamRetryDelayMs(2, 100, 1), 240);
+});
+
+test("connectProjectEventStream validates retry, timeout, and dedup bounds", () => {
+  const invalidOptions = [
+    { maxReconnectAttempts: 1.5 },
+    { baseRetryDelayMs: Number.POSITIVE_INFINITY },
+    { readyTimeoutMs: Number.NaN },
+    { idleTimeoutMs: -1 },
+    { maxSeenEventIds: Number.POSITIVE_INFINITY },
+  ];
+  for (const options of invalidOptions) {
+    const { factory } = makeFakeSocketFactory();
+    let sub;
+    try {
+      assert.throws(() => {
+        sub = connectProjectEventStream({
+          projectId: "proj-1",
+          resolveConnection: async () => ({ url: "ws://127.0.0.1:9999/stream", headers: {} }),
+          handlers: {},
+          options: { ...options, webSocketFactory: factory },
+        });
+      }, /must be/);
+    } finally {
+      sub?.close();
+    }
+  }
+  assert.ok(Number.isFinite(streamRetryDelayMs(Number.NaN, 100, Number.NaN)));
 });
 
 test("connectProjectEventStream reconnects from last cursor, deduplicates event_id, and rotates secrets", async () => {

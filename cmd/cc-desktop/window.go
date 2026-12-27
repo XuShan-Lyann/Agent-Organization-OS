@@ -95,5 +95,10 @@ func launchAppWindow(appURL, configDir string) error {
 		return err
 	}
 	cmd := exec.Command(bin, BuildAppWindowArgs(appURL, profileDir)...)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Reap the browser process without blocking the companion HTTP server.
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

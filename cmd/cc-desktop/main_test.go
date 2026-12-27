@@ -460,3 +460,74 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopPollRejectsMalformedJSON(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"workspace_id":"default","device_id":"desk-1","items":[]}`))
+	}))
+	defer upstream.Close()
+
+	app, err := newDesktopApp("127.0.0.1:19446", t.TempDir(), true, upstream.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	p, err := ValidateProfile(Profile{
+		ID: "poll-profile", Label: "Poll", BaseURL: upstream.URL, WorkspaceID: "default",
+		AuthMode: "bearer", CredentialRef: "poll-ref", DeviceID: "desk-1", DeviceLabel: "Desktop",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.vault.Set(p.CredentialRef, "synthetic-secret"); err != nil {
+		t.Fatal(err)
+	}
+	app.activeProfile = &p
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19446/api/deliveries/poll", strings.NewReader(`{"limit":`))
+	req.Header.Set("Origin", "http://127.0.0.1:19446")
+	req.Header.Set("X-CSRF-Token", app.csrf)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed poll JSON: got %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestSavingProfileWithoutProjectStopsPreviousWatcher(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"desk-2","workspace_id":"default","platform":"desktop"}`))
+	}))
+	defer upstream.Close()
+
+	app, err := newDesktopApp("127.0.0.1:19447", t.TempDir(), true, upstream.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if err := app.vault.Set("profile-ref", "synthetic-secret"); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := false
+	app.mu.Lock()
+	app.streamCancel = func() { cancelled = true }
+	app.streamStatus = "ready"
+	app.mu.Unlock()
+
+	body := []byte(`{"profile":{"id":"next-profile","label":"Next","baseUrl":"` + upstream.URL + `","workspaceId":"default","authMode":"bearer","credentialRef":"profile-ref","deviceId":"desk-2","deviceLabel":"Next Desktop"},"secret":""}`)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19447/api/profile", bytes.NewReader(body))
+	req.Header.Set("Origin", "http://127.0.0.1:19447")
+	req.Header.Set("X-CSRF-Token", app.csrf)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save profile: got %d, body=%s", w.Code, w.Body.String())
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if !cancelled || app.streamCancel != nil || app.streamStatus != "idle" {
+		t.Fatalf("previous watcher survived projectless profile: cancelled=%v cancel=%v status=%q", cancelled, app.streamCancel != nil, app.streamStatus)
+	}
+}

@@ -182,8 +182,10 @@ export function parseStreamFrame(raw: string, expectedProjectId: string): Stream
 
 /** Computes jittered bounded exponential backoff delay in milliseconds. */
 export function streamRetryDelayMs(attempt: number, baseMs = 1000, random = Math.random()): number {
-  const step = Math.max(1, Math.min(5, Math.trunc(attempt)));
-  const clampedRandom = Math.max(0, Math.min(1, random));
+  const safeAttempt = Number.isFinite(attempt) ? Math.trunc(attempt) : 1;
+  const step = Math.max(1, Math.min(5, safeAttempt));
+  const safeRandom = Number.isFinite(random) ? random : 0.5;
+  const clampedRandom = Math.max(0, Math.min(1, safeRandom));
   const safeBase = Number.isFinite(baseMs) && baseMs >= 0 ? baseMs : 1000;
   return Math.round(safeBase * 2 ** (step - 1) * (0.8 + 0.4 * clampedRandom));
 }
@@ -220,6 +222,21 @@ export function connectProjectEventStream(params: {
   const initialCursor = options?.after ?? 0;
   if (!isNonNegativeSafeInt(initialCursor)) {
     throw new Error("after cursor must be a non-negative safe integer");
+  }
+  for (const [field, value] of [
+    ["baseRetryDelayMs", options?.baseRetryDelayMs],
+    ["readyTimeoutMs", options?.readyTimeoutMs],
+    ["idleTimeoutMs", options?.idleTimeoutMs],
+  ] as const) {
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
+      throw new Error(`${field} must be a non-negative finite number`);
+    }
+  }
+  if (options?.maxReconnectAttempts !== undefined && !isNonNegativeSafeInt(options.maxReconnectAttempts)) {
+    throw new Error("maxReconnectAttempts must be a non-negative safe integer");
+  }
+  if (options?.maxSeenEventIds !== undefined && !isNonNegativeSafeInt(options.maxSeenEventIds)) {
+    throw new Error("maxSeenEventIds must be a non-negative safe integer");
   }
   const taskId = options?.taskId;
   const autoReconnect = options?.autoReconnect !== false;

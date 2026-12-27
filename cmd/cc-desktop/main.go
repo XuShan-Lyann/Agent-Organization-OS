@@ -88,15 +88,17 @@ type desktopApp struct {
 	vault      SecretVault
 	httpClient *http.Client
 
-	mu             sync.Mutex
-	activeProfile  *Profile
-	streamStatus   string
-	streamCursor   int64
-	streamCancel   context.CancelFunc
-	streamWG       sync.WaitGroup
-	deliveries     []cc.Delivery
-	seenDeliveries map[string]bool
-	seenOrder      []string
+	mu               sync.Mutex
+	activeProfile    *Profile
+	streamStatus     string
+	streamCursor     int64
+	streamGeneration uint64
+	streamCancel     context.CancelFunc
+	streamClosed     bool
+	streamWG         sync.WaitGroup
+	deliveries       []cc.Delivery
+	seenDeliveries   map[string]bool
+	seenOrder        []string
 }
 
 func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Client) (*desktopApp, error) {
@@ -141,6 +143,8 @@ func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Clien
 
 func (a *desktopApp) Close() {
 	a.mu.Lock()
+	a.streamClosed = true
+	a.streamGeneration++
 	cancel := a.streamCancel
 	a.streamCancel = nil
 	a.mu.Unlock()
@@ -344,15 +348,6 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.mu.Lock()
-	cp := p
-	a.activeProfile = &cp
-	a.streamCursor = 0
-	a.deliveries = nil
-	a.seenDeliveries = map[string]bool{}
-	a.seenOrder = nil
-	a.mu.Unlock()
-
 	regBody := cc.RegisterDevice{
 		ID:       p.DeviceID,
 		Label:    p.DeviceLabel,
@@ -370,6 +365,18 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Activate only after registration succeeds. Invalidate the old generation
+	// before clearing shared state so stale stream reads cannot repopulate it.
+	a.stopStreamWatcher()
+	a.mu.Lock()
+	cp := p
+	a.activeProfile = &cp
+	a.streamCursor = 0
+	a.deliveries = nil
+	a.seenDeliveries = map[string]bool{}
+	a.seenOrder = nil
+	a.mu.Unlock()
+
 	if p.DefaultProjectID != "" {
 		a.startStreamWatcher(p)
 	}
@@ -383,7 +390,10 @@ func (a *desktopApp) handlePollDeliveries(w http.ResponseWriter, r *http.Request
 	var in struct {
 		Limit int `json:"limit"`
 	}
-	_ = decodeStrictJSON(w, r, &in)
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if in.Limit <= 0 || in.Limit > 100 {
 		in.Limit = 20
 	}
@@ -405,6 +415,10 @@ func (a *desktopApp) handlePollDeliveries(w http.ResponseWriter, r *http.Request
 }
 
 func (a *desktopApp) pollDeliveriesFor(ctx context.Context, p Profile, limit int) (cc.DeviceDeliveries, int, error) {
+	return a.pollDeliveriesForGeneration(ctx, p, limit, 0)
+}
+
+func (a *desktopApp) pollDeliveriesForGeneration(ctx context.Context, p Profile, limit int, generation uint64) (cc.DeviceDeliveries, int, error) {
 	path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/deliveries?limit=%d",
 		url.PathEscape(p.WorkspaceID), url.PathEscape(p.DeviceID), limit)
 	raw, status, err := a.callUpstream(ctx, p, http.MethodGet, path, nil, "")
@@ -416,6 +430,10 @@ func (a *desktopApp) pollDeliveriesFor(ctx context.Context, p Profile, limit int
 		return cc.DeviceDeliveries{}, http.StatusBadGateway, err
 	}
 	a.mu.Lock()
+	if (generation != 0 && generation != a.streamGeneration) || a.activeProfile == nil || *a.activeProfile != p {
+		a.mu.Unlock()
+		return out, status, nil
+	}
 	for _, item := range out.Items {
 		if a.seenDeliveries[item.ID] {
 			continue
@@ -673,27 +691,57 @@ func (a *desktopApp) callUpstreamRaw(ctx context.Context, p Profile, method, pat
 	return data, resp.StatusCode, nil
 }
 
-func (a *desktopApp) setStreamStatus(status string) {
+func (a *desktopApp) stopStreamWatcher() {
 	a.mu.Lock()
-	a.streamStatus = status
+	a.streamGeneration++
+	cancel := a.streamCancel
+	a.streamCancel = nil
+	a.streamStatus = "idle"
 	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *desktopApp) setStreamStatus(generation uint64, status string) {
+	a.mu.Lock()
+	if generation == a.streamGeneration && !a.streamClosed {
+		a.streamStatus = status
+	}
+	a.mu.Unlock()
+}
+
+func (a *desktopApp) streamCursorSnapshot(generation uint64) (int64, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if generation != a.streamGeneration || a.streamClosed {
+		return 0, false
+	}
+	return a.streamCursor, true
 }
 
 func (a *desktopApp) startStreamWatcher(p Profile) {
 	a.mu.Lock()
-	if a.streamCancel != nil {
-		a.streamCancel()
-		a.streamCancel = nil
+	if a.streamClosed {
+		a.mu.Unlock()
+		return
 	}
+	oldCancel := a.streamCancel
 	ctx, cancel := context.WithCancel(context.Background())
+	a.streamGeneration++
+	generation := a.streamGeneration
 	a.streamCancel = cancel
 	a.streamStatus = "connecting"
-	a.mu.Unlock()
-
+	// Add while holding the same lock used by Close so Add never races Wait.
 	a.streamWG.Add(1)
+	a.mu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+
 	go func() {
 		defer a.streamWG.Done()
-		a.runStreamLoop(ctx, p)
+		a.runStreamLoop(ctx, p, generation)
 	}()
 }
 
@@ -720,24 +768,25 @@ func buildStreamWSURL(p Profile, after int64) (string, error) {
 	return u.String(), nil
 }
 
-func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile) {
+func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile, generation uint64) {
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		a.mu.Lock()
-		cursor := a.streamCursor
-		a.mu.Unlock()
+		cursor, ok := a.streamCursorSnapshot(generation)
+		if !ok {
+			return
+		}
 
 		secret, err := a.resolveAuth(p)
 		if err != nil {
-			a.setStreamStatus("revoked")
+			a.setStreamStatus(generation, "revoked")
 			return
 		}
 		wsURL, err := buildStreamWSURL(p, cursor)
 		if err != nil {
-			a.setStreamStatus("revoked")
+			a.setStreamStatus(generation, "revoked")
 			return
 		}
 		headers := http.Header{}
@@ -755,13 +804,15 @@ func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile) {
 			if ctx.Err() != nil {
 				return
 			}
-			a.setStreamStatus("reconnecting")
+			a.setStreamStatus(generation, "reconnecting")
 			if !sleepCtx(ctx, defaultStreamRetryDelay) {
 				return
 			}
 			continue
 		}
 
+		conn.SetReadLimit(maxDesktopStreamFrameBytes)
+		_ = conn.SetReadDeadline(time.Now().Add(desktopStreamReadyTimeout))
 		closeDone := make(chan struct{})
 		go func() {
 			select {
@@ -772,55 +823,59 @@ func (a *desktopApp) runStreamLoop(ctx context.Context, p Profile) {
 		}()
 
 		revoked := false
+		ready := false
 		for {
 			_, payload, readErr := conn.ReadMessage()
 			if readErr != nil {
 				var closeErr *websocket.CloseError
-				if errors.As(readErr, &closeErr) && closeErr.Code == websocket.ClosePolicyViolation {
+				if errors.As(readErr, &closeErr) && (closeErr.Code == websocket.ClosePolicyViolation || closeErr.Code == websocket.CloseMessageTooBig) {
 					revoked = true
 				}
 				break
 			}
-			var frame struct {
-				Type            string `json:"type"`
-				ProtocolVersion string `json:"protocol_version"`
-				Event           *struct {
-					Sequence int64 `json:"sequence"`
-				} `json:"event"`
-			}
-			if json.Unmarshal(payload, &frame) != nil {
-				continue
-			}
-			if frame.ProtocolVersion != "" && frame.ProtocolVersion != cc.ProtocolVersion {
+			frame, frameErr := parseDesktopStreamFrame(payload, p.DefaultProjectID)
+			if frameErr != nil {
 				revoked = true
 				break
 			}
+			if !ready {
+				if frame.Type != "ready" || frame.Cursor != cursor {
+					revoked = true
+					break
+				}
+				ready = true
+			} else if frame.Type == "ready" || frame.Cursor < cursor ||
+				(frame.Type == "event" && frame.Cursor <= cursor) ||
+				(frame.Type == "heartbeat" && frame.Cursor != cursor) {
+				revoked = true
+				break
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(desktopStreamIdleTimeout))
 			switch frame.Type {
 			case "ready":
-				a.setStreamStatus("ready")
-				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
+				a.setStreamStatus(generation, "ready")
+				_, _, _ = a.pollDeliveriesForGeneration(ctx, p, 20, generation)
 			case "event":
-				if frame.Event != nil && frame.Event.Sequence > 0 {
-					a.mu.Lock()
-					if frame.Event.Sequence > a.streamCursor {
-						a.streamCursor = frame.Event.Sequence
-					}
-					a.mu.Unlock()
+				cursor = frame.Cursor
+				a.mu.Lock()
+				if generation == a.streamGeneration && !a.streamClosed && frame.Cursor > a.streamCursor {
+					a.streamCursor = frame.Cursor
 				}
-				_, _, _ = a.pollDeliveriesFor(ctx, p, 20)
+				a.mu.Unlock()
+				_, _, _ = a.pollDeliveriesForGeneration(ctx, p, 20, generation)
 			}
 		}
 		close(closeDone)
 		_ = conn.Close()
 
 		if revoked {
-			a.setStreamStatus("revoked")
+			a.setStreamStatus(generation, "revoked")
 			return
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		a.setStreamStatus("reconnecting")
+		a.setStreamStatus(generation, "reconnecting")
 		if !sleepCtx(ctx, defaultStreamRetryDelay) {
 			return
 		}
@@ -916,7 +971,14 @@ func main() {
 		}
 		defer app.Close()
 
-		srv := &http.Server{Handler: app}
+		srv := &http.Server{
+			Handler:           app,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      35 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    16 << 10,
+		}
 		appURL := "http://" + host + desktopPath
 		fmt.Printf("OpenAgent Desktop Companion listening at %s (vault=%s)\n", appURL, app.vault.Backend())
 		if !*noLaunch {

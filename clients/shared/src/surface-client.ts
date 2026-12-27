@@ -407,6 +407,9 @@ export function normalizeBaseUrl(raw: string, allowInsecureHttp = false): string
   if (parsed.username || parsed.password) {
     throw new Error("baseUrl must not contain embedded credentials");
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error("baseUrl must not contain query parameters or fragments");
+  }
   if (parsed.protocol === "https:") {
     return parsed.toString().replace(/\/+$/, "");
   }
@@ -480,6 +483,64 @@ function validateTaskFactModel(value: unknown, projectId: string, taskId: string
     throw new SurfaceClientError("task facts response violated three-tier trust invariants", 200, "invalid_response");
   }
   return value as TaskFactModel;
+}
+
+async function cancelResponseBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
+  if (!body) {
+    return;
+  }
+  try {
+    await body.cancel();
+  } catch {
+    // The original size error is more useful than a secondary cancellation error.
+  }
+}
+
+/** Reads at most MAX_RESPONSE_BYTES + one chunk and cancels oversized bodies. */
+async function readBoundedResponseText(response: Response): Promise<string> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength !== null && /^\d+$/.test(contentLength.trim()) && Number(contentLength.trim()) > MAX_RESPONSE_BYTES) {
+    await cancelResponseBody(response.body);
+    throw new SurfaceClientError("response exceeds 4 MiB limit", response.status, "response_too_large");
+  }
+
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          total += value.byteLength;
+          if (total > MAX_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw new SurfaceClientError("response exceeds 4 MiB limit", response.status, "response_too_large");
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+
+  // Compatibility fallback for non-standard fetch implementations without a stream body.
+  const text = await response.text();
+  if (textEncoder.encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    throw new SurfaceClientError("response exceeds 4 MiB limit", response.status, "response_too_large");
+  }
+  return text;
 }
 
 /**
@@ -1121,10 +1182,7 @@ export class SurfaceClient {
     }
 
     const res = await this.#fetch(`${this.baseUrl}${path}`, init);
-    const text = await res.text();
-    if (textEncoder.encode(text).byteLength > MAX_RESPONSE_BYTES) {
-      throw new SurfaceClientError("response exceeds 4 MiB limit", res.status, "response_too_large");
-    }
+    const text = await readBoundedResponseText(res);
     let parsed: unknown;
     if (text) {
       try {
