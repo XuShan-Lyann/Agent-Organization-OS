@@ -115,3 +115,9 @@ go test -tags skipCi -count=1 -p 1 -timeout 5m -v ./internal/commandcenter ./cmd
 宿主确认设备 ID、回执计数及 HTTP 状态后，按本次提交的提醒 ID 删除缓存。幂等重试新增数为零仍视为成功。旧轮询或旧配置的响应不能回填缓存。页面在成功时立即移除提醒，失败后保留原键供重试。
 
 **验收**　`TestDesktopDeliveryAckFencesLatePollAndPreservesOtherIDs` 覆盖失败、错误设备、无计数、零新增、旧轮询及同任务其他提醒。`TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 用实际服务复查确认后的列表。
+
+### P1-5 Git 暂存差异
+
+`ReadLocalGitDiff` 为 `git diff` 与未跟踪判定统一添加 `--literal-pathspecs`，避免含 `[`、`]` 等字符的文件名被当作 pathspec 通配符。空工作区差异不再无条件读取磁盘文件生成伪造新增，而是通过 `git --literal-pathspecs status --porcelain=v1 -z -uall -- <path>` 与 `gitdiagnostics.ParsePorcelainV1Z` 核验确属 `??` 未跟踪文件后才返回新增预览，干净文件、仅暂存改动与 `.gitignore` 文件均返回空差异。桌面脚本 `loadDiff` 增加 `diffRequestSeq` 与目标路径/worktree/staged 核验，丢弃迟到的旧视图响应。
+
+**验收**　`TestDesktopGitDiffSeparatesIndexWorktreeAndUntrackedFiles` 覆盖干净文件、仅暂存改动、索引与工作区双改、忽略文件与含通配符字面路径。`TestDesktopJSContextIsolationAndRaceRegression` 覆盖迟到的 Working 响应不得覆盖已选中的 Staged Diff。

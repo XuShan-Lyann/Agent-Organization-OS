@@ -570,6 +570,71 @@ func TestDesktopCompanionEndToEndAgainstCommandCenterLoopback(t *testing.T) {
 	}
 }
 
+func TestDesktopGitDiffSeparatesIndexWorktreeAndUntrackedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary unavailable")
+	}
+	repo := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		flags := []string{"-C", repo, "-c", "core.longpaths=true", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
+			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}
+		if out, err := exec.Command("git", append(flags, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("fixture git %v: %v %s", args, err, out)
+		}
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diff := func(name string, staged bool) string {
+		t.Helper()
+		got, err := ReadLocalGitDiff(context.Background(), repo, "", name, staged)
+		if err != nil || got.Path != name || got.Staged != staged {
+			t.Fatalf("diff %s staged=%v err=%v", name, staged, err)
+		}
+		return got.Diff
+	}
+	run("init")
+	write("app.txt", "base")
+	write("file1.txt", "other")
+	write(".gitignore", "ignored.txt")
+	run("add", "--", "app.txt", "file1.txt", ".gitignore")
+	run("commit", "-m", "synthetic baseline")
+	if diff("app.txt", false) != "" {
+		t.Error("clean file displayed as added")
+	}
+	write("app.txt", "indexed")
+	run("add", "--", "app.txt")
+	if diff("app.txt", false) != "" {
+		t.Error("staged-only edit displayed as a working change")
+	}
+	if got := diff("app.txt", true); !strings.Contains(got, "-base\n+indexed") {
+		t.Error("missing staged delta")
+	}
+	write("app.txt", "working")
+	if got := diff("app.txt", false); !strings.Contains(got, "-indexed\n+working") {
+		t.Error("working delta must compare against the index")
+	}
+	if got := diff("app.txt", true); !strings.Contains(got, "+indexed") || strings.Contains(got, "+working") {
+		t.Error("working changes leaked into staged view")
+	}
+	write("ignored.txt", "ignored")
+	if diff("ignored.txt", false) != "" {
+		t.Error("ignored file previewed")
+	}
+	write("file1.txt", "different-file")
+	write("file[1].txt", "literal-path")
+	if got := diff("file[1].txt", false); !strings.Contains(got, "+literal-path") || strings.Contains(got, "different-file") {
+		t.Error("file name was interpreted as a pattern")
+	}
+	if diff("file[1].txt", true) != "" {
+		t.Error("untracked file appeared in the index")
+	}
+}
+
 func TestLocalGitInspectorUsesGitDiagnosticsProtectsSecretsAndReadsDiff(t *testing.T) {
 	ctx := context.Background()
 

@@ -302,6 +302,24 @@ func InspectLocalGitWorkspace(ctx context.Context, rootDir, requestedWorktree st
 	return snap, nil
 }
 
+func isUntrackedGitFile(ctx context.Context, activeWT, slashRel string) (bool, error) {
+	raw, _, err := runReadOnlyGit(ctx, activeWT, maxGitStatusBytes,
+		"--literal-pathspecs", "status", "--porcelain=v1", "-z", "-uall", "--", slashRel)
+	if err != nil {
+		return false, err
+	}
+	parsed, err := gitdiagnostics.ParsePorcelainV1Z(raw)
+	if err != nil {
+		return false, err
+	}
+	for _, ch := range parsed {
+		if ch.Status == "??" && ch.Path == slashRel {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ReadLocalGitDiff returns a redacted, read-only unified diff for one file in an allowed worktree.
 func ReadLocalGitDiff(ctx context.Context, rootDir, requestedWorktree, relPath string, staged bool, secrets ...string) (LocalGitDiff, error) {
 	trimmed := strings.TrimSpace(relPath)
@@ -337,7 +355,7 @@ func ReadLocalGitDiff(ctx context.Context, rootDir, requestedWorktree, relPath s
 		}, nil
 	}
 
-	args := []string{"-c", "core.quotepath=false", "diff"}
+	args := []string{"--literal-pathspecs", "-c", "core.quotepath=false", "diff"}
 	if staged {
 		args = append(args, "--cached")
 	}
@@ -363,36 +381,42 @@ func ReadLocalGitDiff(ctx context.Context, rootDir, requestedWorktree, relPath s
 		return result, nil
 	}
 
-	// Untracked file preview (working tree only).
+	// Untracked file preview (working tree only, verified against literal git status).
 	if !staged {
-		info, statErr := os.Stat(targetPath)
-		if statErr == nil && !info.IsDir() {
-			f, openErr := os.Open(targetPath)
-			if openErr == nil {
-				defer f.Close()
-				buf, readErr := io.ReadAll(io.LimitReader(f, maxUntrackedPreview+1))
-				if readErr == nil {
-					if int64(len(buf)) > maxUntrackedPreview {
-						buf = buf[:maxUntrackedPreview]
-						result.Truncated = true
+		untracked, statusErr := isUntrackedGitFile(ctx, activeWT, slashRel)
+		if statusErr != nil {
+			return LocalGitDiff{}, fmt.Errorf("check git file status: %w", statusErr)
+		}
+		if untracked {
+			info, statErr := os.Stat(targetPath)
+			if statErr == nil && !info.IsDir() {
+				f, openErr := os.Open(targetPath)
+				if openErr == nil {
+					defer f.Close()
+					buf, readErr := io.ReadAll(io.LimitReader(f, maxUntrackedPreview+1))
+					if readErr == nil {
+						if int64(len(buf)) > maxUntrackedPreview {
+							buf = buf[:maxUntrackedPreview]
+							result.Truncated = true
+						}
+						if bytes.IndexByte(buf, 0) >= 0 {
+							result.Binary = true
+							return result, nil
+						}
+						normalized := strings.ReplaceAll(string(buf), "\r\n", "\n")
+						lines := strings.Split(normalized, "\n")
+						if len(lines) > 0 && lines[len(lines)-1] == "" {
+							lines = lines[:len(lines)-1]
+						}
+						var b strings.Builder
+						fmt.Fprintf(&b, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", slashRel, len(lines))
+						for _, line := range lines {
+							b.WriteByte('+')
+							b.WriteString(line)
+							b.WriteByte('\n')
+						}
+						result.Diff = RedactSensitivePatterns(b.String(), secrets...)
 					}
-					if bytes.IndexByte(buf, 0) >= 0 {
-						result.Binary = true
-						return result, nil
-					}
-					normalized := strings.ReplaceAll(string(buf), "\r\n", "\n")
-					lines := strings.Split(normalized, "\n")
-					if len(lines) > 0 && lines[len(lines)-1] == "" {
-						lines = lines[:len(lines)-1]
-					}
-					var b strings.Builder
-					fmt.Fprintf(&b, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", slashRel, len(lines))
-					for _, line := range lines {
-						b.WriteByte('+')
-						b.WriteString(line)
-						b.WriteByte('\n')
-					}
-					result.Diff = RedactSensitivePatterns(b.String(), secrets...)
 				}
 			}
 		}

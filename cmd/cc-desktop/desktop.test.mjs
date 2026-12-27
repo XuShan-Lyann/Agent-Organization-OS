@@ -531,6 +531,30 @@ async function createHarness(routeHandlers = []) {
   };
 }
 
+test("a late Working response cannot overwrite the selected Staged diff", async () => {
+  const late = deferred();
+  const base = { worktree: "fixture", path: "app.txt" };
+  const h = await createHarness([
+    { when: (r) => r.path === "/api/ade/bootstrap", respond: () => bootstrapPayload({ projectId: "alpha" }) },
+    { when: (r) => r.path === "/api/git/status", respond: () => ({
+      configured: true, is_git_repo: true, active_worktree: base.worktree, worktrees: [],
+      changes: [{ path: base.path, status: "M ", staged: true }],
+    }) },
+    { when: (r) => r.path === "/api/git/diff", respond: (r) => r.query.get("staged") === "1"
+      ? { ...base, staged: true, diff: "-base\n+indexed" } : late.promise },
+  ]);
+  await h.boot();
+  collectElements(h.$("changes-list")).find((e) => e.tagName === "BUTTON").click();
+  await h.settle();
+  h.doc.querySelectorAll("[data-diff-staged]").find((b) => b.getAttribute("data-diff-staged") === "1").click();
+  await h.settle();
+  assert.match(h.$("diff-active-file").textContent, /app\.txt \(staged\)/);
+  late.resolve({ ...base, staged: false, diff: "" });
+  await h.settle();
+  assert.match(h.$("diff-active-file").textContent, /app\.txt \(staged\)/);
+  assert.match(h.$("diff-viewer").textContent, /\+indexed/);
+});
+
 test("failed ACK stays retryable and late state cannot restore a confirmed reminder", async () => {
   const late = deferred();
   const item = { id: "alert-1", kind: "alert", title: "Review", project_id: "alpha", task_id: "work" };

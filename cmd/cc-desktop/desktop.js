@@ -26,6 +26,7 @@
     activeWorktree: "",
     diffStaged: false,
     activeDiffFile: "",
+    diffRequestSeq: 0,
     splitIdx: 0,
     loadingContext: false,
     savingProfile: false,
@@ -194,8 +195,10 @@
       sub.textContent = wt.path.split(/[\\/]/).filter(Boolean).pop() || wt.path;
       btn.append(row, sub);
       btn.addEventListener("click", () => {
+        state.diffRequestSeq += 1;
         state.activeWorktree = wt.path;
         state.activeDiffFile = "";
+        renderDiff(null);
         void refreshGitStatus();
       });
       li.append(btn);
@@ -709,15 +712,34 @@
   }
 
   async function loadDiff(relPath) {
+    const seq = ++state.diffRequestSeq;
+    const requestedPath = relPath;
+    const requestedWorktree = state.activeWorktree;
+    const requestedStaged = state.diffStaged;
     try {
       const q = new URLSearchParams({
-        file: relPath,
-        staged: state.diffStaged ? "1" : "0",
+        file: requestedPath,
+        staged: requestedStaged ? "1" : "0",
       });
-      if (state.activeWorktree) q.set("worktree", state.activeWorktree);
+      if (requestedWorktree) q.set("worktree", requestedWorktree);
       const diffObj = await apiGet(`/api/git/diff?${q.toString()}`);
+      if (
+        seq !== state.diffRequestSeq ||
+        state.activeDiffFile !== requestedPath ||
+        state.activeWorktree !== requestedWorktree ||
+        state.diffStaged !== requestedStaged
+      ) {
+        return;
+      }
+      if (
+        Boolean(diffObj.staged) !== requestedStaged ||
+        (diffObj.path && diffObj.path !== requestedPath)
+      ) {
+        return;
+      }
       renderDiff(diffObj);
     } catch (err) {
+      if (seq !== state.diffRequestSeq) return;
       setStatus(`读取 Diff 失败：${err.message}`);
     }
   }
@@ -858,7 +880,7 @@
       items.push({ label: `查看 Diff：${ch.path}`, hint: ch.status, run: () => { setRightTab("diff"); state.activeDiffFile = ch.path; renderChanges(); void loadDiff(ch.path); } });
     }
     for (const wt of state.git?.worktrees || []) {
-      items.push({ label: `切换 Worktree：${wt.branch || wt.path}`, hint: "Git", run: () => { state.activeWorktree = wt.path; void refreshGitStatus(); } });
+      items.push({ label: `切换 Worktree：${wt.branch || wt.path}`, hint: "Git", run: () => { state.diffRequestSeq += 1; state.activeWorktree = wt.path; state.activeDiffFile = ""; renderDiff(null); void refreshGitStatus(); } });
     }
     return items;
   }
@@ -975,6 +997,7 @@
 
   for (const btn of document.querySelectorAll("[data-diff-staged]")) {
     btn.addEventListener("click", () => {
+      state.diffRequestSeq += 1;
       state.diffStaged = btn.getAttribute("data-diff-staged") === "1";
       for (const b of document.querySelectorAll("[data-diff-staged]")) {
         b.classList.toggle("is-active", b === btn);
@@ -1066,8 +1089,10 @@
       e.target.elements.namedItem("secret").value = "";
       closeModal("profile-modal");
       setStatus("配置已加密保存，桌面设备已注册。");
+      state.diffRequestSeq += 1;
       state.activeWorktree = "";
       state.activeDiffFile = "";
+      renderDiff(null);
       await Promise.all([refreshState(), refreshADE(), refreshGitStatus()]);
     } catch (err) {
       setStatus(err.message);
