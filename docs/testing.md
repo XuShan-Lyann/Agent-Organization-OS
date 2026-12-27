@@ -1,6 +1,6 @@
 # Go 测试执行指南
 
-> 2026-12-27 的 v38 工作树结果见 §3.87。修复过程、复验结论和后续开发顺序见 [P0 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
+> v38 的 P0、P1、桌面群聊与验收器回归见 §3.87–§3.90，2026-12-28 的整体验收见 §3.91。修复顺序和命名测试见 [P0 与 P1 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
 
 > 实测时间：2026-12-02。环境：Windows / amd64、Go 1.27.4、Node v24.20.0。本文记录可复现命令与当前结果，不把“测试通过”扩大成“所有集成环境已验证”。
 
@@ -1314,7 +1314,7 @@ go test -v "-vet=asmdecl,assign,atomic,bools,buildtag,cgocall,composites,copyloc
 
 - 单独执行 `go test -count=1 -tags skipCi -v ./util -run '^TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable$'` 再次跳过。当前仓库 `git rev-parse --show-object-format` 输出 `sha256`，Go 读取库报告 `core.repositoryformatversion does not support extension: objectformat`。此项未计入通过数。
 - 全仓测试使用常规 Windows 临时目录，避免沙箱临时路径的 `#` 影响 SQLite 文件 URI，以及长路径干扰 Git 测试。已单独核对沙箱中的竞态测试与桌面脚本结果。
-- 另用独立的只读审查用例复验了[后续清单](p0-fix-development-order.md#3-后续开发顺序)中的五项问题，仍可复现。它们不在上述仓库测试统计内。
+- P0 复验时用独立的只读审查用例复现了[五个 P1 问题](p0-fix-development-order.md#3-后续开发顺序)，当时未计入上述统计。后续修复与回归见 §3.88、§3.91。
 - 本轮没有运行真实 Linux 容器或 SSH、真机与屏幕阅读器、Chromium 浏览器验收、生产外部服务、实模凭证或远程 CI。交叉静态检查仅覆盖编译目标。
 
 
@@ -1345,6 +1345,36 @@ Windows amd64，Go 1.26.12，零 schema 变更（v38），零新增依赖（`git
 - 定向 `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：同上 regex **14/14 PASS**（59.707s，无 `DATA RACE`）。
 - CI 等价全包回归：`go test "-vet=composites,copylocks,lostcancel,nilfunc,printf,shift,structtag,unmarshal" ./internal/commandcenter ./routers ./cmd/cc-desktop -tags skipCi -count=1 -timeout 5m`：`internal/commandcenter` PASS（237.486s）、`routers` PASS（10.296s）、`cmd/cc-desktop` PASS（14.333s）。
 - 未验证：多进程共享数据库场景下的跨进程等待合并（当前进程内合并，跨进程看到持久化占位将 fail-closed 返回 `409 conflict` 不重复执行外部程序）、真实生产 SSH/容器验收器与远程 CI。
+
+### 3.91 五项 P1、桌面群聊与验收器整体验收（2026-12-28）
+
+Windows amd64，Go 1.27.4，Node v24.20.0，Git 2.56.1，schema v38。五项 P1 对应的提交和命名测试见[开发顺序记录第 4 节](p0-fix-development-order.md#4-p1-实施记录)。在 `13e1d5b5` 首轮复验后，`06775a0f` 补强了桌面已读断言，再次运行全仓测试。两轮之间没有改动业务代码。各批次存在重叠，不能相加。
+
+| 范围 | 本地结果 |
+|---|---|
+| 全仓 Go | §2 的 PowerShell 命令追加 `-count=1 -timeout 15m`。两轮均为 617 个顶层测试通过、0 个失败、1 个跳过。33 个包返回 `ok`，另有 28 个包没有测试文件。 |
+| 关键用例 | 第二轮 `internal/commandcenter` 404 项、`cmd/cc-desktop` 12 项、`routers` 7 项均通过。按测试名逐项比对，§6 的 28 项不变量基线与[开发顺序记录](p0-fix-development-order.md)中的 19 项 P0 回归均有通过记录。 |
+| Command Center 整包竞态检测 | `go test -race -timeout 30m -count=1 -v ./internal/commandcenter` 用时 723.302 秒，404/404 通过，无跳过、无 `DATA RACE`。与全仓常规结果中的本包顶层测试名单一致。合并桌面竞态记录后，28 项不变量基线和 19 项 P0 回归也逐项匹配。 |
+| 定向竞态检测 | §3.88 前两项的测试名去重后 15/15，§3.90 验收器 14/14。默认标签下桌面 12/12、客户端一致性 3/3、Git 诊断 9/9，包含临时 Git 仓库实测。以上均无跳过。 |
+| 桌面群聊与提醒 | `node --test --test-reporter=tap cmd/cc-desktop/desktop.test.mjs` 16/16。已读请求核对实际游标、版本及分项目幂等键。桌面宿主重新加载后任务未读数为 0，项目未读数仍为 5。提醒确认后旧轮询不能将其恢复。 |
+| Web 与客户端 | `npm --prefix web run test:command-center` 161/161，`npm --prefix web run typecheck` 退出 0。`clients/shared`、`clients/desktop`、`clients/mobile` 各运行 `npm test`，依次通过 6、6、3 项。三个项目均用已安装的 TypeScript 执行 `tsc --noEmit -p <项目>/tsconfig.json`，退出 0。 |
+| 浏览器 | 独立临时配置运行 `TestCommandCenterResponsivePanelsInBrowser`。另按 `command-center-browser.yml` 生成 Go JSON 结果，`web/scripts/check-command-center-browser-evidence.mjs` 核验 390、768、1280 三个视口均通过。 |
+| 静态检查 | Windows 原生与 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` 的 `go vet -tags skipCi ./internal/commandcenter ./cmd/cc-desktop` 均退出 0。`node --check cmd/cc-desktop/desktop.js` 退出 0。调整 Git 测试参数列表换行后，`13013321..06775a0f` 涉及的 15 个 Go 文件在工作树执行 `gofmt -l` 和 `gofumpt -l` 均无输出，桌面包再跑 `skipCi` 与 `-race` 各 12/12。 |
+
+复跑本轮竞态检查时使用 `CGO_ENABLED=1`，将本机 UCRT64 的 GCC 加入 `PATH`。验收器定向命令沿用 §3.90 的正则表达式。
+
+```powershell
+go test -v -race -tags skipCi -count=1 -p 1 -timeout 10m ./internal/commandcenter -run '^Test(AutoRecovery|HarnessHandoff|TaskExecutionIdleGate|ExecutionCancelCLIWarns|LifecycleReplay|LocalNonContainerOrphanHeals|UnconfirmedExecutionBlocks|CancelExecutionHTTPAndCLI)'
+go test -v -race -count=1 -p 1 -timeout 5m ./cmd/cc-desktop ./clients/conformance ./internal/commandcenter/gitdiagnostics
+go test -race -timeout 30m -count=1 -v ./internal/commandcenter
+```
+
+**跳过、警告与范围**
+
+- 早期一次定向运行在 `TestLifecycleReplayAndDenialPreserveTerminationFence/claim-replay` 遇到 `ThreadSanitizer: failed to restore address`，该次未计为通过。本轮定向和整包检测均完整结束，未复现该错误，原因未确定。
+- 当前仓库使用 SHA-256 对象格式。`TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable` 因读取库不支持 `objectformat` 扩展跳过。另用 `go test -c -tags skipCi` 编译 `./util`，在仅有一条合成提交和空 `conf/app.conf` 的临时 SHA-1 仓库运行同一用例，通过。此结果只适用于该临时仓库，未计入 617 项。
+- Web 测试输出 `NO_I18NEXT_INSTANCE`，浏览器驱动报告无法解析部分 `IPAddressSpace: Loopback` 事件。原始日志保留这些警告，页面断言和浏览器验收脚本均成功。
+- 范围限于本机。未验证远程 CI、跨进程验收器等待合并、物理设备与屏幕阅读器、生产 SSH 或真实容器环境。Linux 交叉静态检查不覆盖 Linux 运行时行为。
 
 ## 4. 仍属集成层的测试
 

@@ -1,6 +1,6 @@
 # 实现状态表
 
-> 2026-12-27 本地工作树复验见 §3.96 和 [P0 修复与后续开发顺序](docs/p0-fix-development-order.md)。当前 schema 为 v38。下列早期核验时间、提交与测试数量均属于各自的历史快照。
+> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊与验收器改动见 §3.98–§3.99，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91。当前 schema 为 v38。早期核验时间、提交与测试数量均属于各自的历史快照。
 
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
@@ -995,12 +995,12 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | P0-3 桌面端上下文失效与重建 | 完成 | `TestADEBootstrapRejectsUnavailableOrMismatchedTaskScope` 覆盖 9 类故障及默认和显式任务两条路径。`TestDesktopProfileSwitchCommitsAfterRegistration` 覆盖设备注册失败后的配置和凭证保留。`TestDesktopJSContextIsolationAndRaceRegression` 要求至少 10 项通过且零失败、零跳过。 |
 | P0-4 迁移后按执行重新确认 | 完成 | `TestMigrationV38ContainerReconfirmationSurvivesReopen` 用模拟 OCI 运行时验证新键确认、旧键不重复探测、重新开库后确认持久且其他未确认任务继续阻断。保留 v38 迁移逻辑。 |
 
-已发现的后续问题包括恢复队列前 100 条阻塞、在途交接与早期描述不一致、桌面任务 ID 留空、确认提醒残留和 Git 暂存差异误报。详见开发顺序文档的后续清单。这些问题未计入本节完成项。
+本阶段复验发现的五个后续问题已在 §3.97 分别修复。修复前表现与验收标准见[开发顺序记录第 3 节](docs/p0-fix-development-order.md#3-后续开发顺序)。
 
 
 ## 3.97 五项 P1 修复（2026-12-27）
 
-按 [开发顺序](docs/p0-fix-development-order.md) 逐项复验，实测命令与范围见 [测试指南](docs/testing.md) §3.88。
+按[开发顺序](docs/p0-fix-development-order.md#4-p1-实施记录)逐项复验，定向回归与整体验收见[测试指南](docs/testing.md) §3.88、§3.91。
 
 | 项目 | 状态 | 证据 |
 |---|---|---|

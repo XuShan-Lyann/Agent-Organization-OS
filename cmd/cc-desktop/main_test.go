@@ -577,8 +577,10 @@ func TestDesktopGitDiffSeparatesIndexWorktreeAndUntrackedFiles(t *testing.T) {
 	repo := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()
-		flags := []string{"-C", repo, "-c", "core.longpaths=true", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
-			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}
+		flags := []string{
+			"-C", repo, "-c", "core.longpaths=true", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
+			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		}
 		if out, err := exec.Command("git", append(flags, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("fixture git %v: %v %s", args, err, out)
 		}
