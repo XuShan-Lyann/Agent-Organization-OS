@@ -1008,6 +1008,17 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | P1-2 在途交接 | 完成 | `TestHarnessHandoffWaitsForExplicitProcessExit` 验证真实子进程退出前不转交、确认后同键重试只写一次。`TestExecutionCancelCLIWarnsBeforeUnconfirmedHandoff` 检查 JSON 输出与提示分离，`TestTaskExecutionIdleGate` 拒绝状态与退出标志矛盾的执行。 |
 | P1-3 桌面创建任务 | 完成 | `TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 验证非法 ID 及同键双提交。`TestDesktopJSContextIsolationAndRaceRegression` 覆盖空 ID 零请求、连续点击和超时后重试。 |
 | P1-4 已确认提醒 | 完成 | `TestDesktopDeliveryAckFencesLatePollAndPreservesOtherIDs` 覆盖失败、错误设备、无计数、零新增、旧轮询及同任务其他提醒。`TestDesktopCompanionEndToEndAgainstCommandCenterLoopback` 用实际服务复查确认后的列表。 |
+| P1-5 Git 暂存差异 | 完成 | `TestDesktopGitDiffSeparatesIndexWorktreeAndUntrackedFiles` 覆盖干净文件、仅暂存改动、索引与工作区双改、忽略文件与含通配符字面路径；`TestDesktopJSContextIsolationAndRaceRegression` 覆盖迟到 Working 响应不得覆盖已选 Staged Diff（提交 `a3c2b526`）。 |
+
+## 3.98 原生桌面端任务群聊与结构化协作（2026-12-27）
+
+仅交付在原生桌面端 `cmd/cc-desktop`（未改 `web/` 与 `internal/commandcenter/*`），遵循讨论与执行上下文严格隔离（`isolated_discussion_only`）及项目已注册 Agent 发言范围（`project_registered_agents`，受 `max_rounds` 1–100 约束）。实测命令与结果见 [测试指南](docs/testing.md) §3.89。
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 任务群聊 / 项目大厅隔离与成员名单 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`、`TestDesktopJSContextIsolationAndRaceRegression`（`group chat separates lobby and task rooms, shows participants and max_rounds, and clears reply on context switch`） |
+| 全 7 类结构化协作消息与幂等重试 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（覆盖 `message.send`、`request.help`、`request.tool`、`proposal.replan`、`causation_id`、超 `max_rounds=4` 返回 HTTP 409 及任务/预算零变动）、`TestDesktopJSContextIsolationAndRaceRegression`（`structured message composer builds mutually-exclusive payload for request.tool and proposal.replan and reuses idempotency key on retry`） |
+| 私有已读游标与跨项目竞态栅栏 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（`viewer` 标记已读前后 `unread_count` 4→0）、`TestDesktopJSContextIsolationAndRaceRegression`（`chat mark-read advances cursor with version, fences stale responses, and clears unread badges`） |
 
 ## 4. 本次发现的文档冲突与处理
 

@@ -84,6 +84,7 @@ var allowedTriageActions = map[string]string{
 var allowedMessageTypes = map[string]bool{
 	"message.send":     true,
 	"request.help":     true,
+	"request.tool":     true,
 	"proposal.replan":  true,
 	"observation":      true,
 	"evidence.submit":  true,
@@ -286,6 +287,8 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleStreamSelect(w, r)
 	case "/api/messages/send":
 		a.handleSendMessage(w, r)
+	case "/api/chat/read":
+		a.handleMarkChatRead(w, r)
 	case "/api/tasks/create":
 		a.handleCreateTask(w, r)
 	default:
@@ -430,8 +433,25 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var budgetJSON, ideJSON, attentionJSON, factsJSON, deliverablesJSON json.RawMessage
+	var projectMessagesJSON, workspaceAgentsJSON, projectReadStateJSON, taskReadStateJSON json.RawMessage
 	if raw, st, bErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/budget", nil, ""); bErr == nil && st >= 200 && st < 300 {
 		budgetJSON = scrubJSON(raw)
+	}
+	if raw, st, agErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/agents", nil, ""); agErr == nil && st >= 200 && st < 300 {
+		data := bytes.TrimSpace(scrubJSON(raw))
+		var agents []cc.AgentIdentity
+		if len(data) > 0 && data[0] == '[' && json.Unmarshal(data, &agents) == nil {
+			valid := true
+			for _, ag := range agents {
+				if ag.ID == "" || (ag.WorkspaceID != "" && ag.WorkspaceID != p.WorkspaceID) {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				workspaceAgentsJSON = data
+			}
+		}
 	}
 
 	if projectID != "" {
@@ -508,18 +528,58 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 		if raw, st, aErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/attention?limit=25", nil, ""); aErr == nil && st >= 200 && st < 300 {
 			attentionJSON = scrubJSON(raw)
 		}
+		if raw, st, mErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages?limit=200", nil, ""); mErr == nil && st >= 200 && st < 300 {
+			data := bytes.TrimSpace(scrubJSON(raw))
+			var msgs []cc.Message
+			if len(data) > 0 && data[0] == '[' && json.Unmarshal(data, &msgs) == nil {
+				valid := true
+				for _, m := range msgs {
+					if m.ProjectID != projectID {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					projectMessagesJSON = data
+				}
+			}
+		}
+		if raw, st, rsErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages/read-state", nil, ""); rsErr == nil && st >= 200 && st < 300 {
+			data := bytes.TrimSpace(scrubJSON(raw))
+			var rs cc.MessageReadState
+			if len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &rs) == nil && rs.ProjectID == projectID && rs.TaskID == "" {
+				projectReadStateJSON = data
+			}
+		}
+		if taskID != "" {
+			if raw, st, trsErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages/read-state?task="+url.QueryEscape(taskID), nil, ""); trsErr == nil && st >= 200 && st < 300 {
+				data := bytes.TrimSpace(scrubJSON(raw))
+				var rs cc.MessageReadState
+				if len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &rs) == nil && rs.ProjectID == projectID && rs.TaskID == taskID {
+					taskReadStateJSON = data
+				}
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"configured":    true,
-		"project_id":    projectID,
-		"task_id":       taskID,
-		"projects":      projectsJSON,
-		"budget":        budgetJSON,
-		"ide_workspace": ideJSON,
-		"attention":     attentionJSON,
-		"task_facts":    factsJSON,
-		"deliverables":  deliverablesJSON,
+		"configured":         true,
+		"project_id":         projectID,
+		"task_id":            taskID,
+		"projects":           projectsJSON,
+		"budget":             budgetJSON,
+		"ide_workspace":      ideJSON,
+		"attention":          attentionJSON,
+		"task_facts":         factsJSON,
+		"deliverables":       deliverablesJSON,
+		"project_messages":   projectMessagesJSON,
+		"workspace_agents":   workspaceAgentsJSON,
+		"project_read_state": projectReadStateJSON,
+		"task_read_state":    taskReadStateJSON,
+		"chat_policy": map[string]string{
+			"context_isolation": "isolated_discussion_only",
+			"agent_scope":       "project_registered_agents",
+		},
 	})
 }
 
@@ -582,22 +642,28 @@ func (a *desktopApp) handleStreamSelect(w http.ResponseWriter, r *http.Request) 
 
 func (a *desktopApp) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ProjectID      string `json:"project_id"`
-		TaskID         string `json:"task_id"`
-		MessageType    string `json:"message_type"`
-		Text           string `json:"text"`
-		IdempotencyKey string `json:"idempotency_key"`
+		ProjectID      string          `json:"project_id"`
+		TaskID         string          `json:"task_id"`
+		MessageType    string          `json:"message_type"`
+		CausationID    string          `json:"causation_id"`
+		Text           string          `json:"text"`
+		Payload        json.RawMessage `json:"payload"`
+		IdempotencyKey string          `json:"idempotency_key"`
 	}
 	if err := decodeStrictJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !validIDPattern.MatchString(in.ProjectID) || strings.TrimSpace(in.Text) == "" || strings.TrimSpace(in.IdempotencyKey) == "" {
-		writeError(w, http.StatusBadRequest, "project_id, text, and idempotency_key are required")
+	if !validIDPattern.MatchString(in.ProjectID) || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "project_id and idempotency_key are required")
 		return
 	}
 	if in.TaskID != "" && !validIDPattern.MatchString(in.TaskID) {
 		writeError(w, http.StatusBadRequest, "invalid task_id")
+		return
+	}
+	if in.CausationID != "" && !validIDPattern.MatchString(in.CausationID) {
+		writeError(w, http.StatusBadRequest, "invalid causation_id")
 		return
 	}
 	msgType := strings.TrimSpace(in.MessageType)
@@ -608,17 +674,78 @@ func (a *desktopApp) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported message_type")
 		return
 	}
+	trimmedPayload := bytes.TrimSpace(in.Payload)
+	hasPayload := len(trimmedPayload) > 0 && !bytes.Equal(trimmedPayload, []byte("null"))
+	if msgType == string(cc.MessageSend) {
+		if hasPayload || strings.TrimSpace(in.Text) == "" {
+			writeError(w, http.StatusBadRequest, "message.send requires text and no payload")
+			return
+		}
+	} else {
+		if strings.TrimSpace(in.Text) != "" || !hasPayload || trimmedPayload[0] != '{' {
+			writeError(w, http.StatusBadRequest, "structured message requires a JSON object payload and empty text")
+			return
+		}
+	}
 	p, err := a.currentProfile()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	payload := cc.NewMessage{
-		Type:   cc.MessageType(msgType),
-		TaskID: in.TaskID,
-		Text:   in.Text,
+		Type:        cc.MessageType(msgType),
+		TaskID:      in.TaskID,
+		CausationID: in.CausationID,
+		Text:        in.Text,
+	}
+	if hasPayload {
+		payload.Payload = json.RawMessage(trimmedPayload)
 	}
 	raw, status, err := a.callUpstream(r.Context(), p, http.MethodPost, "/v1/projects/"+url.PathEscape(in.ProjectID)+"/messages", payload, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleMarkChatRead(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID      string `json:"project_id"`
+		TaskID         string `json:"task_id"`
+		Cursor         *int64 `json:"cursor"`
+		Version        *int64 `json:"version"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "project_id and idempotency_key are required")
+		return
+	}
+	if in.TaskID != "" && !validIDPattern.MatchString(in.TaskID) {
+		writeError(w, http.StatusBadRequest, "invalid task_id")
+		return
+	}
+	if in.Cursor == nil || in.Version == nil || *in.Cursor <= 0 || *in.Version < 0 {
+		writeError(w, http.StatusBadRequest, "cursor (>0) and version (>=0) are required")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body := cc.MarkMessagesRead{
+		TaskID:  in.TaskID,
+		Cursor:  *in.Cursor,
+		Version: *in.Version,
+	}
+	raw, status, err := a.callUpstream(r.Context(), p, http.MethodPost, "/v1/projects/"+url.PathEscape(in.ProjectID)+"/messages/read-state", body, in.IdempotencyKey)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

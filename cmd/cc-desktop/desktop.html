@@ -65,6 +65,12 @@
               <button type="button" id="refresh-ade-btn" class="mini-btn" title="刷新工作台">↻</button>
             </div>
           </div>
+          <button type="button" id="lobby-channel-btn" class="tree-item channel-btn">
+            <span class="tree-row">
+              <span class="tree-label"># 项目大厅 · 全员公共群</span>
+              <span id="lobby-msg-count" class="count-badge">0</span>
+            </span>
+          </button>
           <div class="filter-row" role="group" aria-label="任务状态过滤">
             <button type="button" class="chip is-active" data-task-filter="all">全部</button>
             <button type="button" class="chip" data-task-filter="running">运行</button>
@@ -116,19 +122,61 @@
             <button type="button" class="btn-compact btn-danger" data-action="cancel-request">Cancel</button>
           </div>
 
+          <div class="chat-room-bar" id="chat-room-bar">
+            <div class="chat-room-top">
+              <div class="seg-group" role="group" aria-label="群聊频道">
+                <button type="button" class="seg-btn is-active" data-chat-scope="task"># 任务群聊</button>
+                <button type="button" class="seg-btn" data-chat-scope="lobby"># 项目大厅</button>
+                <button type="button" class="seg-btn" data-chat-scope="all">全部动态</button>
+              </div>
+              <span id="chat-policy-pill" class="pill mono" title="讨论严格隔离，不自动注入 Agent 执行上下文">隔离讨论 · 不改状态</span>
+              <span id="chat-round-pill" class="pill mono" hidden>回合: 0/100</span>
+              <span id="chat-unread-pill" class="pill pill-unread mono" hidden>未读: 0</span>
+              <button type="button" id="chat-mark-read-btn" class="mini-btn" disabled>标为已读</button>
+            </div>
+            <div class="chat-participants-row" id="chat-participants-row">
+              <span class="muted-xs">成员:</span>
+              <div id="chat-participants" class="chat-participants"></div>
+            </div>
+          </div>
+
           <div class="timeline scroll-y" id="timeline-feed" role="log" aria-live="polite"></div>
 
-          <form id="message-form" class="composer">
-            <select id="message-type" class="select-compact" aria-label="消息类型">
-              <option value="message.send">message.send</option>
-              <option value="observation">observation</option>
-              <option value="request.help">request.help</option>
-              <option value="proposal.replan">proposal.replan</option>
-              <option value="evidence.submit">evidence.submit</option>
-              <option value="approval.request">approval.request</option>
-            </select>
-            <input type="text" id="message-text" class="composer-input" placeholder="向当前项目/任务发送结构化协作消息（Enter 发送）…" autocomplete="off">
-            <button type="submit" class="btn-compact btn-primary">发送</button>
+          <form id="message-form" class="composer-wrap">
+            <div id="reply-banner" class="reply-banner" hidden>
+              <span id="reply-banner-text" class="mono"></span>
+              <button type="button" id="clear-reply-btn" class="mini-btn">取消引用</button>
+            </div>
+            <div id="structured-fields" class="structured-fields" hidden>
+              <input type="text" id="msg-tool-id" class="input-compact mono" placeholder="Tool ID（例如 git-status）" hidden>
+              <select id="msg-blocking" class="select-compact" aria-label="是否阻塞" hidden>
+                <option value="false">非阻塞</option>
+                <option value="true">阻塞中 (blocking)</option>
+              </select>
+              <input type="text" id="msg-changes" class="input-compact" placeholder="变更项（逗号分隔，1–20 项）" hidden>
+              <input type="text" id="msg-action" class="input-compact" placeholder="待审批动作描述（必填）" hidden>
+              <select id="msg-risk" class="select-compact" aria-label="风险等级" hidden>
+                <option value="low">风险: low</option>
+                <option value="medium">风险: medium</option>
+                <option value="high">风险: high</option>
+              </select>
+              <input type="text" id="msg-artifact-hash" class="input-compact mono" placeholder="Artifact SHA-256（可选，64 位小写 hex）" hidden>
+              <input type="text" id="msg-evidence" class="input-compact" placeholder="证据摘要（可选）" hidden>
+            </div>
+            <div class="composer">
+              <select id="message-type" class="select-compact" aria-label="消息类型">
+                <option value="message.send">message.send</option>
+                <option value="observation">observation</option>
+                <option value="request.help">request.help</option>
+                <option value="request.tool">request.tool</option>
+                <option value="proposal.replan">proposal.replan</option>
+                <option value="evidence.submit">evidence.submit</option>
+                <option value="approval.request">approval.request</option>
+              </select>
+              <span id="composer-target-pill" class="pill mono"># 项目大厅</span>
+              <input type="text" id="message-text" class="composer-input" placeholder="向当前群聊发送消息（Enter 发送）…" autocomplete="off">
+              <button type="submit" id="message-submit" class="btn-compact btn-primary">发送</button>
+            </div>
           </form>
         </section>
 

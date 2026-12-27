@@ -1325,6 +1325,17 @@ Windows amd64，Go 1.27.4，Node v24.20.0。使用合成任务、临时 SQLite �
 - **P1-2 在途交接**　修复前 API 缺少提示、CLI 未提醒、页面错误承诺原子停止。修复后 `go test -tags skipCi -count=1 -v -timeout 3m ./internal/commandcenter -run '^Test(TaskExecutionIdleGate|HarnessHandoff|ExecutionCancelCLIWarns|CancelExecutionHTTPAndCLI|UnconfirmedExecutionBlocks)'` 通过 9 项，`npm --prefix web run test:command-center` 通过 161 项，`npm --prefix web run typecheck` 退出 0。
 - **P1-3 桌面创建任务**　修复前空 ID 触发 1 次请求，宿主将请求转给上游。修复后 `go test -tags skipCi -count=1 -timeout 3m -v ./cmd/cc-desktop -run '^Test(Desktop|ADEBootstrap)'` 通过 6 项，`node --test --test-reporter=tap cmd/cc-desktop/desktop.test.mjs` 通过 11 项。
 - **P1-4 已确认提醒**　修复前真实服务确认后桌面仍显示旧提醒。修复后同 §3.88 第三项的桌面命令通过 7 个 Go 顶层测试与 12 个 JS 用例，覆盖 `/api/state` 迟到和即时刷新失败。
+- **P1-5 Git 暂存差异**　提交 `a3c2b526` 为 `git diff` 与未跟踪核验统一添加 `--literal-pathspecs` 并以 `git status --porcelain=v1 -z -uall` 复核 `??`，同时在 `loadDiff` 增加 `diffRequestSeq` 栅栏；修复后 `node --test cmd/cc-desktop/desktop.test.mjs` 通过 **13/13**，`go test -v ./cmd/cc-desktop -count=1 -timeout 2m` 全量通过。
+
+### 3.89 原生桌面端任务群聊回归（2026-12-27）
+
+Windows amd64，Go 1.26.12，Node v24.20.0。仅变更 `cmd/cc-desktop`（零新增依赖，`git diff -- go.mod go.sum` 为空）。
+
+- `node --test cmd/cc-desktop/desktop.test.mjs`：**16/16 PASS**（0 fail / 0 skip）。
+- `go test -vet=... ./cmd/cc-desktop ./clients/conformance -tags skipCi -count=1 -timeout 120s`：`clients/conformance` PASS（0.389s）；修复测试符号后 `go test -vet=... ./cmd/cc-desktop -tags skipCi -count=1 -timeout 120s` PASS（14.577s）。
+- `go test -v ./cmd/cc-desktop -count=1 -timeout 120s`：PASS（14.554s，含 `TestDesktopTaskGroupChatStructuredMessagesAndReadState` 与要求 ≥16 PASS 的 `TestDesktopJSContextIsolationAndRaceRegression`）；`go test ./clients/conformance -count=1 -timeout 120s` PASS（4.250s）。
+- 三平台交叉编译（`linux/amd64`、`darwin/arm64`、`windows/amd64`）：均通过；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**；`gofmt -l cmd/cc-desktop` 无输出。
+- 未验证：真实厂商 CLI/Agent 并发发言体验、Web 端群聊改造（本期仅桌面端）、跨 OS 实机图形窗口与屏幕阅读器、远程 CI。
 
 ## 4. 仍属集成层的测试
 

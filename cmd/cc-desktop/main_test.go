@@ -876,7 +876,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 12 || failCount != 0 || skipCount != 0 {
+	if passCount < 16 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }
@@ -1205,5 +1205,210 @@ func TestADEBootstrapBindsResolvedTaskToFactsAndDeliverables(t *testing.T) {
 	}
 	if len(delHashes2) != 1 || delHashes2[0] != hashes[taskIDs[1]] {
 		t.Fatalf("explicit task deliverables hashes = %v, want only %s", delHashes2, hashes[taskIDs[1]])
+	}
+}
+
+func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
+	ctx := context.Background()
+	store, err := cc.Open(filepath.Join(t.TempDir(), "chat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	owner := cc.Principal{TenantID: "org-chat", ActorID: "owner-chat", Kind: cc.Human}
+	viewer := cc.Principal{TenantID: "org-chat", ActorID: "viewer-chat", Kind: cc.Human}
+	mock1 := cc.Principal{TenantID: "org-chat", ActorID: "mock-1", Kind: cc.Mock}
+	mock2 := cc.Principal{TenantID: "org-chat", ActorID: "mock-2", Kind: cc.Mock}
+	org, err := store.CreateOrganization(ctx, owner, "chat-org", "Chat Org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.TenantID = org.ID
+	viewer.TenantID = org.ID
+	mock1.TenantID = org.ID
+	mock2.TenantID = org.ID
+
+	if _, err := store.SetWorkspaceRole(ctx, owner, "chat-viewer-role", cc.DefaultWorkspace, viewer.ActorID, cc.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	const projectID = "chat-proj"
+	if _, err := store.CreateProject(ctx, owner, "chat-proj-key", projectID, "Chat Project"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []cc.Principal{mock1, mock2} {
+		if _, err := store.CreateAgent(ctx, owner, "chat-agent-"+m.ActorID, cc.DefaultWorkspace, m.ActorID, m.ActorID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RegisterMock(ctx, owner, "chat-reg-"+m.ActorID, projectID, m.ActorID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	task, err := store.CreateTask(ctx, owner, "chat-task-key", projectID, cc.NewTask{
+		ID: "room-1", Title: "Room Task", Objective: "group chat test", Acceptance: "messages isolated", Budget: 25, MaxRounds: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Owner sends 1 lobby message and 1 task message; mock-1 & mock-2 send structured messages.
+	if _, err := store.SendMessage(ctx, owner, "chat-lobby-1", projectID, cc.NewMessage{
+		Type: cc.MessageSend, Text: "Project lobby announcement",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ownerTok, err := store.CreateAccessToken(ctx, owner, "chat-owner-tok", cc.DefaultWorkspace, cc.NewAccessToken{
+		Name: "chat-owner", Scopes: []cc.AccessTokenScope{cc.ScopeRead, cc.ScopeMessageSend}, ExpiresInDays: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewerTok, err := store.CreateAccessToken(ctx, viewer, "chat-viewer-tok", cc.DefaultWorkspace, cc.NewAccessToken{
+		Name: "chat-viewer", Scopes: []cc.AccessTokenScope{cc.ScopeRead}, ExpiresInDays: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authFn := func(r *http.Request) (cc.Principal, error) {
+		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(secret) == "" {
+			return cc.Principal{}, cc.ErrDenied
+		}
+		p, _, authErr := store.AuthenticateAccessToken(r.Context(), strings.TrimSpace(secret))
+		return p, authErr
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", cc.NewHTTPHandler(store, authFn))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	makeApp := func(host, credRef, secret string) *desktopApp {
+		t.Helper()
+		app, err := newDesktopApp(host, t.TempDir(), true, srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(app.Close)
+		if err := app.vault.Set(credRef, secret); err != nil {
+			t.Fatal(err)
+		}
+		app.activeProfile = &Profile{
+			ID: credRef, Label: credRef, BaseURL: srv.URL, WorkspaceID: cc.DefaultWorkspace,
+			AuthMode: "bearer", CredentialRef: credRef, DeviceID: credRef, DeviceLabel: credRef, DefaultProjectID: projectID,
+		}
+		return app
+	}
+	postDesktop := func(app *desktopApp, host, path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+path, bytes.NewReader(raw))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("X-CSRF-Token", app.csrf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		return w
+	}
+
+	ownerHost := "127.0.0.1:19451"
+	ownerApp := makeApp(ownerHost, "owner-chat-cred", ownerTok.Secret)
+
+	// Send 4 task-room messages (MaxRounds = 4): text, request.help, request.tool, proposal.replan (with causation_id).
+	w1 := postDesktop(ownerApp, ownerHost, "/api/messages/send", map[string]any{
+		"project_id": projectID, "task_id": task.ID, "message_type": "message.send",
+		"text": "Room kickoff", "idempotency_key": "chat-m1",
+	})
+	if w1.Code != http.StatusOK {
+		t.Fatalf("message 1 failed: %d %s", w1.Code, w1.Body.String())
+	}
+	var m1 cc.Message
+	_ = json.Unmarshal(w1.Body.Bytes(), &m1)
+
+	helpMsg, err := store.SendMessage(ctx, mock1, "chat-m2", projectID, cc.NewMessage{
+		Type: cc.MessageHelp, TaskID: task.ID, CausationID: m1.ID,
+		Payload: json.RawMessage(`{"question":"Need schema check","blocking":true}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SendMessage(ctx, mock2, "chat-m3", projectID, cc.NewMessage{
+		Type: cc.MessageTool, TaskID: task.ID, CausationID: helpMsg.ID,
+		Payload: json.RawMessage(`{"tool":"git-status","reason":"verify diff"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w4 := postDesktop(ownerApp, ownerHost, "/api/messages/send", map[string]any{
+		"project_id": projectID, "task_id": task.ID, "message_type": "proposal.replan",
+		"causation_id": helpMsg.ID, "payload": map[string]any{"summary": "Split task", "changes": []string{"step-1", "step-2"}},
+		"idempotency_key": "chat-m4",
+	})
+	if w4.Code != http.StatusOK {
+		t.Fatalf("message 4 (proposal.replan) failed: %d %s", w4.Code, w4.Body.String())
+	}
+
+	// 5th message must hit MaxRounds=4 -> HTTP 409 Conflict.
+	w5 := postDesktop(ownerApp, ownerHost, "/api/messages/send", map[string]any{
+		"project_id": projectID, "task_id": task.ID, "message_type": "message.send",
+		"text": "Overflow round", "idempotency_key": "chat-m5",
+	})
+	if w5.Code != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 on MaxRounds overflow, got %d %s", w5.Code, w5.Body.String())
+	}
+
+	// Task state, version, and budget must be completely untouched by chat messages.
+	afterTask, err := store.GetTask(ctx, owner, projectID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterTask.State != task.State || afterTask.Version != task.Version || afterTask.Usage != task.Usage || afterTask.Budget != task.Budget {
+		t.Fatalf("group chat mutated task: before=%+v after=%+v", task, afterTask)
+	}
+
+	// Viewer boots desktop ADE -> sees project_messages, workspace_agents, chat_policy, and unread_count > 0.
+	viewerHost := "127.0.0.1:19452"
+	viewerApp := makeApp(viewerHost, "viewer-chat-cred", viewerTok.Secret)
+	wBoot := httptest.NewRecorder()
+	viewerApp.ServeHTTP(wBoot, httptest.NewRequest(http.MethodGet, "http://"+viewerHost+"/api/ade/bootstrap?project="+projectID+"&task="+task.ID, nil))
+	if wBoot.Code != http.StatusOK {
+		t.Fatalf("viewer bootstrap failed: %d %s", wBoot.Code, wBoot.Body.String())
+	}
+	var boot struct {
+		ProjectMessages  []cc.Message        `json:"project_messages"`
+		WorkspaceAgents  []cc.AgentIdentity  `json:"workspace_agents"`
+		ProjectReadState cc.MessageReadState `json:"project_read_state"`
+		TaskReadState    cc.MessageReadState `json:"task_read_state"`
+		ChatPolicy       map[string]string   `json:"chat_policy"`
+	}
+	if err := json.Unmarshal(wBoot.Body.Bytes(), &boot); err != nil {
+		t.Fatal(err)
+	}
+	if len(boot.ProjectMessages) != 5 {
+		t.Fatalf("expected 5 project_messages (1 lobby + 4 task), got %d", len(boot.ProjectMessages))
+	}
+	if len(boot.WorkspaceAgents) != 2 {
+		t.Fatalf("expected 2 workspace_agents, got %d", len(boot.WorkspaceAgents))
+	}
+	if boot.ChatPolicy["context_isolation"] != "isolated_discussion_only" || boot.ChatPolicy["agent_scope"] != "project_registered_agents" {
+		t.Fatalf("unexpected chat_policy: %+v", boot.ChatPolicy)
+	}
+	if boot.TaskReadState.UnreadCount != 4 || boot.TaskReadState.LatestSequence <= 0 {
+		t.Fatalf("expected task unread_count=4, got %+v", boot.TaskReadState)
+	}
+
+	// Viewer marks task room read -> unread_count becomes 0 on subsequent bootstrap.
+	wRead := postDesktop(viewerApp, viewerHost, "/api/chat/read", map[string]any{
+		"project_id": projectID, "task_id": task.ID,
+		"cursor": boot.TaskReadState.LatestSequence, "version": boot.TaskReadState.Version,
+		"idempotency_key": "chat-read-1",
+	})
+	if wRead.Code != http.StatusOK {
+		t.Fatalf("viewer mark read failed: %d %s", wRead.Code, wRead.Body.String())
+	}
+	var readAfter cc.MessageReadState
+	_ = json.Unmarshal(wRead.Body.Bytes(), &readAfter)
+	if readAfter.UnreadCount != 0 || readAfter.Cursor != boot.TaskReadState.LatestSequence {
+		t.Fatalf("expected unread_count=0 after mark read, got %+v", readAfter)
 	}
 }

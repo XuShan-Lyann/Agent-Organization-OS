@@ -454,7 +454,7 @@ async function createHarness(routeHandlers = []) {
     if (req.path === "/api/git/diff") {
       return Promise.resolve(jsonResponse({ path: "", staged: false, diff: "" }));
     }
-    if (req.path === "/api/stream/select" || req.path === "/api/deliveries/poll" || req.path === "/api/deliveries/ack") {
+    if (req.path === "/api/stream/select" || req.path === "/api/deliveries/poll" || req.path === "/api/deliveries/ack" || req.path === "/api/chat/read") {
       return Promise.resolve(jsonResponse({ ok: true, stream_status: "connecting" }));
     }
     return Promise.resolve(jsonResponse({ error: `unmocked route ${req.path}` }, 404));
@@ -1222,4 +1222,195 @@ test("governed action in-flight lock prevents duplicate clicks and late Alpha co
   assert.equal(sel.value, "beta");
   assert.match(h.$("active-task-meta").textContent, /b-work.*v11/);
   h.assertAllGovernanceEnabled("Beta remains usable after Alpha late completion");
+});
+
+test("group chat separates lobby and task rooms, shows participants and max_rounds, and clears reply on context switch", async () => {
+  const lobbyMsg = {
+    sequence: 1, message_id: "m-1", project_id: "alpha", message_type: "message.send",
+    actor: { type: "human", id: "owner-1" }, text: "Lobby kickoff",
+  };
+  const helpMsg = {
+    sequence: 2, message_id: "m-2", project_id: "alpha", task_id: "t-a", message_type: "request.help",
+    actor: { type: "mock", id: "mock-1" }, payload: { question: "Need fixture path", blocking: true },
+  };
+  const replyMsg = {
+    sequence: 3, message_id: "m-3", project_id: "alpha", task_id: "t-a", message_type: "message.send",
+    causation_id: "m-2", actor: { type: "mock", id: "mock-2" }, text: "Use synthetic dir",
+  };
+  const betaPayload = bootstrapPayload({
+    projectId: "beta",
+    taskId: "b-1",
+    tasks: [makeTask("b-1", 1)],
+  });
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => betaPayload,
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => ({
+        ...bootstrapPayload({
+          projectId: "alpha",
+          taskId: "t-a",
+          tasks: [makeTask("t-a", 2, { claimant: "mock-1", assigned_claimant: "mock-2", max_rounds: 12 })],
+          transcripts: [helpMsg, replyMsg],
+        }),
+        project_messages: [lobbyMsg, helpMsg, replyMsg],
+        workspace_agents: [{ id: "mock-1", workspace_id: "default", name: "Mock 1", active: true }],
+        project_read_state: { project_id: "alpha", cursor: 0, version: 0, latest_sequence: 3, unread_count: 3 },
+        task_read_state: { project_id: "alpha", task_id: "t-a", cursor: 0, version: 0, latest_sequence: 3, unread_count: 2 },
+        chat_policy: { context_isolation: "isolated_discussion_only", agent_scope: "project_registered_agents" },
+      }),
+    },
+  ]);
+  await h.boot();
+
+  assert.equal(h.$("lobby-msg-count").textContent, "1");
+  assert.equal(h.$("chat-round-pill").textContent, "回合: 2/12");
+  assert.equal(h.$("chat-round-pill").hidden, false);
+  const feedText = h.$("timeline-feed").textContent;
+  assert.match(feedText, /Need fixture path/);
+  assert.match(feedText, /Use synthetic dir/);
+  assert.equal(feedText.includes("Lobby kickoff"), false);
+  assert.match(h.$("chat-participants").textContent, /@mock-1/);
+  assert.match(h.$("chat-participants").textContent, /@mock-2/);
+
+  // Clicking Reply populates reply banner and targets the referenced message.
+  const replyBtn = h.doc.querySelectorAll("[data-reply-id]").find((b) => b.getAttribute("data-reply-id") === "m-2");
+  assert.ok(replyBtn, "reply button rendered");
+  replyBtn.click();
+  assert.equal(h.$("reply-banner").hidden, false);
+  assert.match(h.$("reply-banner-text").textContent, /m-2/);
+
+  // Switching to Lobby shows only lobby message and updates composer target pill.
+  h.$("lobby-channel-btn").click();
+  assert.match(h.$("timeline-feed").textContent, /Lobby kickoff/);
+  assert.equal(h.$("timeline-feed").textContent.includes("Need fixture path"), false);
+  assert.equal(h.$("chat-round-pill").hidden, true);
+  assert.equal(h.$("composer-target-pill").textContent, "发送至: # 项目大厅");
+
+  // Switching projects clears reply state.
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+  assert.equal(h.$("reply-banner").hidden, true);
+});
+
+test("structured message composer builds mutually-exclusive payload for request.tool and proposal.replan and reuses idempotency key on retry", async () => {
+  let sendAttempt = 0;
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "t-a",
+        tasks: [makeTask("t-a", 1)],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/messages/send",
+      respond: () => {
+        sendAttempt += 1;
+        if (sendAttempt === 1) return { status: 503, data: { error: "temporary error" } };
+        return { sequence: 1, message_id: "m-new" };
+      },
+    },
+  ]);
+  await h.boot();
+
+  h.$("message-type").value = "request.tool";
+  h.fire(h.$("message-type"), "change");
+  assert.equal(h.$("structured-fields").hidden, false);
+  assert.equal(h.$("msg-tool-id").hidden, false);
+  h.$("msg-tool-id").value = "git-status";
+  h.$("message-text").value = "check repo state";
+  h.fire(h.$("message-form"), "submit");
+  await h.settle();
+
+  // Retry unchanged request after 503 must reuse idempotency_key and omit text.
+  h.fire(h.$("message-form"), "submit");
+  await h.settle();
+
+  const toolPosts = h.calls.filter((c) => c.path === "/api/messages/send");
+  assert.equal(toolPosts.length, 2);
+  assert.equal(toolPosts[0].body.idempotency_key, toolPosts[1].body.idempotency_key);
+  assert.deepEqual(toolPosts[0].body.payload, { tool: "git-status", reason: "check repo state" });
+  assert.equal("text" in toolPosts[0].body, false);
+
+  h.$("message-type").value = "proposal.replan";
+  h.fire(h.$("message-type"), "change");
+  h.$("message-text").value = "replan phase";
+  h.$("msg-changes").value = "split step, add test";
+  h.fire(h.$("message-form"), "submit");
+  await h.settle();
+
+  const replanPost = h.calls.filter((c) => c.path === "/api/messages/send").at(-1).body;
+  assert.deepEqual(replanPost.payload, { summary: "replan phase", changes: ["split step", "add test"] });
+  assert.equal("text" in replanPost, false);
+});
+
+test("chat mark-read advances cursor with version, fences stale responses, and clears unread badges", async () => {
+  const alphaRead = deferred();
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => ({
+        ...bootstrapPayload({
+          projectId: "beta",
+          taskId: "b-1",
+          tasks: [makeTask("b-1", 1)],
+        }),
+        project_messages: [
+          { sequence: 5, message_id: "b-m5", project_id: "beta", task_id: "b-1", message_type: "message.send", actor: { type: "human", id: "owner" }, text: "Beta msg" },
+        ],
+        task_read_state: { project_id: "beta", task_id: "b-1", cursor: 0, version: 0, latest_sequence: 5, unread_count: 1 },
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => ({
+        ...bootstrapPayload({
+          projectId: "alpha",
+          taskId: "t-a",
+          tasks: [makeTask("t-a", 1)],
+        }),
+        project_messages: [
+          { sequence: 1, message_id: "a-m1", project_id: "alpha", task_id: "t-a", message_type: "message.send", actor: { type: "human", id: "owner" }, text: "Read msg" },
+          { sequence: 2, message_id: "a-m2", project_id: "alpha", task_id: "t-a", message_type: "message.send", actor: { type: "mock", id: "mock-1" }, text: "Unread msg" },
+        ],
+        task_read_state: { project_id: "alpha", task_id: "t-a", cursor: 1, version: 0, latest_sequence: 2, unread_count: 1 },
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/chat/read",
+      respond: (r) => r.body.project_id === "alpha"
+        ? alphaRead.promise
+        : { project_id: "beta", task_id: "b-1", cursor: 5, version: 1, latest_sequence: 5, unread_count: 0 },
+    },
+  ]);
+  await h.boot();
+
+  assert.equal(h.$("chat-unread-pill").textContent, "未读: 1");
+  assert.equal(h.$("chat-mark-read-btn").disabled, false);
+
+  // Trigger Alpha mark-read, switch to Beta before it completes, then resolve Alpha late.
+  h.$("chat-mark-read-btn").click();
+  await h.settle();
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+  assert.equal(h.$("chat-unread-pill").textContent, "未读: 1");
+
+  alphaRead.resolve({ project_id: "alpha", task_id: "t-a", cursor: 2, version: 1, latest_sequence: 2, unread_count: 0 });
+  await h.settle();
+  assert.equal(h.$("chat-unread-pill").textContent, "未读: 1", "late alpha read response must not overwrite beta");
+
+  // Mark Beta read normally.
+  h.$("chat-mark-read-btn").click();
+  await h.settle();
+  assert.equal(h.$("chat-unread-pill").textContent, "未读: 0");
+  assert.equal(h.$("chat-mark-read-btn").disabled, true);
 });

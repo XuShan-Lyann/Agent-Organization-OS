@@ -64,6 +64,16 @@ skeleton):
      read-only local workspace directory inspector that masks sensitive
      filenames without reading file bytes, and runs allowlisted `ccctl`
      diagnostics in-process via `commandcenter.RunCLI` with output redaction.
+   - Provides task-scoped group chat rooms (`# 任务群聊` / `# 项目大厅` / `全部动态`)
+     backed by existing `/v1/projects/{project}/messages`, `/messages/read-state`,
+     and `/v1/workspaces/{workspace}/agents` APIs: strict discussion isolation
+     (`isolated_discussion_only`, messages never auto-enter Agent execution
+     context or mutate tasks/budgets/approvals), permissive project-registered
+     Agent speaking bounded by `max_rounds` (1–100), participant roster with
+     `@mention`, reply-to (`causation_id`), private read cursors
+     (`POST /api/chat/read`), and mutually-exclusive structured payloads for all
+     7 message types (`message.send`, `request.help`, `request.tool`,
+     `proposal.replan`, `observation`, `evidence.submit`, `approval.request`).
 3. **CI verification gates**:
    - `.github/workflows/sdk-conformance.yml` runs `clients/shared`,
      `clients/desktop`, and `clients/mobile` unit tests + TypeScript type checks,

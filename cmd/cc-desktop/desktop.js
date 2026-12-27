@@ -17,6 +17,15 @@
     attention: null,
     facts: null,
     deliverables: null,
+    projectMessages: null,
+    workspaceAgents: [],
+    projectReadState: null,
+    taskReadState: null,
+    chatPolicy: null,
+    chatScope: "task",
+    replyToMessageId: "",
+    msgAttempt: null,
+    chatReadAttempt: null,
     recentEvents: [],
     deliveries: [],
     ackAttempts: new Map(),
@@ -118,6 +127,14 @@
     state.deliverables = null;
     state.budget = null;
     state.attention = null;
+    state.projectMessages = null;
+    state.workspaceAgents = [];
+    state.projectReadState = null;
+    state.taskReadState = null;
+    state.chatPolicy = null;
+    state.replyToMessageId = "";
+    state.msgAttempt = null;
+    state.chatReadAttempt = null;
     state.loadedProjectId = "";
     state.loadedTaskId = "";
   }
@@ -132,10 +149,13 @@
     state.adeRequestSeq += 1;
     state.projectId = projectId || "";
     state.taskId = taskId || "";
+    if (taskId) state.chatScope = "task";
     state.loadingContext = true;
     state.actionInFlight = false;
     state.taskAttempt = null;
     el("task-submit").disabled = false;
+    const msgSubmit = el("message-submit");
+    if (msgSubmit) msgSubmit.disabled = false;
     clearLoadedContext();
     if (clearProjectList) state.projects = [];
     if (state.projectId !== previousProject) state.recentEvents = [];
@@ -150,6 +170,80 @@
       void apiPost("/api/stream/select", { project_id: state.projectId }).catch(() => {});
     }
     return refreshADE();
+  }
+
+  function allProjectMessages() {
+    if (Array.isArray(state.projectMessages)) return state.projectMessages;
+    return state.ide?.transcripts || [];
+  }
+
+  function activeMessageTaskId() {
+    if (state.chatScope === "lobby") return "";
+    return state.loadedTaskId || "";
+  }
+
+  function activeRoomReadState() {
+    const task = activeTaskObject();
+    if (state.chatScope === "task" && task) return state.taskReadState;
+    return state.projectReadState;
+  }
+
+  function currentRoomMessages() {
+    const all = allProjectMessages();
+    const task = activeTaskObject();
+    if (state.chatScope === "lobby") return all.filter((m) => !m.task_id);
+    if (state.chatScope === "all") return all;
+    if (!task) return [];
+    return all.filter((m) => m.task_id === task.id);
+  }
+
+  function updateComposerFields() {
+    const typeSel = el("message-type");
+    const msgType = typeSel ? typeSel.value : "message.send";
+    const box = el("structured-fields");
+    const toolEl = el("msg-tool-id");
+    const blockingEl = el("msg-blocking");
+    const changesEl = el("msg-changes");
+    const actionEl = el("msg-action");
+    const riskEl = el("msg-risk");
+    const hashEl = el("msg-artifact-hash");
+    const evidenceEl = el("msg-evidence");
+    const textEl = el("message-text");
+    const targetPill = el("composer-target-pill");
+    const replyBanner = el("reply-banner");
+    const replyText = el("reply-banner-text");
+
+    if (box) box.hidden = msgType === "message.send";
+    if (toolEl) toolEl.hidden = msgType !== "request.tool";
+    if (blockingEl) blockingEl.hidden = msgType !== "request.help";
+    if (changesEl) changesEl.hidden = msgType !== "proposal.replan";
+    if (actionEl) actionEl.hidden = msgType !== "approval.request";
+    if (riskEl) riskEl.hidden = msgType !== "approval.request";
+    if (hashEl) hashEl.hidden = msgType !== "evidence.submit";
+    if (evidenceEl) evidenceEl.hidden = msgType !== "observation" && msgType !== "evidence.submit";
+
+    if (textEl) {
+      const placeholders = {
+        "message.send": "向当前群聊发送消息（Enter 发送）…",
+        "request.help": "填写求助问题 question（必填）…",
+        "request.tool": "填写工具申请原因 reason（必填）…",
+        "proposal.replan": "填写重规划摘要 summary（必填）…",
+        "observation": "填写观察摘要 summary（必填）…",
+        "evidence.submit": "填写证据摘要 summary（必填）…",
+        "approval.request": "填写审批申请摘要 summary（必填）…",
+      };
+      textEl.setAttribute("placeholder", placeholders[msgType] || placeholders["message.send"]);
+    }
+
+    if (targetPill) {
+      const targetTask = activeMessageTaskId();
+      targetPill.textContent = targetTask ? `发送至: # ${targetTask}` : "发送至: # 项目大厅";
+    }
+
+    if (replyBanner && replyText) {
+      replyBanner.hidden = !state.replyToMessageId;
+      replyText.textContent = state.replyToMessageId ? `↩ 引用消息 ${state.replyToMessageId}` : "";
+    }
   }
 
   function statusClass(xy) {
@@ -305,6 +399,18 @@
 
   function renderTasks() {
     const list = el("task-list");
+    const allMsgs = state.loadingContext ? [] : allProjectMessages();
+    const msgCounts = new Map();
+    let lobbyCount = 0;
+    for (const m of allMsgs) {
+      if (m.task_id) msgCounts.set(m.task_id, (msgCounts.get(m.task_id) || 0) + 1);
+      else lobbyCount += 1;
+    }
+    const lobbyCountEl = el("lobby-msg-count");
+    if (lobbyCountEl) lobbyCountEl.textContent = String(lobbyCount);
+    const lobbyBtn = el("lobby-channel-btn");
+    if (lobbyBtn) lobbyBtn.classList.toggle("is-selected", state.chatScope === "lobby");
+
     const allTasks = state.loadingContext ? [] : (state.ide?.graph?.tasks ?? []);
     const filtered = allTasks.filter((t) => {
       if (state.taskFilter === "running") return t.state === "running" || t.state === "claimed";
@@ -322,7 +428,7 @@
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `tree-item${t.id === state.taskId ? " is-selected" : ""}`;
+      btn.className = `tree-item${t.id === state.taskId && state.chatScope !== "lobby" ? " is-selected" : ""}`;
       const row = document.createElement("div");
       row.className = "tree-row";
       const left = document.createElement("span");
@@ -334,16 +440,18 @@
       idText.className = "mono";
       idText.textContent = ` ${t.id}`;
       left.append(dot, idText);
-      const ver = document.createElement("span");
-      ver.className = "muted-xs mono";
-      ver.textContent = `v${t.version}`;
-      row.append(left, ver);
+      const rightMeta = document.createElement("span");
+      rightMeta.className = "muted-xs mono";
+      const tCount = msgCounts.get(t.id) || 0;
+      rightMeta.textContent = tCount > 0 ? `💬 ${tCount} · v${t.version}` : `v${t.version}`;
+      row.append(left, rightMeta);
 
       const title = document.createElement("span");
       title.className = "tree-label muted-xs";
       title.textContent = t.title || t.id;
       btn.append(row, title);
       btn.addEventListener("click", () => {
+        state.chatScope = "task";
         void beginContextSelection(state.projectId, t.id);
       });
       li.append(btn);
@@ -440,30 +548,211 @@
     el("termination-warning").hidden = !hasUnconfirmed;
     updateGovernanceControls();
 
+    // Group chat room header, rounds, unread count, participants
+    const taskScopeActive = state.chatScope === "task" && Boolean(task);
+    for (const b of document.querySelectorAll("[data-chat-scope]")) {
+      b.classList.toggle("is-active", b.getAttribute("data-chat-scope") === state.chatScope);
+    }
+    const policyPill = el("chat-policy-pill");
+    if (policyPill) {
+      policyPill.textContent = state.chatPolicy?.context_isolation === "isolated_discussion_only"
+        ? "隔离讨论 · 不改状态"
+        : "隔离讨论 · 不改状态";
+    }
+    const allMsgs = allProjectMessages();
+    const roomMsgs = currentRoomMessages();
+    const roundPill = el("chat-round-pill");
+    if (roundPill) {
+      if (taskScopeActive) {
+        const activeRounds = allMsgs.filter((m) => m.task_id === task.id && !m.redacted_at).length;
+        const maxRounds = task.max_rounds > 0 ? task.max_rounds : 100;
+        roundPill.textContent = `回合: ${activeRounds}/${maxRounds}`;
+        roundPill.hidden = false;
+      } else {
+        roundPill.hidden = true;
+      }
+    }
+    const rs = activeRoomReadState();
+    const unreadPill = el("chat-unread-pill");
+    if (unreadPill) {
+      if (rs && !state.loadingContext) {
+        unreadPill.textContent = `未读: ${rs.unread_count ?? 0}`;
+        unreadPill.hidden = false;
+      } else {
+        unreadPill.hidden = true;
+      }
+    }
+    const markReadBtn = el("chat-mark-read-btn");
+    if (markReadBtn) {
+      markReadBtn.disabled = !hasLoadedProject() || !rs || (rs.latest_sequence ?? 0) <= 0 || (rs.unread_count ?? 0) <= 0 || Boolean(state.chatReadAttempt?.pending);
+    }
+
+    const participantsEl = el("chat-participants");
+    if (participantsEl) {
+      const seen = new Map();
+      const addMember = (id, role) => {
+        if (!id || seen.has(id)) return;
+        seen.set(id, role);
+      };
+      if (taskScopeActive) {
+        if (task.claimant) addMember(task.claimant, "认领Agent");
+        if (task.assigned_claimant) addMember(task.assigned_claimant, "指派Agent");
+        if (task.control_owner) addMember(task.control_owner, "接管人");
+      }
+      for (const ag of state.workspaceAgents || []) {
+        if (ag && ag.id && ag.active !== false) addMember(ag.id, "Agent");
+      }
+      for (const m of roomMsgs) {
+        const aid = m.actor?.id || (typeof m.actor === "string" ? m.actor : "");
+        const role = m.actor?.type === "human" ? "人工" : "Agent";
+        if (aid) addMember(aid, role);
+      }
+      participantsEl.replaceChildren();
+      if (!seen.size) {
+        const none = document.createElement("span");
+        none.className = "muted-xs";
+        none.textContent = "暂无成员";
+        participantsEl.append(none);
+      } else {
+        for (const [id, role] of seen.entries()) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "participant-chip";
+          chip.textContent = `@${id} (${role})`;
+          chip.addEventListener("click", () => {
+            const input = el("message-text");
+            if (!input) return;
+            const prefix = input.value && !input.value.endsWith(" ") ? `${input.value} ` : input.value;
+            input.value = `${prefix}@${id} `;
+            input.focus();
+          });
+          participantsEl.append(chip);
+        }
+      }
+    }
+
+    updateComposerFields();
+
     // Collaboration timeline
     const feed = el("timeline-feed");
-    const transcripts = state.ide?.transcripts || [];
-    if (!transcripts.length) {
-      clearAndAppendEmpty(feed, "当前项目暂无协作消息。可在下方发送结构化消息。");
+    if (!roomMsgs.length) {
+      const emptyMsg = state.chatScope === "lobby"
+        ? "# 项目大厅暂无消息。可在此发送项目级协作消息。"
+        : (state.chatScope === "task" && !task
+          ? "请先选择左侧任务进入专属任务群聊，或切换至「# 项目大厅」。"
+          : "当前频道暂无协作消息。可在下方发送消息。");
+      clearAndAppendEmpty(feed, emptyMsg);
     } else {
       feed.replaceChildren();
-      for (const msg of transcripts) {
+      const readCursor = rs ? (rs.cursor ?? 0) : null;
+      for (const msg of roomMsgs) {
         const card = document.createElement("article");
         card.className = "msg-card";
         const head = document.createElement("div");
         head.className = "msg-head";
+        const metaLeft = document.createElement("span");
+        metaLeft.className = "msg-meta-group";
+        const actorType = msg.actor?.type || "agent";
+        const actor = msg.actor?.id || msg.actor || "system";
+        const roleBadge = document.createElement("span");
+        roleBadge.className = `msg-role-badge ${actorType === "human" ? "role-human" : "role-agent"}`;
+        roleBadge.textContent = actorType === "human" ? "👤 人工" : "🤖 Agent · 不可信协作输入";
         const who = document.createElement("span");
         who.className = "mono";
-        const actor = msg.actor?.id || msg.actor || "system";
-        who.textContent = `${actor} · ${msg.message_type || msg.type || "message"}${msg.task_id ? " · " + msg.task_id : ""}`;
+        who.textContent = `${actor} · ${msg.message_type || msg.type || "message"}`;
+        const roomBadge = document.createElement("span");
+        roomBadge.className = "badge";
+        roomBadge.textContent = msg.task_id ? `# ${msg.task_id}` : "# 项目大厅";
+        metaLeft.append(roleBadge, who, roomBadge);
+        if (msg.causation_id) {
+          const refBadge = document.createElement("span");
+          refBadge.className = "badge";
+          refBadge.textContent = `↩ 关联 ${msg.causation_id}`;
+          metaLeft.append(refBadge);
+        }
+        if (readCursor !== null && typeof msg.sequence === "number" && msg.sequence > readCursor) {
+          const unreadBadge = document.createElement("span");
+          unreadBadge.className = "pill pill-unread";
+          unreadBadge.textContent = "未读";
+          metaLeft.append(unreadBadge);
+        }
+        const metaRight = document.createElement("span");
+        metaRight.className = "msg-meta-group";
         const seq = document.createElement("span");
         seq.className = "mono";
         seq.textContent = `#${msg.sequence ?? ""}`;
-        head.append(who, seq);
+        metaRight.append(seq);
+        if (msg.message_id) {
+          const replyBtn = document.createElement("button");
+          replyBtn.type = "button";
+          replyBtn.className = "mini-btn";
+          replyBtn.setAttribute("data-reply-id", msg.message_id);
+          replyBtn.textContent = "回复";
+          replyBtn.addEventListener("click", () => {
+            state.replyToMessageId = msg.message_id;
+            updateComposerFields();
+            el("message-text")?.focus?.();
+          });
+          metaRight.append(replyBtn);
+        }
+        head.append(metaLeft, metaRight);
+        card.append(head);
+
         const body = document.createElement("p");
         body.className = "msg-body";
-        body.textContent = msg.redacted_at ? "[已脱敏内容]" : (msg.text || JSON.stringify(msg.payload || {}));
-        card.append(head, body);
+        const mType = msg.message_type || msg.type || "message.send";
+        const pl = msg.payload || {};
+        if (msg.redacted_at) {
+          body.textContent = "[已脱敏内容]";
+          card.append(body);
+        } else if (mType === "request.help") {
+          body.textContent = `[求助${pl.blocking ? " · 阻塞" : ""}] ${pl.question || ""}`;
+          card.append(body);
+        } else if (mType === "request.tool") {
+          body.textContent = `[申请工具: ${pl.tool || "-"}] ${pl.reason || ""}`;
+          card.append(body);
+        } else if (mType === "proposal.replan") {
+          body.textContent = `[重规划建议] ${pl.summary || ""}`;
+          card.append(body);
+          if (Array.isArray(pl.changes) && pl.changes.length) {
+            const ul = document.createElement("ul");
+            ul.className = "msg-structured-list";
+            for (const ch of pl.changes) {
+              const li = document.createElement("li");
+              li.textContent = String(ch);
+              ul.append(li);
+            }
+            card.append(ul);
+          }
+        } else if (mType === "observation") {
+          body.textContent = `[观察] ${pl.summary || ""}`;
+          card.append(body);
+          if (pl.evidence) {
+            const note = document.createElement("div");
+            note.className = "msg-structured-note mono";
+            note.textContent = `证据: ${pl.evidence}`;
+            card.append(note);
+          }
+        } else if (mType === "evidence.submit") {
+          body.textContent = `[提交证据 · 非验收] ${pl.summary || ""}`;
+          card.append(body);
+          if (pl.artifact_hash || pl.evidence) {
+            const note = document.createElement("div");
+            note.className = "msg-structured-note mono";
+            note.textContent = [pl.artifact_hash ? `Hash: ${pl.artifact_hash}` : "", pl.evidence || ""].filter(Boolean).join(" · ");
+            card.append(note);
+          }
+        } else if (mType === "approval.request") {
+          body.textContent = `[请求人工审批 · 非审批记录] ${pl.summary || ""}`;
+          card.append(body);
+          const note = document.createElement("div");
+          note.className = "msg-structured-note mono";
+          note.textContent = `动作: ${pl.action || "-"} · 风险: ${pl.risk || "-"}`;
+          card.append(note);
+        } else {
+          body.textContent = msg.text || JSON.stringify(pl);
+          card.append(body);
+        }
         feed.append(card);
       }
     }
@@ -614,6 +903,15 @@
     if (!selected || facts?.project_id !== project || facts.task_id !== task ||
         facts.task_version !== selected.version || facts.side_effects !== false) return false;
     if (ide.scoped_artifacts?.some((ref) => ref.task_id !== task) || !Array.isArray(deliverables?.artifacts)) return false;
+    if (data.project_messages != null) {
+      if (!Array.isArray(data.project_messages) || data.project_messages.some((m) => m && m.project_id && m.project_id !== project)) return false;
+    }
+    if (data.project_read_state != null) {
+      if (data.project_read_state.project_id !== project || (data.project_read_state.task_id ?? "") !== "") return false;
+    }
+    if (data.task_read_state != null) {
+      if (!task || data.task_read_state.project_id !== project || data.task_read_state.task_id !== task) return false;
+    }
     const latest = deliverables.artifacts.at(-1);
     if (!latest) return selected.artifact_version === 0 && !selected.artifact_hash;
     return latest.version > 0 && latest.version === selected.artifact_version &&
@@ -673,6 +971,11 @@
       state.attention = data.attention || null;
       state.facts = effectiveTaskId ? (data.task_facts || null) : null;
       state.deliverables = effectiveTaskId ? (data.deliverables || null) : null;
+      state.projectMessages = Array.isArray(data.project_messages) ? data.project_messages : null;
+      state.workspaceAgents = Array.isArray(data.workspace_agents) ? data.workspace_agents : [];
+      state.projectReadState = data.project_read_state || null;
+      state.taskReadState = effectiveTaskId ? (data.task_read_state || null) : null;
+      state.chatPolicy = data.chat_policy || null;
       state.loadedProjectId = responseProject;
       state.loadedTaskId = effectiveTaskId;
       state.loadingContext = false;
@@ -1035,30 +1338,167 @@
     }
   });
 
+  el("lobby-channel-btn")?.addEventListener("click", () => {
+    state.chatScope = "lobby";
+    renderTasks();
+    renderCenter();
+  });
+
+  for (const btn of document.querySelectorAll("[data-chat-scope]")) {
+    btn.addEventListener("click", () => {
+      state.chatScope = btn.getAttribute("data-chat-scope") || "task";
+      renderTasks();
+      renderCenter();
+    });
+  }
+
+  el("clear-reply-btn")?.addEventListener("click", () => {
+    state.replyToMessageId = "";
+    updateComposerFields();
+  });
+
+  el("message-type")?.addEventListener("change", () => {
+    updateComposerFields();
+  });
+
+  el("chat-mark-read-btn")?.addEventListener("click", async () => {
+    if (!hasLoadedProject() || state.chatReadAttempt?.pending) return;
+    const task = activeTaskObject();
+    const targetTask = (state.chatScope === "task" && task) ? state.loadedTaskId : "";
+    const rs = targetTask ? state.taskReadState : state.projectReadState;
+    if (!rs || (rs.latest_sequence ?? 0) <= 0 || (rs.unread_count ?? 0) <= 0) return;
+    const epoch = state.contextEpoch;
+    const targetProject = state.projectId;
+    const signature = JSON.stringify([targetProject, targetTask, rs.latest_sequence, rs.version]);
+    if (state.chatReadAttempt?.signature !== signature) {
+      state.chatReadAttempt = { signature, key: makeIdemKey("desk-read"), pending: false };
+    }
+    const attempt = state.chatReadAttempt;
+    attempt.pending = true;
+    el("chat-mark-read-btn").disabled = true;
+    try {
+      const updated = await apiPost("/api/chat/read", {
+        project_id: targetProject,
+        task_id: targetTask,
+        cursor: rs.latest_sequence,
+        version: rs.version,
+        idempotency_key: attempt.key,
+      });
+      if (epoch !== state.contextEpoch) return;
+      state.chatReadAttempt = null;
+      if (targetTask) state.taskReadState = updated;
+      else state.projectReadState = updated;
+      setStatus(`已标记 ${targetTask ? "# " + targetTask : "# 项目大厅"} 读到 #${updated.cursor}`);
+      renderCenter();
+    } catch (err) {
+      if (epoch !== state.contextEpoch) return;
+      attempt.pending = false;
+      setStatus(`标为已读失败：${err.message}`);
+      renderCenter();
+    }
+  });
+
   el("message-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const text = el("message-text").value.trim();
-    if (!text || !hasLoadedProject()) {
+    if (state.msgAttempt?.pending) return;
+    if (!hasLoadedProject()) {
       setStatus(state.loadingContext ? "当前项目上下文正在加载，请稍候再发送消息。" : "请先选择项目并输入消息内容。");
+      return;
+    }
+    const msgType = el("message-type").value || "message.send";
+    const mainText = el("message-text").value.trim();
+    if (!mainText) {
+      setStatus("请输入消息内容或摘要。");
       return;
     }
     const epoch = state.contextEpoch;
     const targetProject = state.projectId;
-    const targetTask = state.loadedTaskId;
+    const targetTask = activeMessageTaskId();
+    const reqBody = {
+      project_id: targetProject,
+      task_id: targetTask,
+      message_type: msgType,
+    };
+    if (state.replyToMessageId) reqBody.causation_id = state.replyToMessageId;
+
+    if (msgType === "message.send") {
+      reqBody.text = mainText;
+    } else if (msgType === "request.help") {
+      reqBody.payload = { question: mainText, blocking: el("msg-blocking")?.value === "true" };
+    } else if (msgType === "request.tool") {
+      const toolId = (el("msg-tool-id")?.value || "").trim();
+      if (!toolId) {
+        setStatus("请填写 Tool ID。");
+        return;
+      }
+      reqBody.payload = { tool: toolId, reason: mainText };
+    } else if (msgType === "proposal.replan") {
+      const changes = (el("msg-changes")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!changes.length) {
+        setStatus("请至少填写一项重规划变更（逗号分隔）。");
+        return;
+      }
+      reqBody.payload = { summary: mainText, changes };
+    } else if (msgType === "observation") {
+      const pl = { summary: mainText };
+      const ev = (el("msg-evidence")?.value || "").trim();
+      if (ev) pl.evidence = ev;
+      reqBody.payload = pl;
+    } else if (msgType === "evidence.submit") {
+      const pl = { summary: mainText };
+      const hash = (el("msg-artifact-hash")?.value || "").trim();
+      const ev = (el("msg-evidence")?.value || "").trim();
+      if (hash) {
+        if (!/^[a-f0-9]{64}$/.test(hash)) {
+          setStatus("Artifact Hash 须为 64 位小写十六进制 SHA-256。");
+          return;
+        }
+        pl.artifact_hash = hash;
+      }
+      if (ev) pl.evidence = ev;
+      reqBody.payload = pl;
+    } else if (msgType === "approval.request") {
+      const action = (el("msg-action")?.value || "").trim();
+      if (!action) {
+        setStatus("请填写待审批动作描述。");
+        return;
+      }
+      reqBody.payload = { summary: mainText, action, risk: el("msg-risk")?.value || "low" };
+    }
+
+    const signature = JSON.stringify(reqBody);
+    if (state.msgAttempt?.signature !== signature) {
+      state.msgAttempt = { signature, key: makeIdemKey("desk-msg"), pending: false };
+    }
+    const attempt = state.msgAttempt;
+    attempt.pending = true;
+    const submitBtn = el("message-submit");
+    if (submitBtn) submitBtn.disabled = true;
     try {
       await apiPost("/api/messages/send", {
-        project_id: targetProject,
-        task_id: targetTask,
-        message_type: el("message-type").value,
-        text,
-        idempotency_key: makeIdemKey("desk-msg"),
+        ...reqBody,
+        idempotency_key: attempt.key,
       });
       if (epoch !== state.contextEpoch) return;
+      state.msgAttempt = null;
       el("message-text").value = "";
+      if (el("msg-tool-id")) el("msg-tool-id").value = "";
+      if (el("msg-changes")) el("msg-changes").value = "";
+      if (el("msg-action")) el("msg-action").value = "";
+      if (el("msg-artifact-hash")) el("msg-artifact-hash").value = "";
+      if (el("msg-evidence")) el("msg-evidence").value = "";
+      state.replyToMessageId = "";
+      updateComposerFields();
       setStatus("已发送协作消息。");
       await refreshADE();
     } catch (err) {
+      if (epoch !== state.contextEpoch) return;
+      attempt.pending = false;
       setStatus(`发送失败：${err.message}`);
+    } finally {
+      if (epoch === state.contextEpoch && submitBtn) {
+        submitBtn.disabled = false;
+      }
     }
   });
 
