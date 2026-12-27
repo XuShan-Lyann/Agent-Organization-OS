@@ -1018,7 +1018,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 |---|---|---|
 | 任务群聊 / 项目大厅隔离与成员名单 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`、`TestDesktopJSContextIsolationAndRaceRegression`（`group chat separates lobby and task rooms, shows participants and max_rounds, and clears reply on context switch`） |
 | 全 7 类结构化协作消息与幂等重试 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（覆盖 `message.send`、`request.help`、`request.tool`、`proposal.replan`、`causation_id`、超 `max_rounds=4` 返回 HTTP 409 及任务/预算零变动）、`TestDesktopJSContextIsolationAndRaceRegression`（`structured message composer builds mutually-exclusive payload for request.tool and proposal.replan and reuses idempotency key on retry`） |
-| 私有已读游标与跨项目竞态栅栏 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState`（`viewer` 标记已读前后 `unread_count` 4→0）、`TestDesktopJSContextIsolationAndRaceRegression`（`chat mark-read advances cursor with version, fences stale responses, and clears unread badges`） |
+| 私有已读游标与跨项目竞态栅栏 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState` 验证标记已读后重新加载，任务未读数从 4 变为 0，项目未读数仍为 5。桌面脚本用例 `chat mark-read advances cursor with version, fences stale responses, and clears unread badges` 核对两个项目实际提交的任务、游标、版本号和独立幂等键，旧响应不能覆盖新项目。 |
 
 ## 3.99 验收器在途幂等占位与执行空闲栅栏补齐（2026-12-27）
 

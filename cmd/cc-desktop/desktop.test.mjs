@@ -1380,7 +1380,7 @@ test("chat mark-read advances cursor with version, fences stale responses, and c
           { sequence: 1, message_id: "a-m1", project_id: "alpha", task_id: "t-a", message_type: "message.send", actor: { type: "human", id: "owner" }, text: "Read msg" },
           { sequence: 2, message_id: "a-m2", project_id: "alpha", task_id: "t-a", message_type: "message.send", actor: { type: "mock", id: "mock-1" }, text: "Unread msg" },
         ],
-        task_read_state: { project_id: "alpha", task_id: "t-a", cursor: 1, version: 0, latest_sequence: 2, unread_count: 1 },
+        task_read_state: { project_id: "alpha", task_id: "t-a", cursor: 1, version: 1, latest_sequence: 2, unread_count: 1 },
       }),
     },
     {
@@ -1398,19 +1398,29 @@ test("chat mark-read advances cursor with version, fences stale responses, and c
   // Trigger Alpha mark-read, switch to Beta before it completes, then resolve Alpha late.
   h.$("chat-mark-read-btn").click();
   await h.settle();
+  const readPosts = () => h.calls.filter((c) => c.method === "POST" && c.path === "/api/chat/read");
+  assert.equal(readPosts().length, 1);
+  const { idempotency_key: alphaKey, ...alphaBody } = readPosts()[0].body;
+  assert.ok(alphaKey);
+  assert.deepEqual(alphaBody, { project_id: "alpha", task_id: "t-a", cursor: 2, version: 1 });
   const sel = h.$("project-select");
   sel.value = "beta";
   h.fire(sel, "change");
   await h.settle();
   assert.equal(h.$("chat-unread-pill").textContent, "未读: 1");
 
-  alphaRead.resolve({ project_id: "alpha", task_id: "t-a", cursor: 2, version: 1, latest_sequence: 2, unread_count: 0 });
+  alphaRead.resolve({ project_id: "alpha", task_id: "t-a", cursor: 2, version: 2, latest_sequence: 2, unread_count: 0 });
   await h.settle();
   assert.equal(h.$("chat-unread-pill").textContent, "未读: 1", "late alpha read response must not overwrite beta");
 
   // Mark Beta read normally.
   h.$("chat-mark-read-btn").click();
   await h.settle();
+  assert.equal(readPosts().length, 2);
+  const { idempotency_key: betaKey, ...betaBody } = readPosts()[1].body;
+  assert.ok(betaKey);
+  assert.notEqual(betaKey, alphaKey);
+  assert.deepEqual(betaBody, { project_id: "beta", task_id: "b-1", cursor: 5, version: 0 });
   assert.equal(h.$("chat-unread-pill").textContent, "未读: 0");
   assert.equal(h.$("chat-mark-read-btn").disabled, true);
 });

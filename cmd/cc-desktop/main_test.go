@@ -1369,21 +1369,27 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 	// Viewer boots desktop ADE -> sees project_messages, workspace_agents, chat_policy, and unread_count > 0.
 	viewerHost := "127.0.0.1:19452"
 	viewerApp := makeApp(viewerHost, "viewer-chat-cred", viewerTok.Secret)
-	wBoot := httptest.NewRecorder()
-	viewerApp.ServeHTTP(wBoot, httptest.NewRequest(http.MethodGet, "http://"+viewerHost+"/api/ade/bootstrap?project="+projectID+"&task="+task.ID, nil))
-	if wBoot.Code != http.StatusOK {
-		t.Fatalf("viewer bootstrap failed: %d %s", wBoot.Code, wBoot.Body.String())
-	}
-	var boot struct {
+	type chatBootstrap struct {
 		ProjectMessages  []cc.Message        `json:"project_messages"`
 		WorkspaceAgents  []cc.AgentIdentity  `json:"workspace_agents"`
 		ProjectReadState cc.MessageReadState `json:"project_read_state"`
 		TaskReadState    cc.MessageReadState `json:"task_read_state"`
 		ChatPolicy       map[string]string   `json:"chat_policy"`
 	}
-	if err := json.Unmarshal(wBoot.Body.Bytes(), &boot); err != nil {
-		t.Fatal(err)
+	loadChat := func() chatBootstrap {
+		t.Helper()
+		wBoot := httptest.NewRecorder()
+		viewerApp.ServeHTTP(wBoot, httptest.NewRequest(http.MethodGet, "http://"+viewerHost+"/api/ade/bootstrap?project="+projectID+"&task="+task.ID, nil))
+		if wBoot.Code != http.StatusOK {
+			t.Fatalf("viewer bootstrap failed: %d %s", wBoot.Code, wBoot.Body.String())
+		}
+		var boot chatBootstrap
+		if err := json.Unmarshal(wBoot.Body.Bytes(), &boot); err != nil {
+			t.Fatal(err)
+		}
+		return boot
 	}
+	boot := loadChat()
 	if len(boot.ProjectMessages) != 5 {
 		t.Fatalf("expected 5 project_messages (1 lobby + 4 task), got %d", len(boot.ProjectMessages))
 	}
@@ -1392,6 +1398,9 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 	}
 	if boot.ChatPolicy["context_isolation"] != "isolated_discussion_only" || boot.ChatPolicy["agent_scope"] != "project_registered_agents" {
 		t.Fatalf("unexpected chat_policy: %+v", boot.ChatPolicy)
+	}
+	if boot.ProjectReadState.ProjectID != projectID || boot.ProjectReadState.TaskID != "" || boot.ProjectReadState.UnreadCount != 5 {
+		t.Fatalf("expected 5 unread project messages, got %+v", boot.ProjectReadState)
 	}
 	if boot.TaskReadState.UnreadCount != 4 || boot.TaskReadState.LatestSequence <= 0 {
 		t.Fatalf("expected task unread_count=4, got %+v", boot.TaskReadState)
@@ -1407,8 +1416,20 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 		t.Fatalf("viewer mark read failed: %d %s", wRead.Code, wRead.Body.String())
 	}
 	var readAfter cc.MessageReadState
-	_ = json.Unmarshal(wRead.Body.Bytes(), &readAfter)
+	if err := json.Unmarshal(wRead.Body.Bytes(), &readAfter); err != nil {
+		t.Fatal(err)
+	}
 	if readAfter.UnreadCount != 0 || readAfter.Cursor != boot.TaskReadState.LatestSequence {
 		t.Fatalf("expected unread_count=0 after mark read, got %+v", readAfter)
+	}
+	if readAfter.ProjectID != projectID || readAfter.TaskID != task.ID || readAfter.Version != boot.TaskReadState.Version+1 {
+		t.Fatalf("unexpected task scope or version after mark read: %+v", readAfter)
+	}
+	refreshed := loadChat()
+	if refreshed.TaskReadState != readAfter {
+		t.Fatalf("reloaded task cursor = %+v, want %+v", refreshed.TaskReadState, readAfter)
+	}
+	if refreshed.ProjectReadState != boot.ProjectReadState {
+		t.Fatalf("task read changed project cursor: before=%+v after=%+v", boot.ProjectReadState, refreshed.ProjectReadState)
 	}
 }
