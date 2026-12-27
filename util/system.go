@@ -16,7 +16,10 @@ package util
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -182,8 +185,16 @@ func GetVersionInfo() (*VersionInfo, error) {
 		CommitOffset: -1,
 	}
 
-	r, err := git.PlainOpen(getRootPath())
+	root := getRootPath()
+	r, err := git.PlainOpen(root)
 	if err != nil {
+		// go-git selects its object hash at build time. Keep its existing
+		// SHA-1 path and only try native Git for unsupported extensions.
+		if errors.Is(err, git.ErrUnsupportedExtensionRepositoryFormatVersion) || errors.Is(err, git.ErrUnknownExtension) {
+			if info, ok := sha256VersionInfo(root); ok {
+				return info, nil
+			}
+		}
 		return res, err
 	}
 	ref, err := r.Head()
@@ -238,6 +249,90 @@ func GetVersionInfo() (*VersionInfo, error) {
 		CommitOffset: commitOffset,
 	}
 	return res, nil
+}
+
+// sha256VersionInfo reads only the application's local checkout. On failure
+// keep the original open error and allow build/file metadata to take over.
+func sha256VersionInfo(root string) (*VersionInfo, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var env []string
+	for _, item := range os.Environ() {
+		key, _, _ := strings.Cut(item, "=")
+		if !strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			env = append(env, item)
+		}
+	}
+	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
+		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	read := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = root
+		cmd.Env = append(env, "GIT_DIR="+filepath.Join(root, ".git"))
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	format, err := read("rev-parse", "--show-object-format=storage")
+	if err != nil || strings.TrimSpace(format) != "sha256" {
+		return nil, false
+	}
+
+	// Include HEAD even with no tags. Annotated tags also produce a peeled
+	// entry ending in ^{} whose object ID is the target commit.
+	refs, err := read("show-ref", "--head", "--tags", "--dereference")
+	if err != nil {
+		return nil, false
+	}
+	var head string
+	tags := make(map[string]string)
+	for line := range strings.Lines(refs) {
+		id, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if ref == "HEAD" {
+			head = id
+		} else if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+			tags[id] = strings.TrimSuffix(tag, "^{}")
+		}
+	}
+	if len(head) != 64 {
+		return nil, false
+	}
+	history, err := read("rev-list", "--parents", head)
+	if err != nil {
+		return nil, false
+	}
+	parents := make(map[string][]string)
+	for line := range strings.Lines(history) {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			parents[fields[0]] = fields[1:]
+		}
+	}
+	if _, ok := parents[head]; !ok {
+		return nil, false
+	}
+
+	// Match go-git's default preorder traversal, including merges. Native
+	// Git's date ordering and describe distance can pick a different tag.
+	offset := 0
+	version := ""
+	stack := []string{head}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		next, unseen := parents[id]
+		if !unseen {
+			continue
+		}
+		delete(parents, id)
+		if version = tags[id]; version != "" {
+			break
+		}
+		offset++
+		for i := len(next) - 1; i >= 0; i-- {
+			stack = append(stack, next[i])
+		}
+	}
+	return &VersionInfo{Version: normalizeVersionInfoVersion(version, head), CommitId: head, CommitOffset: offset}, true
 }
 
 func normalizeVersionInfoVersion(version string, commitId string) string {

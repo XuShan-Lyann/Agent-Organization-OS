@@ -15,9 +15,16 @@
 package util
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-open-agent/openagent/internal/cli"
+	"github.com/the-open-agent/openagent/internal/testenv"
 )
 
 func TestGetVersionInfoFromBuildSkipsDefaultMetadata(t *testing.T) {
@@ -100,5 +107,82 @@ func TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable(t *testing.T) {
 	}
 	if versionInfo.Version == "" {
 		t.Fatalf("expected display version to fall back to commit ID: %+v", versionInfo)
+	}
+}
+
+func TestGetVersionInfoGitObjectFormats(t *testing.T) {
+	binary := testenv.RequireBinary(t, "git")
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			root, empty := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "conf"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "conf", "app.conf"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(root)
+			var env []string
+			for _, item := range os.Environ() {
+				if !strings.HasPrefix(strings.ToUpper(item), "GIT_") {
+					env = append(env, item)
+				}
+			}
+			env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+			run := func(args ...string) string {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				flags := []string{
+					"-c", "core.hooksPath=" + empty, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+					"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+				}
+				cmd := exec.CommandContext(ctx, binary, append(flags, args...)...)
+				cmd.Env = env
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("fixture git %s: %v", args[0], err)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			run("init", "--template="+empty, "--initial-branch=main", "--object-format="+format)
+			// Neither another repository supplied by the caller nor its config
+			// should determine the version of the running application.
+			t.Setenv("GIT_DIR", empty)
+			check := func(tag string, offset int) {
+				t.Helper()
+				id := run("rev-parse", "HEAD")
+				if tag == "" {
+					tag = id[:8]
+				}
+				want := VersionInfo{Version: tag, CommitId: id, CommitOffset: offset}
+				got, err := GetVersionInfo()
+				if err != nil || got == nil || *got != want {
+					t.Fatalf("GetVersionInfo = %+v, %v, want %+v", got, err, want)
+				}
+			}
+			run("commit", "--allow-empty", "-m", "base")
+			check("", 1)
+			run("tag", "v1")
+			check("v1", 0)
+			run("checkout", "-b", "topic")
+			run("commit", "--allow-empty", "-m", "topic")
+			run("tag", "-a", "v-topic", "-m", "topic tag")
+			check("v-topic", 0)
+			run("checkout", "main")
+			run("commit", "--allow-empty", "-m", "main")
+			run("merge", "--no-ff", "topic", "-m", "merge")
+			// The first parent reaches v1 before the tagged second parent.
+			check("v1", 2)
+			run("tag", "-a", "release/v2", "-m", "release")
+			run("commit", "--allow-empty", "-m", "next")
+			check("release/v2", 1)
+			t.Setenv("PATH", empty)
+			if format == "sha1" {
+				check("release/v2", 1)
+			} else if got, err := GetVersionInfo(); err == nil || got == nil || *got != (VersionInfo{CommitOffset: -1}) {
+				t.Fatalf("missing Git must leave build/file fallback available: %+v, %v", got, err)
+			}
+		})
 	}
 }
