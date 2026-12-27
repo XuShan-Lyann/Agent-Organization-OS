@@ -442,10 +442,26 @@ func (s *Store) adapterSlotLimits(ctx context.Context, p Principal, project, ada
 	return workspace, adapter.Capabilities.MaxConcurrency, adapter.Capabilities.QueueDepth, nil
 }
 
+// readExecutionReceipt resolves an idempotency record to the authoritative
+// execution row in the same transaction. cc_command proves request identity;
+// cc_execution owns the latest cancellation and termination-confirmation state.
+func readExecutionReceipt(ctx context.Context, tx *sql.Tx, p Principal, project, task, response string) (Execution, error) {
+	var stored Execution
+	if err := json.Unmarshal([]byte(response), &stored); err != nil {
+		return Execution{}, err
+	}
+	if !validID(stored.ID) || stored.ProjectID != project || stored.TaskID != task {
+		return Execution{}, ErrConflict
+	}
+	// This is a pure read: replay never emits events, mutates either record, or
+	// restarts work, including when the original runner failed to settle.
+	return readExecution(ctx, tx, p, project, task, stored.ID)
+}
+
 // executionReceipt returns a committed execution result for an identical
 // command in a short transaction. A replay must not acquire a queue slot,
 // because the original execution may still be holding it.
-func (s *Store) executionReceipt(ctx context.Context, p Principal, project, key, fingerprint string) (Execution, bool, error) {
+func (s *Store) executionReceipt(ctx context.Context, p Principal, project, task, key, fingerprint string) (Execution, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Execution{}, false, err
@@ -468,15 +484,15 @@ func (s *Store) executionReceipt(ctx context.Context, p Principal, project, key,
 	if storedHash != fingerprint {
 		return Execution{}, false, ErrConflict
 	}
-	var stored Execution
-	if err := json.Unmarshal([]byte(response), &stored); err != nil {
+	replayed, err := readExecutionReceipt(ctx, tx, p, project, task, response)
+	if err != nil {
 		return Execution{}, false, err
 	}
-	return stored, true, nil
+	return replayed, true, nil
 }
 
 func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprint, project, task string, request ExecutionRequest) (executionStart, error) {
-	if stored, ok, err := s.executionReceipt(ctx, p, project, key, fingerprint); err != nil {
+	if stored, ok, err := s.executionReceipt(ctx, p, project, task, key, fingerprint); err != nil {
 		return executionStart{}, err
 	} else if ok {
 		return executionStart{Execution: stored}, nil
@@ -527,11 +543,11 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 		if storedHash != fingerprint {
 			return executionStart{}, ErrConflict
 		}
-		var stored Execution
-		if err := json.Unmarshal([]byte(response), &stored); err != nil {
+		replayed, err := readExecutionReceipt(ctx, tx, p, project, task, response)
+		if err != nil {
 			return executionStart{}, err
 		}
-		return executionStart{Execution: stored}, nil
+		return executionStart{Execution: replayed}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return executionStart{}, err

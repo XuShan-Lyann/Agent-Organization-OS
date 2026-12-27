@@ -225,6 +225,56 @@ func TestExecutionReplayWhileRunningDoesNotStartTwice(t *testing.T) {
 	}
 }
 
+func TestExecutionReceiptAfterCancelWithoutRunnerSettlement(t *testing.T) {
+	fixture := newLocalFixture(t)
+	for round := 0; round < 5; round++ {
+		t.Run(strconv.Itoa(round+1), func(t *testing.T) {
+			task := start(t, fixture.store, create(t, fixture.store, "cancel-receipt-"+strconv.Itoa(round)))
+			request := executionRequest(task, fixture.adapter, fixture.program, "echo", "must-not-run")
+			normalized, _, _, err := normalizeExecutionRequest(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fingerprint, err := commandFingerprint("execution.start", struct {
+				Project string
+				Task    string
+				Request ExecutionRequest
+			}{"demo", task.ID, normalized})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := "execute-cancel-receipt-" + strconv.Itoa(round)
+			started, err := fixture.store.beginExecution(ctx, mock, key, fingerprint, "demo", task.ID, normalized)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer started.release()
+
+			// Simulate a runner that disappears after admission and never calls
+			// finishExecution. Cancellation still commits the durable terminal state.
+			cancelled, err := fixture.store.CancelExecution(ctx, operator, "cancel-receipt-"+strconv.Itoa(round), "demo", task.ID, started.Execution.ID, CancelExecution{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelled.State != ExecutionCancelled {
+				t.Fatalf("cancelled=%+v", cancelled)
+			}
+			replay, err := fixture.store.Execute(ctx, mock, key, "demo", task.ID, normalized)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if replay.ID != started.Execution.ID || replay.State != ExecutionCancelled ||
+				replay.TerminationUnconfirmed != cancelled.TerminationUnconfirmed || replay.FinishedAt != cancelled.FinishedAt {
+				t.Fatalf("stale replay=%+v cancelled=%+v", replay, cancelled)
+			}
+			history, err := fixture.store.Executions(ctx, operator, "demo", task.ID)
+			if err != nil || len(history) != 1 {
+				t.Fatalf("execution restarted or duplicated: history=%+v err=%v", history, err)
+			}
+		})
+	}
+}
+
 func TestTaskExecutionIdleGate(t *testing.T) {
 	fixture := newLocalFixture(t)
 	s := fixture.store
