@@ -1,6 +1,6 @@
 # Go 测试执行指南
 
-> v38 的 P0、P1、桌面群聊与验收器回归见 §3.87–§3.90，2026-12-28 的整体验收见 §3.91。修复顺序和命名测试见 [P0 与 P1 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
+> v38 的 P0、P1、桌面群聊与验收器回归见 §3.87–§3.90，2026-12-28 的整体验收见 §3.91，Git 版本信息兼容性与测试隔离复验见 §3.92。修复顺序和命名测试见 [P0 与 P1 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
 
 > 实测时间：2026-12-02。环境：Windows / amd64、Go 1.27.4、Node v24.20.0。本文记录可复现命令与当前结果，不把“测试通过”扩大成“所有集成环境已验证”。
 
@@ -1375,6 +1375,24 @@ go test -race -timeout 30m -count=1 -v ./internal/commandcenter
 - 当前仓库使用 SHA-256 对象格式。`TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable` 因读取库不支持 `objectformat` 扩展跳过。另用 `go test -c -tags skipCi` 编译 `./util`，在仅有一条合成提交和空 `conf/app.conf` 的临时 SHA-1 仓库运行同一用例，通过。此结果只适用于该临时仓库，未计入 617 项。
 - Web 测试输出 `NO_I18NEXT_INSTANCE`，浏览器驱动报告无法解析部分 `IPAddressSpace: Loopback` 事件。原始日志保留这些警告，页面断言和浏览器验收脚本均成功。
 - 范围限于本机。未验证远程 CI、跨进程验收器等待合并、物理设备与屏幕阅读器、生产 SSH 或真实容器环境。Linux 交叉静态检查不覆盖 Linux 运行时行为。
+
+### 3.92 Git SHA-256 版本读取与许可证测试隔离（2026-12-28）
+
+§3.91 中唯一跳过的测试已在本机 SHA-256 仓库实际运行通过。环境为 Windows amd64、Go 1.27.4、Git 2.56.1。未更换依赖，未改变数据库 schema。
+
+- `6e68aef1` 的 `TestGetVersionInfoGitObjectFormats` 在两个合成仓库中构建同一段历史。修复前 SHA-1 子测试通过，SHA-256 子测试在首次读取时失败。修复后均通过，覆盖无标签时使用前 8 位、轻量标签、附注标签、合并父节点顺序、完整提交 ID、提交偏移、外部 `GIT_DIR` 干扰和找不到 Git 的场景。
+- SHA-1 沿用 `go-git`。遇到不支持的扩展时，使用本机 Git 判断仓库对象格式，仅对 SHA-256 读取本地引用和可见历史。读取限时 10 秒，禁止按需拉取对象。浅克隆只计算可见祖先。无可用 Git 或读取失败时保留原错误和空版本结果，控制器仍可尝试构建信息和版本文件。
+- `387675a5` 将默认测试层的 `TestUpdateAllHeaders` 限定到临时仓库。连续两次运行检查 Go、JS 文件只添加一次许可证，原有完整许可证、第三方 JS 和无关文件保持不变。复跑后没有改动真实工作树。
+
+```powershell
+go test -tags skipCi -count=1 -v -timeout 3m ./util
+go test -race -count=1 -v -timeout 4m ./util
+go vet ./util
+go run -mod=readonly ./tools/dependencyreport -check
+go run -mod=readonly ./sdk/conformance/runner
+```
+
+本地 `util` 在 `skipCi` 下通过 14 项，默认标签下的竞态检测通过 16 项，两次均零跳过。独立复跑 `clients/conformance`、`cmd/cc-desktop`、`tools/ccrace-evidence`、`tools/ccrelease-evidence`、`sdk/conformance/runner` 和 `util` 共 48 项通过。许可证清单与 184 个模块一致。TypeScript 和 Python 各完成 8 步回环联调，重复请求后仍只有 1 个任务和 1 条消息。
 
 ## 4. 仍属集成层的测试
 

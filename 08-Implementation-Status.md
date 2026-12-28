@@ -1,6 +1,6 @@
 # 实现状态表
 
-> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊与验收器改动见 §3.98–§3.99，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91。当前 schema 为 v38。早期核验时间、提交与测试数量均属于各自的历史快照。
+> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。当前 schema 为 v38。早期核验时间、提交与测试数量均属于各自的历史快照。
 
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
@@ -1028,6 +1028,13 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 |---|---|---|
 | `VerifyTask` 并发同键重复执行外部程序（采用方案 `A+1`） | 完成 | 在第一阶段事务提交前向 `cc_command` 写入 `{"pending_verification_id":"<id>"}` 占位并注册进程内等待通道；并发同键同参请求释放多余适配器槽位后等待首个结果并重验权限返回同一 `VerificationRecord`，同键异参立即返回 `ErrConflict`，中止或崩溃重启后保留占位并 fail-closed 返回 `ErrConflict` 不自动重放副作用。`TestVerifierConcurrentSameKeyExecutesAdapterOnce` 覆盖 5 轮 HTTP 并发（仅执行 1 次、配额与速率限额仅扣 1 次）、在途异参冲突、`DisableAdapter` 中止与重开库崩溃占位。 |
 | `SubmitResult` / `Review` / `RequestRevision` / `VerifyTask` 执行未结束栅栏 | 完成 | `SubmitResult`、`Review` 与 `RequestRevision` 的 `requireTaskExecutionIdle` + `transitionWithLocalRecovery` 已在本地未推送提交 `44e33ba5` 落地（远端 `564e3480` 尚不包含）；本轮补齐 `VerifyTask` 在 Phase 1（`AdapterCheck` 路径）与 Phase 2（规则/失败路径）的 `stageLocalTerminations` + `requireTaskExecutionIdle` 检查（且严格置于回执重放与权限检查之后）。`TestVerifierFencesRunningAndUnconfirmedTaskExecutions` 验证运行中/未确认执行阻断 `SubmitResult`、`VerifyTask` 与 `Review`（零执行、零回执、零验收行、撤权调用不删锁），已退出本地执行经授权后恢复并正常解锁下游。 |
+
+## 3.100 Git 版本信息与测试工作区隔离（2026-12-28）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| SHA-256 仓库显示版本号、完整提交 ID 和偏移量 | 完成 | `6e68aef1`，`TestGetVersionInfoGitObjectFormats` 对照两种仓库格式，`TestGetVersionInfoReturnsDisplayVersionWhenGitIsAvailable` 在当前仓库通过。运行条件见[测试指南](docs/testing.md) §3.92。 |
+| 许可证更新测试只写临时样例 | 完成 | `387675a5`，`TestUpdateAllHeaders` 连续执行两次并校验文件内容。 |
 
 ## 4. 本次发现的文档冲突与处理
 
