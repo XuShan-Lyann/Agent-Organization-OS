@@ -1394,6 +1394,20 @@ go run -mod=readonly ./sdk/conformance/runner
 
 本地 `util` 在 `skipCi` 下通过 14 项，默认标签下的竞态检测通过 16 项，两次均零跳过。独立复跑 `clients/conformance`、`cmd/cc-desktop`、`tools/ccrace-evidence`、`tools/ccrelease-evidence`、`sdk/conformance/runner` 和 `util` 共 48 项通过。许可证清单与 184 个模块一致。TypeScript 和 Python 各完成 8 步回环联调，重复请求后仍只有 1 个任务和 1 条消息。
 
+### 3.93 候选提交 `7246ca13` 远程五流全绿与 `v3`/`v2` 三归档原字节核验（2026-12-29）
+
+- **远程工作流运行（`7246ca13c035b33381774282449e2760ebd397a00748a5b116ad2e7d893d36f2`，`XuShan-Lyann/Agent-Organization-OS/main`，attempt `1`）**：
+  - `Build`：`52224041549`（`Running Go tests` `161496412348`、`Windows smoke` `161496411962`、`Front-end` `161501601108`、`Back-end` `161501601441`、`Go-Linter` `161501601219`；`Docker Release` `161502374035` / `GitHub Release` `161502374156` 按分支条件 `skipped`）。
+  - `sdk-conformance`：`52224041412`（`typescript` `161496411667`、`python` `161496411253`、`go-contract` `161496411517`）。
+  - `Command Center browser acceptance`：`52224041528`（`rendered-viewports` `161496411406`）。
+  - `dependency-audit`：`52224041490`（`License matrix and vulnerability gate` `161496411531`；另有每周定时 `schedule` `52283503795` 同 SHA `success`）。
+  - `Command Center Linux isolation`：`52224041501`（`linux-isolation` `161496411482`）。
+- **原字节与双解析器核验**：`node web/scripts/check-command-center-release-metadata.mjs <manifest.json> --artifacts-dir <artifacts>`（`openagent.release-metadata/v3`）与 `GOTOOLCHAIN=go1.26.12 go run ./tools/ccrelease-evidence <manifest.json> <artifacts>`（`openagent.release-evidence/v2`）均退出 `0`（`metadata_consistent: true`、`artifact_contents_verified: true`、`runner_evidence_verified: true`、`input_authenticity_verified: false`）：
+  - `command-center-race-evidence.zip`（ID `18022097406`，`42969` bytes，`sha256:7f2de548ead8ddae43d721a50b6573cb2a009465f65af6579ac5a2fd42f43133`）：`required_passed: 28`、`passed: 555`、`skipped: ["TestLocalAdapterMemoryQuotaTerminatesRealProcess"]`。
+  - `command-center-browser-evidence.zip`（ID `18021581365`，`1028` bytes，`sha256:74fd8d33899e5c953ba50845e8dbfb5e0943edb779f962f8e20fb1cb70cb87da`）：`viewports: [390, 768, 1280]`（`TestCommandCenterResponsivePanelsInBrowser`）。
+  - `command-center-linux-isolation-evidence.zip`（ID `18020618691`，`1109` bytes，`sha256:482ea1d32c2b7d6b71f1cad3f5fc8069781e6dbcf361afbd8a9ddda17aa0fa60`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全通过，0 SKIP / 0 FAIL。
+- **未验证边界**：跨进程共享 SQLite 下的验收器等待合并（当前进程内合并、跨进程 fail-closed 返回 `409 conflict`）、多主机生产 SSH、真实 CLI 厂商人工重登录与锁定版本兼容性、真机与屏幕阅读器、桌面端跨 OS 签名/公证/自动更新、外部生产 OTLP/Connector 部署、实模凭证评估及 npm / PyPI / Go module 正式发包。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

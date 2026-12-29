@@ -1,15 +1,16 @@
 # 发布决策与外部环境验收手册
 
-> 状态：**拟定方案 / 待外部环境验收**（2026-12-05）。本文汇总 [ROADMAP.md](../ROADMAP.md) 近端发布门禁中**无法在离线沙盒单独完成**的外部联调、真实运行时隔离与发包决策边界。
+> 状态：**拟定方案 / 待外部环境验收**（2026-12-29，基线候选 `7246ca13` 五流首轮全绿及 `v3`/`v2` 三归档核验见 [08-Implementation-Status.md](../08-Implementation-Status.md) §3.101）。本文汇总 [ROADMAP.md](../ROADMAP.md) 近端发布门禁中**无法在离线沙盒单独完成**的外部联调、真实运行时隔离与发包决策边界。
 
 ## 1. 真实运行时安全隔离（Gate #7）
 
-### 仓库内已落地（源码与本地测试级）
-- 进程级隔离：`runtime_home` 隔离 `HOME`/`USERPROFILE`/`CODEX_HOME`/`XDG_*`/`APPDATA`，工作区与命令行参数路径拒绝凭证目录，已知凭证自动脱敏。
-- OS 用户与容器强隔离抽象（`internal/commandcenter/runtime_types.go`、`runtime_isolation_unix.go`、`runtime_isolation_windows.go`）：
-  - `os_user` 模式强制 `RunAsUID > 0`、`RunAsGID > 0`，Unix 下注入 `syscall.Credential{NoSetGroups: true}`；Windows 等不支持平台 fail-closed 返回 `ErrUnsupported`。
-  - `container` 模式强制 `ReadOnlyRootFS: true` 与 `DropAllCapabilities: true`，且镜像名拒绝空白与 shell 元字符；未接入外部容器运行时时 fail-closed 返回 `ErrUnsupported`。
-  - SSH 配置强制 `HostKeySHA256` 钉扎，并拒绝 `root` / `administrator` / `system` 等高权限账号。
+### 仓库内已落地（源码、本地与 Linux CI 实测级）
+- 进程级隔离：`runtime_home` 隔离 `HOME`/`USERPROFILE`/`CODEX_HOME`/`XDG_*`/`APPDATA`，工作区与命令行参数路径拒绝凭证目录，已知凭证与 OpenSSH 用户证书自动脱敏。
+- schema v38 OS 生命周期锁与终止确认栅栏：`SubmitResult`/`Review`/`RequestRevision`/`VerifyTask` 统一接入 `requireTaskExecutionIdle` 与事务内 `transitionWithLocalRecovery`，历史 v36/v37 容器误标通过 v38 迁移收敛回未确认。
+- OS 用户、容器与 SSH 强隔离（`internal/commandcenter/isolationtest`，已于 `Command Center Linux isolation` CI 真机通过，0 skip）：
+  - `os_user` 模式强制 `RunAsUID > 0`、`RunAsGID > 0`，Unix 下调用 `setgroups(0, NULL)` 清除继承附加组；Windows 等不支持平台 fail-closed 返回 `ErrUnsupported`。
+  - `container` 模式强制 `ReadOnlyRootFS: true`、`DropAllCapabilities: true`、`--pids-limit=256`、`--cpus` 与命名 `rm -f` 清理及二次 `CancelExecution` `confirmContainerTermination` 核验。
+  - SSH 配置强制 `HostKeySHA256` 钉扎、拒绝高权限账号，并支持 OpenSSH 用户证书认证与二次 `CancelExecution` `confirmSSHTermination`（`SIGKILL -pgid`、`kill -0`、随机挑战码）。
 
 ### 仍需在目标宿主机/容器环境完成的外部验收
 1. **独立低权限 OS 用户与只读容器端到端验收**（Linux 宿主机）：使用非特权 UID/GID 与真实只读容器运行时执行受限 CLI，验证工作区外只读/不可访问、进程树内存/CPU 限制与取消信号终止。
@@ -34,7 +35,7 @@
 | 端 | 仓库位置 | 当前状态 | 交付边界 |
 |---|---|---|---|
 | Web / PWA | `web/` | 完整实现，核心门禁已接入浏览器矩阵 | **首版主交付面**，承载全部控制平面与协作 UI；继续关闭真机与屏幕阅读器可访问性验收（Gate #2）。 |
-| 原生桌面壳 | `clients/desktop/` | 零依赖 TS 骨架、单测与类型检查通过 | 仅包装共享 Web 工作台（`/command-center`）与 `/v1/` 设备/投递指针/WS 流，**不实现独立编排或状态机**；OS 原生 WebView 宿主打包作为后续原生交付阶段。 |
+| 原生桌面端 | `clients/desktop/`、`cmd/cc-desktop/` | 零依赖 Go 原生桌面宿主已按 [ADR-0037](adr/0037-desktop-client-architecture.md) 落地（`16/16` JS + `12/12` Go） | 提供三栏 Orca 风格 ADE 工作台、只读 Git 工作树/差异检视器与隔离式任务群聊，仅复用 `/v1/` API、权限模型与受控 `ccctl` 诊断桥（不实现独立编排或状态机）；跨 OS 代码签名/公证、自动更新分发、原生 macOS Keychain / Linux Secret Service 适配及真机无障碍验收仍属外部发布门禁。 |
 | 原生移动壳 | `clients/mobile/` | 零依赖 TS 骨架、单测与类型检查通过 | 仅负责 `platform: "mobile"` 设备注册、前台指针轮询、安全相对深链接路由与幂等确认，**不缓存正文/成果字节**；iOS/Android 原生壳签名分发作为后续原生交付阶段。 |
 
 ## 4. SDK 与 Go Module 正式发布计划（Gate #6）

@@ -6,7 +6,7 @@ does not replace evidence in tests or the Command Center README. Per-requirement
 status and test evidence live in
 [`08-Implementation-Status.md`](08-Implementation-Status.md).
 
-## Status at 2026-12-26
+## Status at 2026-12-29
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ status and test evidence live in
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
 | 5 | Three surfaces and observability | Desktop client & shared surface complete — replay, OTLP, metrics, attention, delivery, remote connector; shared surface client (`clients/shared`) + live Go loopback conformance (`clients/conformance`, 7 scenarios) and zero-dependency native desktop client (`clients/desktop` + `cmd/cc-desktop`) delivered per [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) and [ADR-0037](docs/adr/0037-desktop-client-architecture.md) (`clients/mobile` retained as shared-API skeleton); OS signing/notarization and real-device UX/a11y checks remain release gates |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
-| 7 | Agent Organization OS | Source & unit-test complete (schema v38) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), durable execution termination confirmation & `termination_unconfirmed` surface + OCI `CancelExecution` daemon & SSH `SIGKILL` process-group termination re-confirmation (v36), SSH exit status and legacy container confirmation repairs (v37–v38), read-only IDE multi-panel workbench (FR-005), MCP/SDK/`ccctl` parity, SSH cert auth/container hardening + real Linux Docker/`sshd`/`IsolationOSUser` CI isolation suite (FR-051); `f4983869` passed all 5 workflows + raw ZIP verification; `0fd57c31`/`v0.3` passed `Build`, `sdk-conformance`, `Command Center browser acceptance` & `Command Center Linux isolation` (real `/usr/sbin/sshd` `SIGKILL` escalation `0.75s`) on both `main` and `v0.3`, while `main` `dependency-audit` failed on 2026-12-11 `stdlib v1.26.12`/`x/net v0.64.0` CVEs; production multi-host SSH, real CLI login recovery, physical-device a11y, external OTLP/Connector and live-provider evaluation remain release gates |
+| 7 | Agent Organization OS | Source & unit-test complete (schema v38) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), durable execution termination confirmation & `termination_unconfirmed` surface + OCI `CancelExecution` daemon & SSH `SIGKILL` process-group termination re-confirmation (v36), SSH exit status and legacy container confirmation repairs (v37–v38), read-only IDE multi-panel workbench (FR-005), MCP/SDK/`ccctl` parity, SSH cert auth/container hardening + real Linux Docker/`sshd`/`IsolationOSUser` CI isolation suite (FR-051); `7246ca13` (including P0-1..P0-4, P1-1..P1-5, `cmd/cc-desktop` Orca 3-pane ADE + isolated task group chat, verifier `A+1` idempotency reservation, and SHA-256 Git version lookup) passed all 5 workflows + 3-ZIP `v3`/`v2` verification at attempt `1` (`08-Implementation-Status.md` §3.101, `docs/testing.md` §3.93); production multi-host SSH, real CLI login recovery, physical-device a11y, desktop OS signing/notarization, external OTLP/Connector and live-provider evaluation remain release gates |
 
 “Done” means the stated protocol and automated tests exist. It does not mean a
 production deployment, a native client or a model-quality claim.
@@ -137,7 +137,7 @@ and excluding autonomous privilege/budget/prompt mutation.
 
 ## Near-term release gates
 
-1. **Resolved for v1 by [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)**: v1 ships **Web/PWA as the sole interactive UI surface** sharing `/v1/` APIs and permission model; `clients/desktop` and `clients/mobile` remain lightweight TypeScript delivery/deep-link client skeletons (`2/2` + `tsc` each) rather than packaged native wrappers. Packaged native shells require a superseding ADR.
+1. **Partially superseded for desktop by [ADR-0037](docs/adr/0037-desktop-client-architecture.md)**: Web/PWA remains the primary management workbench ([ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)), while zero-dependency Go native desktop host `cmd/cc-desktop` (Orca-style 3-pane ADE workbench, read-only Git diff inspector, isolated task group chat) and `clients/desktop` are delivered sharing `/v1/` APIs and permission model; `clients/mobile` remains a lightweight zero-dependency TypeScript delivery/deep-link skeleton (`3/3` + `tsc`). Cross-OS desktop code signing, notarization, auto-update, and native macOS Keychain / Linux Secret Service backends remain release gates.
 2. Real-device responsive and accessibility checks for replay, attention,
    observability and device panels (SSR DOM landmark/ARIA/keyboard contract
    checks exist in `web/tests/command-center-a11y.test.mjs`; the Phase 5
@@ -331,7 +331,10 @@ See [`internal/commandcenter/README.md`](internal/commandcenter/README.md) for
 implemented contracts and [`docs/phase-5-compatibility-report.md`](docs/phase-5-compatibility-report.md)
 for the conditional compatibility result.
 
-## Verification snapshot at 2026-12-26
+## Verification snapshot at 2026-12-29
+
+- **Candidate `7246ca13` 5/5 green remote CI & `v3`/`v2` 3-ZIP verification (`08-Implementation-Status.md` §3.101, `docs/testing.md` §3.93)**:
+  `7246ca13c035b33381774282449e2760ebd397a00748a5b116ad2e7d893d36f2` on `XuShan-Lyann/Agent-Organization-OS/main` (covering schema v37–v38, `ADR-0037` native desktop `cmd/cc-desktop` Orca 3-pane ADE + isolated task group chat, P0-1..P0-4, P1-1..P1-5, verifier `A+1` reservation & execution fence, SHA-256 Git version lookup, and license header test isolation) passed all five `push` workflows at attempt `1`: `Build` (`52224041549`), `sdk-conformance` (`52224041412`), `Command Center browser acceptance` (`52224041528`), `dependency-audit` (`52224041490`, plus weekly `schedule` `52283503795`), and `Command Center Linux isolation` (`52224041501`). Both `openagent.release-metadata/v3` (`--artifacts-dir`) and `openagent.release-evidence/v2` (`tools/ccrelease-evidence`) passed on exact downloaded ZIP bytes (`metadata_consistent: true`, `artifact_contents_verified: true`, `runner_evidence_verified: true`, `input_authenticity_verified: false`), confirming Linux `-race` (`28/28` required, `555` total PASS, `command-center-race-evidence` `18022097406`), Chromium `[390, 768, 1280]` (`command-center-browser-evidence` `18021581365`), and all 3 real Linux isolation tests (`command-center-linux-isolation-evidence` `18020618691`, 0 skips). External hardware/production gates remain open.
 
 - **Local v38 P0 verification, 2026-12-27**. [Development order and follow-up](docs/p0-fix-development-order.md) records the termination, cancellation receipt, desktop selection and migration checks on the working tree based on `968a2be8`. See [implementation status](08-Implementation-Status.md) §3.96 and [test results](docs/testing.md) §3.87. Remote results below apply to their named commits.
 - **Candidate `3a605210` 5/5 green remote CI & `v3`/`v2` 3-ZIP verification (`08-Implementation-Status.md` §3.89, `docs/testing.md` §3.80)**:

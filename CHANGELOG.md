@@ -5,6 +5,15 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-29
+
+### Fixed / Added / Changed
+
+- Verified candidate `7246ca13` (`7246ca13c035b33381774282449e2760ebd397a00748a5b116ad2e7d893d36f2`) **5/5 green on `XuShan-Lyann/Agent-Organization-OS/main`** at attempt `1` (`08-Implementation-Status.md` §3.101, `docs/testing.md` §3.93): `Build` `52224041549`, `sdk-conformance` `52224041412`, `Command Center browser acceptance` `52224041528`, `dependency-audit` `52224041490` (plus weekly `schedule` `52283503795`), and `Command Center Linux isolation` `52224041501`, with all 3 raw ZIP artifacts passing `openagent.release-metadata/v3` and `openagent.release-evidence/v2` (`race` `18022097406`: `28/28` required, `555` PASS; `browser` `18021581365`: `[390, 768, 1280]`; `linux-isolation` `18020618691`: 3/3 real Docker/OpenSSH/OSUser tests, 0 skips).
+- Fixed verifier concurrent duplicate execution and remaining live-execution fence (`13e1d5b5`): Phase 1 of `VerifyTask` now persists `{"pending_verification_id":"<id>"}` in `cc_command` before running `AdapterCheck`, coalescing concurrent same-key requests in-process and failing closed with `409 conflict` on payload mismatches, interruptions, or crash recovery; fenced `VerifyTask` with `stageLocalTerminations` + `requireTaskExecutionIdle`.
+- Added SHA-256 Git version lookup fallback in `util` (`[upstream-touch]` `6e68aef1`) and isolated `TestUpdateAllHeaders` to temporary directories (`[upstream-touch]` `387675a5`).
+- Delivered Orca-style three-pane native desktop ADE workbench with read-only Git worktree/diff inspector (`968a2be8`), native desktop isolated task group chat rooms with 7 structured collaboration message types and read cursors (`908f5a23`, `06775a0f`), schema v38 P0-1..P0-4 fixes (`44e33ba5`, `93a4a0c3`, `cb8164d4`), and P1-1..P1-5 fixes (`cbe77480`, `a2fee365`, `73501b72`, `8077a5f5`, `a3c2b526`).
+
 ## Unreleased — 2026-12-26
 
 ### Fixed / Added / Changed
