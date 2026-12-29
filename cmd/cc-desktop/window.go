@@ -85,6 +85,11 @@ func BuildAppWindowArgs(appURL, userDataDir string) []string {
 	return args
 }
 
+var (
+	windowLauncherFunc    = launchAppWindow
+	backgroundStarterFunc = startDetachedServe
+)
+
 func launchAppWindow(appURL, configDir string) error {
 	bin, err := DetectBrowserBinary()
 	if err != nil {
@@ -95,5 +100,17 @@ func launchAppWindow(appURL, configDir string) error {
 		return err
 	}
 	cmd := exec.Command(bin, BuildAppWindowArgs(appURL, profileDir)...)
+	return cmd.Start()
+}
+
+func startDetachedServe(configDir, listenAddr string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "serve", "-listen", listenAddr, "-config-dir", configDir, "-no-launch")
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
 	return cmd.Start()
 }

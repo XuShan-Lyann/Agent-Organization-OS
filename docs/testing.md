@@ -1430,7 +1430,19 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，零改动 `internal/commandce
 - `-tags skipCi`：`cmd/cc-desktop` PASS（`19.498s`），`clients/conformance` PASS（`1.766s`）。
 - Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`31.216s`，无 `DATA RACE`）。
 - 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
-- 未验证：真实 macOS Keychain 与 Linux Secret Service D-Bus 守护进程实机交互（本地通过 mock `keyringExecFunc` 与交叉编译/vet 覆盖）、真实 Edge/Chromium GUI 人工点击与新提交远程五流 CI。
+- 未验证：真实 macOS Keychain 与 Linux Secret Service D-Bus 守护进程实机交互（本地通过 mock `keyringExecFunc` 与交叉编译/vet 覆盖）、真实 Edge/Chromium GUI 人工点击（注：提交 `d20fca4f` 已在云端 `main` 首轮通过全部 5 条 `push` 工作流与 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验：`Build` `52508053455`、`sdk-conformance` `52508053509`、`Command Center browser acceptance` `52508053722`、`dependency-audit` `52508053548`、`Command Center Linux isolation` `52508053636`，`race` `18139044594`: `42644` B / `sha256:19f96d954c500c3fd8b41a5b00e39559ae3b05e49a046f3b1738e336de768e0a` / `28/28` required / `555` PASS，`browser` `18139885525`: `1047` B / `sha256:4f784b59bfcb0a2df0b73a3fab6c5c685a41d337c5acfd1fe24dde2181477b85` / `[390, 768, 1280]`，`linux-isolation` `18139975368`: `1112` B / `sha256:713a330b4493b67dc77b7f87a52241583c39bad95d6ba6ad1eb7ce6cedd9ff88` / 3/3 PASS）。
+
+### 3.96 原生桌面端单实例守护、深链唤醒、本地安装卸载与可复现多平台打包回归（2026-12-29）
+
+Windows amd64，Go `go1.26.12`，Node `v24.20.0`，零改动 `internal/commandcenter/*`、`web/` 与依赖文件（`git diff -- go.mod go.sum` 为空）。
+
+- `gofmt -w cmd/cc-desktop`、`node --check cmd/cc-desktop/desktop.js`、`node --check cmd/cc-desktop/desktop.test.mjs` 与 `node --test cmd/cc-desktop/desktop.test.mjs`：**25/25 PASS**（0 fail / 0 skip）。
+- `go vet ./cmd/cc-desktop ./clients/conformance`：退出 `0`。
+- `go test -v ./cmd/cc-desktop ./clients/conformance -count=1 -timeout 3m`：`cmd/cc-desktop` **17/17 PASS**（含新增 `TestDesktopSingleInstanceReuseDeepLinkAndShutdown`、`TestDesktopInstallUninstallAndReproducibleReleasePackaging` 及门槛升至 `>=25` 的 `TestDesktopJSContextIsolationAndRaceRegression`），`clients/conformance` **7/7 回环场景 PASS**（`secret_leaks=0`，`3.274s`）。
+- `-tags skipCi`：`cmd/cc-desktop` PASS（`17.495s`），`clients/conformance` PASS（`0.805s`）。
+- Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`36.225s`，无 `DATA RACE`）。
+- 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
+- 未验证：真实 Edge/Chromium GUI 人工点击联调、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新与 Track 3 新提交的远程五流 CI。
 
 ## 4. 仍属集成层的测试
 

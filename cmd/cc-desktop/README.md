@@ -16,6 +16,8 @@
 ## Security & Architectural Boundaries
 - **Loopback only & strict CSP**: Refuses non-literal-loopback listen addresses; enforces exact `Host` equality, `Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'`, zero inline styles/handlers, `Origin` checks, constant-time `X-CSRF-Token` validation on every `POST`, `64 KiB` request body cap, and `4 MiB` upstream response cap.
 - **OS-sealed credentials & multi-profile management**: Uses Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows, macOS Keychain (`security -i` stdin-only with `oa1_` base64url envelope) on macOS, Linux Secret Service (`secret-tool` stdin-only with `oa1_` envelope) on Linux desktop sessions, and automatic fallback to permission-checked `0600` AES-256-GCM (`vault.key` + per-ref AAD) on headless POSIX hosts or when `OPENAGENT_DESKTOP_VAULT=file`. Legacy file-vault entries remain readable on keyring miss and are purged on `Set`/`Delete`. Supports multiple saved profiles (`profiles.json` + `active_profile.json`), strict cross-profile `credentialRef`/origin isolation, device-registration-gated switching (`POST /api/profile/select`), and profile deletion with optional server device revocation (`POST /api/profile/delete`). Non-secret `profiles.json` rejects raw tokens and `ccpat_` literals.
+- **Single-instance companion & safe deep links**: `serve` publishes `0600` `instance.json` containing the loopback host, PID, and a 256-bit `wakeup_token` (never exposed in `doctor`, `/api/state`, `/api/instance`, or CLI arguments). `/api/instance` and `/api/instance/shutdown` reject any request carrying `Origin` or `Sec-Fetch-Site` headers and verify `X-Desktop-Instance-Token` in constant time. `ProbeRunningInstance` validates literal loopback before dialing any socket. `serve` and `open` reuse an already-running healthy companion and pass optional non-secret `?project=<id>&task=<id>` deep-link parameters (`GET /desktop` rejects credential query params, `ccpat_` literals, invalid IDs, and orphan `task`).
+- **Local install/uninstall & deterministic unsigned packaging**: `install` / `uninstall` manage user-scoped binaries (`%LOCALAPPDATA%\Programs\OpenAgentDesktop` on Windows; `~/.local/share/openagent-desktop/bin` on POSIX) and `install-manifest.json` (`openagent.desktop-install/v1`) atomically, refusing overwrite while running unless `-stop-running` is passed, and preserving unrelated files and `configDir` unless `-purge-config` is passed. `package` produces byte-for-byte deterministic `.zip` (Windows) and `.tar.gz` (POSIX) archives with `package-metadata.json` (`openagent.desktop-package/v1`, explicitly `code_signed: false`, `notarized: false`, `auto_update: false`) and a fail-closed `SHA256SUMS` manifest (`-verify-only`).
 - **Isolated app window**: Launches via Edge/Chrome/Chromium `--app=` mode with zero credentials in argv. Only strictly same-origin `/command-center` and `/command-center/app` URLs (without credential query params) are permitted.
 - **Read-only local Git & no local orchestration**: All Git commands run with `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `--no-ext-diff`, `--no-color`, and 5s timeout. Governed writes proxy 1-to-1 to `/v1/` with `Idempotency-Key` and optimistic `version`.
 - **Project and task selection**. Changing projects, tasks or profiles immediately clears the displayed task, facts and artifacts. The renderer ignores late responses and holds governed actions until the selected context has loaded. A failed refresh also invalidates an existing selection. A successful empty project can still receive project messages and new tasks. The action bar locks during submission and snapshots the project, task, task version, artifact version, hash and control lease before sending the request.
@@ -30,13 +32,19 @@
 ```bash
 go run ./cmd/cc-desktop doctor -config-dir ~/.openagent-desktop
 go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-desktop
+go run ./cmd/cc-desktop open -project alpha -task t-1 -config-dir ~/.openagent-desktop
+go run ./cmd/cc-desktop stop -config-dir ~/.openagent-desktop
+go run ./cmd/cc-desktop install -bin-dir ~/.local/bin
+go run ./cmd/cc-desktop uninstall -config-dir ~/.openagent-desktop
+go run ./cmd/cc-desktop package -out-dir ./dist/cc-desktop -version 0.4.0 -targets linux/amd64=./cc-desktop-linux,windows/amd64=./OpenAgentDesktop.exe
+go run ./cmd/cc-desktop package -out-dir ./dist/cc-desktop -verify-only
 ```
 
 ## Verification
 ```bash
 # Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
-# which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
-# The wrapper requires at least 23 passes, zero failures and zero skips.
+# which executes cmd/cc-desktop/desktop.test.mjs via Node.
+# The wrapper requires at least 25 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
 

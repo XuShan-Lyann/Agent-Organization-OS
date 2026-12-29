@@ -63,6 +63,17 @@ skeleton):
      profiles (`profiles.json` + `active_profile.json`), registration-gated
      switching (`POST /api/profile/select`), and deletion with optional server
      device revocation (`POST /api/profile/delete`).
+   - Manages single-instance discovery via `0600` `instance.json` (literal
+     loopback validation before dialing, constant-time `X-Desktop-Instance-Token`
+     on `/api/instance` and `/api/instance/shutdown`, rejecting any `Origin` or
+     `Sec-Fetch-Site` browser header), safe non-secret `?project=<id>&task=<id>`
+     deep-link startup (`serve`/`open`, fail-closed validation on both host and
+     renderer), graceful `stop`, user-scoped atomic `install`/`uninstall`
+     (`openagent.desktop-install/v1`, non-destructive by default), and
+     deterministic unsigned multi-OS release packaging (`package` emitting
+     `.zip`/`.tar.gz`, `openagent.desktop-package/v1` with
+     `code_signed: false` / `notarized: false` / `auto_update: false`, and
+     fail-closed `SHA256SUMS` verification).
    - Launches the shared Web workbench in an isolated system Edge/Chrome/Chromium
      `--app=` window with zero credentials in command-line arguments.
    - Watches project events via Gorilla WebSocket `/stream` (closing permanently

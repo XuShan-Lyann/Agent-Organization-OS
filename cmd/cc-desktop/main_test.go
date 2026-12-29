@@ -4,11 +4,15 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -880,7 +884,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 23 || failCount != 0 || skipCount != 0 {
+	if passCount < 25 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }
@@ -2290,5 +2294,468 @@ func TestDesktopMultiProfileSwitchCredentialIsolationAndDeviceRevocation(t *test
 	}
 	if !delB.VaultDeleted || delB.ActiveProfile != nil || len(delB.Profiles) != 0 {
 		t.Fatalf("unexpected delete prof-b result: %+v", delB)
+	}
+}
+
+func TestDesktopSingleInstanceReuseDeepLinkAndShutdown(t *testing.T) {
+	// Deep-link URL builder invariants.
+	u, err := BuildDesktopOpenURL("127.0.0.1:14002", "alpha", "task-1")
+	if err != nil || u != "http://127.0.0.1:14002/desktop?project=alpha&task=task-1" {
+		t.Fatalf("BuildDesktopOpenURL unexpected: %q err=%v", u, err)
+	}
+	for _, tc := range []struct {
+		host, proj, task string
+	}{
+		{"example.com:14002", "alpha", ""},
+		{"127.0.0.1:14002", "", "orphan"},
+		{"127.0.0.1:14002", "ccpat_secret", ""},
+		{"127.0.0.1:14002", "..", ""},
+		{"127.0.0.1:14002", "alpha", "bad/id"},
+	} {
+		if got, err := BuildDesktopOpenURL(tc.host, tc.proj, tc.task); err == nil {
+			t.Fatalf("expected error for %+v, got %q", tc, got)
+		}
+	}
+
+	// HTTP /desktop query rejection & /api/instance auth/browser isolation.
+	host := "127.0.0.1:19471"
+	app, err := newDesktopApp(host, t.TempDir(), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	for _, rawURL := range []string{
+		"http://" + host + "/desktop?project=alpha&token=abc",
+		"http://" + host + "/desktop?project=alpha&secret=abc",
+		"http://" + host + "/desktop?project=alpha&task=ccpat_leak",
+		"http://" + host + "/desktop?task=orphan",
+		"http://" + host + "/desktop?project=..",
+	} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, rawURL, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d, want 400 (%s)", rawURL, w.Code, w.Body.String())
+		}
+	}
+	wOK := httptest.NewRecorder()
+	app.ServeHTTP(wOK, httptest.NewRequest(http.MethodGet, "http://"+host+"/desktop?project=alpha&task=t-1", nil))
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("GET valid /desktop = %d, want 200", wOK.Code)
+	}
+
+	// Instance endpoints reject missing token, Origin, and Sec-Fetch-Site.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		hdrs   map[string]string
+	}{
+		{"status-no-token", http.MethodGet, "/api/instance", nil},
+		{"status-with-origin", http.MethodGet, "/api/instance", map[string]string{"X-Desktop-Instance-Token": app.wakeupToken, "Origin": "http://" + host}},
+		{"status-with-sec-fetch", http.MethodGet, "/api/instance", map[string]string{"X-Desktop-Instance-Token": app.wakeupToken, "Sec-Fetch-Site": "same-origin"}},
+		{"shutdown-no-token", http.MethodPost, "/api/instance/shutdown", nil},
+		{"shutdown-with-origin", http.MethodPost, "/api/instance/shutdown", map[string]string{"X-Desktop-Instance-Token": app.wakeupToken, "Origin": "http://" + host}},
+		{"shutdown-with-sec-fetch", http.MethodPost, "/api/instance/shutdown", map[string]string{"X-Desktop-Instance-Token": app.wakeupToken, "Sec-Fetch-Site": "cross-site"}},
+	} {
+		req := httptest.NewRequest(tc.method, "http://"+host+tc.path, nil)
+		for k, v := range tc.hdrs {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: status=%d want 403 (%s)", tc.name, w.Code, w.Body.String())
+		}
+	}
+
+	// Tampered non-loopback instance.json fails closed without dialing.
+	badCfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badCfg, instanceFileName), []byte(`{"pid":123,"host":"192.0.2.1:9999","wakeup_token":"`+strings.Repeat("a", 64)+`","started_at":"2026-12-29T00:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeRunningInstance(context.Background(), badCfg); err == nil {
+		t.Fatal("expected error for non-loopback instance.json")
+	}
+
+	// Live single-instance serve -> doctor (no token leak) -> warm serve/open reuse -> stop cleanup.
+	cfgDir := t.TempDir()
+	origLauncher := windowLauncherFunc
+	origStarter := backgroundStarterFunc
+	t.Cleanup(func() {
+		windowLauncherFunc = origLauncher
+		backgroundStarterFunc = origStarter
+	})
+	var launched []string
+	windowLauncherFunc = func(appURL, _ string) error {
+		launched = append(launched, appURL)
+		return nil
+	}
+
+	serveDone := make(chan int, 1)
+	go func() {
+		var out, errBuf bytes.Buffer
+		serveDone <- runCLI([]string{"serve", "-listen", "127.0.0.1:0", "-config-dir", cfgDir, "-no-launch"}, &out, &errBuf)
+	}()
+
+	var live *InstanceInfo
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		info, pErr := ProbeRunningInstance(context.Background(), cfgDir)
+		if pErr == nil && info != nil {
+			live = info
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if live == nil {
+		t.Fatal("serve did not publish healthy instance.json in time")
+	}
+
+	// doctor must report running_instance without leaking wakeup_token.
+	var docOut bytes.Buffer
+	if code := runDoctor(cfgDir, &docOut); code != 0 {
+		t.Fatalf("doctor exit=%d out=%s", code, docOut.String())
+	}
+	if strings.Contains(docOut.String(), live.WakeupToken) || strings.Contains(docOut.String(), "wakeup_token") {
+		t.Fatalf("doctor leaked wakeup token: %s", docOut.String())
+	}
+	var docReport struct {
+		RunningInstance *PublicInstanceReport `json:"running_instance"`
+	}
+	if err := json.Unmarshal(docOut.Bytes(), &docReport); err != nil {
+		t.Fatal(err)
+	}
+	if docReport.RunningInstance == nil || docReport.RunningInstance.Host != live.Host || docReport.RunningInstance.PID != live.PID {
+		t.Fatalf("unexpected doctor running_instance: %+v", docReport.RunningInstance)
+	}
+
+	// Warm second `serve` reuses running instance and opens deep-link URL.
+	var reuseOut, reuseErr bytes.Buffer
+	if code := runCLI([]string{"serve", "-config-dir", cfgDir, "-project", "alpha", "-task", "t-7"}, &reuseOut, &reuseErr); code != 0 {
+		t.Fatalf("warm serve exit=%d stderr=%s", code, reuseErr.String())
+	}
+	wantURL := "http://" + live.Host + "/desktop?project=alpha&task=t-7"
+	if len(launched) != 1 || launched[0] != wantURL {
+		t.Fatalf("expected warm serve launch %q, got %+v", wantURL, launched)
+	}
+
+	// Warm `open` reports reused=true and never triggers backgroundStarterFunc.
+	starterCalls := 0
+	backgroundStarterFunc = func(cDir, lAddr string) error {
+		starterCalls++
+		go func() {
+			var o, e bytes.Buffer
+			_ = runCLI([]string{"serve", "-listen", lAddr, "-config-dir", cDir, "-no-launch"}, &o, &e)
+		}()
+		return nil
+	}
+	var openOut, openErr bytes.Buffer
+	if code := runCLI([]string{"open", "-config-dir", cfgDir, "-project", "beta", "-task", "t-9"}, &openOut, &openErr); code != 0 {
+		t.Fatalf("warm open exit=%d stderr=%s", code, openErr.String())
+	}
+	if starterCalls != 0 {
+		t.Fatalf("expected warm open not to spawn new server, starterCalls=%d", starterCalls)
+	}
+	var openResp struct {
+		OK     bool   `json:"ok"`
+		Reused bool   `json:"reused"`
+		URL    string `json:"url"`
+	}
+	if err := json.Unmarshal(openOut.Bytes(), &openResp); err != nil {
+		t.Fatal(err)
+	}
+	if !openResp.OK || !openResp.Reused || openResp.URL != "http://"+live.Host+"/desktop?project=beta&task=t-9" {
+		t.Fatalf("unexpected warm open response: %+v", openResp)
+	}
+
+	// Graceful `stop` shuts down live server and removes instance.json.
+	var stopOut, stopErr bytes.Buffer
+	if code := runCLI([]string{"stop", "-config-dir", cfgDir}, &stopOut, &stopErr); code != 0 {
+		t.Fatalf("stop exit=%d stderr=%s", code, stopErr.String())
+	}
+	select {
+	case code := <-serveDone:
+		if code != 0 {
+			t.Fatalf("serve exited with %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve did not terminate after stop")
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, instanceFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected instance.json removed after stop, stat err=%v", err)
+	}
+
+	// Cold `open` spawns server via backgroundStarterFunc and returns reused=false.
+	openOut.Reset()
+	openErr.Reset()
+	if code := runCLI([]string{"open", "-config-dir", cfgDir, "-project", "gamma", "-no-launch"}, &openOut, &openErr); code != 0 {
+		t.Fatalf("cold open exit=%d stderr=%s", code, openErr.String())
+	}
+	if starterCalls != 1 {
+		t.Fatalf("expected cold open to spawn server once, starterCalls=%d", starterCalls)
+	}
+	var coldResp struct {
+		OK     bool   `json:"ok"`
+		Reused bool   `json:"reused"`
+		URL    string `json:"url"`
+	}
+	if err := json.Unmarshal(openOut.Bytes(), &coldResp); err != nil {
+		t.Fatal(err)
+	}
+	if !coldResp.OK || coldResp.Reused || !strings.HasSuffix(coldResp.URL, "/desktop?project=gamma") {
+		t.Fatalf("unexpected cold open response: %+v", coldResp)
+	}
+	stopOut.Reset()
+	stopErr.Reset()
+	if code := runCLI([]string{"stop", "-config-dir", cfgDir}, &stopOut, &stopErr); code != 0 {
+		t.Fatalf("final stop exit=%d stderr=%s", code, stopErr.String())
+	}
+}
+
+func TestDesktopInstallUninstallAndReproducibleReleasePackaging(t *testing.T) {
+	// Platform default install directories.
+	winDir, err := DefaultInstallDirFor("windows", `C:\Users\alice`, `C:\Users\alice\AppData\Local`)
+	if err != nil || !strings.HasSuffix(filepath.ToSlash(winDir), "/AppData/Local/Programs/OpenAgentDesktop") {
+		t.Fatalf("unexpected Windows install dir: %q err=%v", winDir, err)
+	}
+	macDir, err := DefaultInstallDirFor("darwin", "/Users/alice", "")
+	if err != nil || !strings.HasSuffix(filepath.ToSlash(macDir), "/.local/share/openagent-desktop/bin") {
+		t.Fatalf("unexpected darwin install dir: %q err=%v", macDir, err)
+	}
+	linDir, err := DefaultInstallDirFor("linux", "/home/alice", "")
+	if err != nil || !strings.HasSuffix(filepath.ToSlash(linDir), "/.local/share/openagent-desktop/bin") {
+		t.Fatalf("unexpected linux install dir: %q err=%v", linDir, err)
+	}
+
+	// Synthetic binary for install/uninstall/package tests.
+	srcDir := t.TempDir()
+	srcBin := filepath.Join(srcDir, "synth-bin")
+	srcContent := []byte("openagent-synthetic-desktop-binary-v1")
+	if err := os.WriteFile(srcBin, srcContent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcHashBytes := sha256.Sum256(srcContent)
+	wantBinHash := hex.EncodeToString(srcHashBytes[:])
+
+	cfgDir := t.TempDir()
+	installDir := filepath.Join(t.TempDir(), "install-root")
+	binDir := filepath.Join(t.TempDir(), "bin-root")
+	userFile := filepath.Join(installDir, "keep-me.txt")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte("user data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, profilesFileName), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a live instance and confirm install refuses without -stop-running.
+	serveDone := make(chan int, 1)
+	go func() {
+		var o, e bytes.Buffer
+		serveDone <- runCLI([]string{"serve", "-listen", "127.0.0.1:0", "-config-dir", cfgDir, "-no-launch"}, &o, &e)
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, err := ProbeRunningInstance(context.Background(), cfgDir); err == nil && info != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	var out, errBuf bytes.Buffer
+	if code := runCLI([]string{"install", "-config-dir", cfgDir, "-install-dir", installDir, "-bin-dir", binDir, "-source", srcBin}, &out, &errBuf); code == 0 {
+		t.Fatal("expected install to refuse overwriting while companion is running")
+	}
+
+	// Re-run with -stop-running -> stops instance, installs primary & secondary, writes manifest.
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"install", "-config-dir", cfgDir, "-install-dir", installDir, "-bin-dir", binDir, "-source", srcBin, "-stop-running"}, &out, &errBuf); code != 0 {
+		t.Fatalf("install -stop-running exit=%d stderr=%s", code, errBuf.String())
+	}
+	<-serveDone
+	var manifest InstallManifest
+	if err := json.Unmarshal(out.Bytes(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.SchemaVersion != InstallManifestSchema || manifest.BinarySHA256 != wantBinHash || manifest.BinaryBytes != int64(len(srcContent)) {
+		t.Fatalf("unexpected install manifest: %+v", manifest)
+	}
+
+	// Self-install (source == installed binary) must succeed via os.SameFile.
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"install", "-config-dir", cfgDir, "-install-dir", installDir, "-source", manifest.BinaryPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("self-install exit=%d stderr=%s", code, errBuf.String())
+	}
+
+	// Uninstall without -purge-config removes known binaries & manifest but keeps user file and configDir.
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"uninstall", "-config-dir", cfgDir, "-install-dir", installDir, "-bin-dir", binDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("uninstall exit=%d stderr=%s", code, errBuf.String())
+	}
+	if _, err := os.Stat(manifest.BinaryPath); !os.IsNotExist(err) {
+		t.Fatalf("expected primary binary removed, err=%v", err)
+	}
+	if _, err := os.Stat(manifest.SecondaryBinPath); !os.IsNotExist(err) {
+		t.Fatalf("expected secondary binary removed, err=%v", err)
+	}
+	if _, err := os.Stat(userFile); err != nil {
+		t.Fatalf("expected unrelated user file preserved, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, profilesFileName)); err != nil {
+		t.Fatalf("expected profiles.json preserved without -purge-config, err=%v", err)
+	}
+
+	// Uninstall with -purge-config removes known config files cleanly.
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"uninstall", "-config-dir", cfgDir, "-install-dir", installDir, "-purge-config"}, &out, &errBuf); code != 0 {
+		t.Fatalf("uninstall -purge-config exit=%d stderr=%s", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, profilesFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected profiles.json removed with -purge-config, err=%v", err)
+	}
+
+	// Reproducible deterministic multi-OS packaging (.zip for windows, .tar.gz for linux/darwin).
+	readme := filepath.Join(srcDir, "README.md")
+	license := filepath.Join(srcDir, "LICENSE")
+	_ = os.WriteFile(readme, []byte("# OpenAgent Desktop\n"), 0o644)
+	_ = os.WriteFile(license, []byte("Apache-2.0\n"), 0o644)
+	targetsSpec := "windows/amd64=" + srcBin + ",linux/amd64=" + srcBin + ",darwin/arm64=" + srcBin
+	outA := filepath.Join(t.TempDir(), "bundle-a")
+	outB := filepath.Join(t.TempDir(), "bundle-b")
+	for _, dest := range []string{outA, outB} {
+		out.Reset()
+		errBuf.Reset()
+		if code := runCLI([]string{"package", "-out-dir", dest, "-version", "0.4.0", "-commit", "deadbeef", "-targets", targetsSpec, "-readme", readme, "-license", license}, &out, &errBuf); code != 0 {
+			t.Fatalf("package %s exit=%d stderr=%s", dest, code, errBuf.String())
+		}
+	}
+
+	// Compare SHA256SUMS and every archive byte-for-byte.
+	sumA, err := os.ReadFile(filepath.Join(outA, checksumsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumB, err := os.ReadFile(filepath.Join(outB, checksumsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sumA, sumB) {
+		t.Fatalf("SHA256SUMS not reproducible:\nA:\n%s\nB:\n%s", string(sumA), string(sumB))
+	}
+	for _, arch := range []string{
+		"cc-desktop-0.4.0-windows-amd64.zip",
+		"cc-desktop-0.4.0-linux-amd64.tar.gz",
+		"cc-desktop-0.4.0-darwin-arm64.tar.gz",
+	} {
+		bA, err := os.ReadFile(filepath.Join(outA, arch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bB, err := os.ReadFile(filepath.Join(outB, arch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(bA, bB) {
+			t.Fatalf("archive %s bytes differ across runs", arch)
+		}
+	}
+
+	// Inspect metadata inside zip and tar.gz archives to verify unsigned flags.
+	zr, err := zip.OpenReader(filepath.Join(outA, "cc-desktop-0.4.0-windows-amd64.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = zr.Close() }()
+	foundMeta := false
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, "/package-metadata.json") {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			var pm PackageMetadata
+			if err := json.Unmarshal(raw, &pm); err != nil {
+				t.Fatal(err)
+			}
+			if pm.SchemaVersion != PackageMetadataSchema || pm.CodeSigned || pm.Notarized || pm.AutoUpdate || pm.BinarySHA256 != wantBinHash {
+				t.Fatalf("unexpected zip package-metadata: %+v", pm)
+			}
+			foundMeta = true
+		}
+	}
+	if !foundMeta {
+		t.Fatal("package-metadata.json missing from windows zip")
+	}
+
+	tf, err := os.Open(filepath.Join(outA, "cc-desktop-0.4.0-linux-amd64.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tf.Close() }()
+	gr, err := gzip.NewReader(tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gr.Close() }()
+	tr := tar.NewReader(gr)
+	foundTarMeta := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(hdr.Name, "/package-metadata.json") {
+			raw, _ := io.ReadAll(tr)
+			var pm PackageMetadata
+			if err := json.Unmarshal(raw, &pm); err != nil {
+				t.Fatal(err)
+			}
+			if pm.SchemaVersion != PackageMetadataSchema || pm.CodeSigned || pm.Notarized || pm.AutoUpdate || pm.BinaryName != "cc-desktop" {
+				t.Fatalf("unexpected tar.gz package-metadata: %+v", pm)
+			}
+			foundTarMeta = true
+		}
+	}
+	if !foundTarMeta {
+		t.Fatal("package-metadata.json missing from linux tar.gz")
+	}
+
+	// VerifyReleaseChecksums fail-closed checks: unlisted archive, tamper, path traversal.
+	extra := filepath.Join(outA, "evil-extra.zip")
+	_ = os.WriteFile(extra, []byte("extra"), 0o644)
+	if _, err := VerifyReleaseChecksums(outA); err == nil {
+		t.Fatal("expected error for unlisted archive")
+	}
+	_ = os.Remove(extra)
+
+	badSumPath := filepath.Join(outB, checksumsFileName)
+	if err := os.WriteFile(badSumPath, []byte(wantBinHash+"  ../escape.zip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyReleaseChecksums(outB); err == nil {
+		t.Fatal("expected error for path traversal in SHA256SUMS")
+	}
+
+	// Tamper one archive byte -> verify-only fails.
+	zipPath := filepath.Join(outA, "cc-desktop-0.4.0-windows-amd64.zip")
+	origZip, _ := os.ReadFile(zipPath)
+	origZip[len(origZip)-1] ^= 0xff
+	_ = os.WriteFile(zipPath, origZip, 0o644)
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"package", "-out-dir", outA, "-verify-only"}, &out, &errBuf); code == 0 {
+		t.Fatal("expected verify-only to fail after archive tamper")
 	}
 }

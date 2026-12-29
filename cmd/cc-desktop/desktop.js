@@ -2072,7 +2072,54 @@
     }
   });
 
+  const FORBIDDEN_DEEP_LINK_KEYS = new Set(["token", "secret", "cookie", "password", "authorization"]);
+  const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+  function isSafeEntityId(val) {
+    if (typeof val !== "string") return false;
+    if (/[\r\n\0]/.test(val) || val.includes("ccpat_")) return false;
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === "." || trimmed === "..") return false;
+    return SAFE_ENTITY_ID_RE.test(trimmed);
+  }
+
+  function parseInitialDeepLink(search) {
+    const raw = typeof search === "string" ? search.trim() : "";
+    if (!raw || raw === "?") return { projectId: "", taskId: "", rejected: false };
+    let params;
+    try {
+      params = new URLSearchParams(raw.startsWith("?") ? raw.slice(1) : raw);
+    } catch {
+      return { projectId: "", taskId: "", rejected: true };
+    }
+    for (const [k, v] of params.entries()) {
+      if (FORBIDDEN_DEEP_LINK_KEYS.has(k.toLowerCase()) || k.includes("ccpat_") || v.includes("ccpat_")) {
+        return { projectId: "", taskId: "", rejected: true };
+      }
+    }
+    const rawProject = params.get("project");
+    const rawTask = params.get("task");
+    if (rawProject === null && rawTask === null) {
+      return { projectId: "", taskId: "", rejected: false };
+    }
+    const projectId = rawProject ? rawProject.trim() : "";
+    const taskId = rawTask ? rawTask.trim() : "";
+    if ((projectId && !isSafeEntityId(projectId)) || (taskId && !isSafeEntityId(taskId)) || (taskId && !projectId)) {
+      return { projectId: "", taskId: "", rejected: true };
+    }
+    return { projectId, taskId, rejected: false };
+  }
+
   // Boot
+  const initialLink = parseInitialDeepLink(globalThis.location?.search || "");
+  if (initialLink.rejected) {
+    setStatus("已忽略无效或不安全的启动跳转参数。");
+  } else if (initialLink.projectId) {
+    state.projectId = initialLink.projectId;
+    state.taskId = initialLink.taskId;
+    if (initialLink.taskId) state.chatScope = "task";
+    void apiPost("/api/stream/select", { project_id: initialLink.projectId }).catch(() => {});
+  }
   void (async () => {
     await refreshState();
     await refreshADE();

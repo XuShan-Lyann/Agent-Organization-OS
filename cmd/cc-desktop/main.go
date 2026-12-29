@@ -21,13 +21,13 @@ import (
 	"fmt"
 	"html/template"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,14 +98,17 @@ var allowedMessageTypes = map[string]bool{
 const maxRecentStreamEvents = 50
 
 type desktopApp struct {
-	host       string
-	configDir  string
-	noLaunch   bool
-	csrf       string
-	page       *template.Template
-	profiles   *ProfileStore
-	vault      SecretVault
-	httpClient *http.Client
+	host        string
+	configDir   string
+	noLaunch    bool
+	csrf        string
+	wakeupToken string
+	startedAt   string
+	shutdownFn  func()
+	page        *template.Template
+	profiles    *ProfileStore
+	vault       SecretVault
+	httpClient  *http.Client
 
 	profileSaveMu      sync.Mutex
 	mu                 sync.Mutex
@@ -147,6 +150,8 @@ func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Clien
 		configDir:      configDir,
 		noLaunch:       noLaunch,
 		csrf:           hex.EncodeToString(token[:]),
+		wakeupToken:    randomHex(32),
+		startedAt:      time.Now().UTC().Format(time.RFC3339),
 		page:           page,
 		profiles:       profiles,
 		vault:          vault,
@@ -239,6 +244,10 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/":
 			http.Redirect(w, r, desktopPath, http.StatusSeeOther)
 		case desktopPath:
+			if _, _, qErr := ValidateDesktopPageQuery(r.URL); qErr != nil {
+				writeError(w, http.StatusBadRequest, qErr.Error())
+				return
+			}
 			var buf bytes.Buffer
 			if err := a.page.Execute(&buf, map[string]string{"CSRF": a.csrf}); err != nil {
 				writeError(w, http.StatusInternalServerError, "render error")
@@ -251,6 +260,12 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			serveAsset(w, r, "text/javascript; charset=utf-8", desktopJS)
 		case "/healthz":
 			serveAsset(w, r, "text/plain; charset=utf-8", []byte("desktop companion ready\n"))
+		case "/api/instance":
+			if r.Method != http.MethodGet {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			a.handleInstanceStatus(w, r)
 		case "/api/state":
 			a.handleState(w, r)
 		case "/api/local-workspace":
@@ -271,6 +286,11 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method != http.MethodPost {
 		http.NotFound(w, r)
+		return
+	}
+
+	if r.URL.Path == "/api/instance/shutdown" {
+		a.handleInstanceShutdown(w, r)
 		return
 	}
 
@@ -1825,6 +1845,47 @@ func defaultConfigDir() string {
 	return filepath.Join(".", ".openagent-desktop")
 }
 
+func (a *desktopApp) authorizeInstanceCaller(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		writeError(w, http.StatusForbidden, "browser-originated instance control rejected")
+		return false
+	}
+	if !hexToken64Pattern.MatchString(a.wakeupToken) ||
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Desktop-Instance-Token")), []byte(a.wakeupToken)) != 1 {
+		writeError(w, http.StatusForbidden, "invalid instance token")
+		return false
+	}
+	return true
+}
+
+func (a *desktopApp) handleInstanceStatus(w http.ResponseWriter, r *http.Request) {
+	if !a.authorizeInstanceCaller(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"pid":        os.Getpid(),
+		"host":       a.host,
+		"started_at": a.startedAt,
+	})
+}
+
+func (a *desktopApp) handleInstanceShutdown(w http.ResponseWriter, r *http.Request) {
+	if !a.authorizeInstanceCaller(w, r) {
+		return
+	}
+	if a.shutdownFn == nil {
+		writeError(w, http.StatusConflict, "instance shutdown handler unavailable")
+		return
+	}
+	fn := a.shutdownFn
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"shutting_down": true,
+	})
+	go fn()
+}
+
 func runDoctor(configDir string, stdout io.Writer) int {
 	vault, err := NewSecretVault(configDir)
 	vaultBackend := ""
@@ -1838,14 +1899,25 @@ func runDoctor(configDir string, stdout io.Writer) int {
 	profiles, pErr := profileStore.Load()
 	activeID, _ := profileStore.LoadActiveID()
 	browserBin, bErr := DetectBrowserBinary()
+	defaultInstallDir, _ := DefaultInstallDir()
+	var runningReport *PublicInstanceReport
+	if live, lErr := ProbeRunningInstance(context.Background(), configDir); lErr == nil && live != nil {
+		runningReport = &PublicInstanceReport{
+			PID:       live.PID,
+			Host:      live.Host,
+			StartedAt: live.StartedAt,
+		}
+	}
 	report := map[string]any{
-		"config_dir":        configDir,
-		"vault_backend":     vaultBackend,
-		"vault_error":       vaultErr,
-		"profile_count":     len(profiles),
-		"active_profile_id": activeID,
-		"browser_binary":    browserBin,
-		"browser_missing":   bErr != nil,
+		"config_dir":          configDir,
+		"vault_backend":       vaultBackend,
+		"vault_error":         vaultErr,
+		"profile_count":       len(profiles),
+		"active_profile_id":   activeID,
+		"browser_binary":      browserBin,
+		"browser_missing":     bErr != nil,
+		"default_install_dir": defaultInstallDir,
+		"running_instance":    runningReport,
 	}
 	if pErr != nil {
 		report["profile_error"] = pErr.Error()
@@ -1857,8 +1929,338 @@ func runDoctor(configDir string, stdout io.Writer) int {
 	return 0
 }
 
-func main() {
-	args := os.Args[1:]
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	listenAddr := fs.String("listen", "127.0.0.1:0", "Literal loopback listen address")
+	configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+	noLaunch := fs.Bool("no-launch", false, "Do not launch browser window automatically")
+	projectID := fs.String("project", "", "Optional initial project deep-link ID")
+	taskID := fs.String("task", "", "Optional initial task deep-link ID")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, err := BuildDesktopOpenURL("127.0.0.1:1", *projectID, *taskID); err != nil {
+		fmt.Fprintf(stderr, "invalid deep-link flags: %v\n", err)
+		return 2
+	}
+	safeAddr, err := ValidateLoopbackListenAddr(*listenAddr)
+	if err != nil {
+		fmt.Fprintf(stderr, "refusing to listen: %v\n", err)
+		return 1
+	}
+
+	if live, pErr := ProbeRunningInstance(context.Background(), *configDir); pErr == nil && live != nil {
+		appURL, uErr := BuildDesktopOpenURL(live.Host, *projectID, *taskID)
+		if uErr != nil {
+			fmt.Fprintf(stderr, "invalid deep-link URL: %v\n", uErr)
+			return 2
+		}
+		fmt.Fprintf(stdout, "OpenAgent Desktop Companion already running at %s (pid=%d)\n", appURL, live.PID)
+		if !*noLaunch {
+			if err := windowLauncherFunc(appURL, *configDir); err != nil {
+				fmt.Fprintf(stderr, "window launch skipped: %v\n", err)
+			}
+		}
+		return 0
+	} else if pErr != nil {
+		fmt.Fprintf(stderr, "refusing to start with invalid instance.json: %v\n", pErr)
+		return 1
+	}
+
+	ln, err := net.Listen("tcp", safeAddr)
+	if err != nil {
+		fmt.Fprintf(stderr, "listen %s: %v\n", safeAddr, err)
+		return 1
+	}
+	host := ln.Addr().String()
+	app, err := newDesktopApp(host, *configDir, *noLaunch, nil)
+	if err != nil {
+		_ = ln.Close()
+		fmt.Fprintf(stderr, "init desktop companion: %v\n", err)
+		return 1
+	}
+	defer app.Close()
+
+	srv := &http.Server{Handler: app}
+	var shutdownOnce sync.Once
+	app.shutdownFn = func() {
+		shutdownOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		})
+	}
+	if err := SaveInstanceInfo(*configDir, InstanceInfo{
+		PID:         os.Getpid(),
+		Host:        host,
+		WakeupToken: app.wakeupToken,
+		StartedAt:   app.startedAt,
+	}); err != nil {
+		_ = ln.Close()
+		fmt.Fprintf(stderr, "save instance info: %v\n", err)
+		return 1
+	}
+	defer RemoveInstanceIfOwned(*configDir, app.wakeupToken)
+
+	appURL, err := BuildDesktopOpenURL(host, *projectID, *taskID)
+	if err != nil {
+		_ = ln.Close()
+		fmt.Fprintf(stderr, "build app url: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "OpenAgent Desktop Companion listening at %s (vault=%s)\n", appURL, app.vault.Backend())
+	if !*noLaunch {
+		if err := windowLauncherFunc(appURL, *configDir); err != nil {
+			fmt.Fprintf(stderr, "window launch skipped: %v\n", err)
+		}
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	doneCh := make(chan struct{})
+	defer close(doneCh)
+	go func() {
+		select {
+		case <-sigCh:
+			app.shutdownFn()
+		case <-doneCh:
+		}
+	}()
+
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runOpen(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("open", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+	listenAddr := fs.String("listen", "127.0.0.1:0", "Literal loopback listen address if cold-starting")
+	projectID := fs.String("project", "", "Optional project deep-link ID")
+	taskID := fs.String("task", "", "Optional task deep-link ID")
+	noLaunch := fs.Bool("no-launch", false, "Do not launch browser window automatically")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, err := BuildDesktopOpenURL("127.0.0.1:1", *projectID, *taskID); err != nil {
+		fmt.Fprintf(stderr, "invalid deep-link flags: %v\n", err)
+		return 2
+	}
+	safeAddr, err := ValidateLoopbackListenAddr(*listenAddr)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid listen address: %v\n", err)
+		return 2
+	}
+
+	ctx := context.Background()
+	live, err := ProbeRunningInstance(ctx, *configDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "probe running instance: %v\n", err)
+		return 1
+	}
+	reused := live != nil
+	if live == nil {
+		if err := backgroundStarterFunc(*configDir, safeAddr); err != nil {
+			fmt.Fprintf(stderr, "start desktop companion: %v\n", err)
+			return 1
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			live, err = ProbeRunningInstance(ctx, *configDir)
+			if err != nil {
+				fmt.Fprintf(stderr, "probe started instance: %v\n", err)
+				return 1
+			}
+			if live != nil {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		if live == nil {
+			fmt.Fprintf(stderr, "desktop companion did not become ready within 3s\n")
+			return 1
+		}
+	}
+	targetURL, err := BuildDesktopOpenURL(live.Host, *projectID, *taskID)
+	if err != nil {
+		fmt.Fprintf(stderr, "build open url: %v\n", err)
+		return 2
+	}
+	if !*noLaunch {
+		if err := windowLauncherFunc(targetURL, *configDir); err != nil {
+			fmt.Fprintf(stderr, "window launch failed: %v\n", err)
+			return 1
+		}
+	}
+	_ = json.NewEncoder(stdout).Encode(map[string]any{
+		"ok":     true,
+		"reused": reused,
+		"pid":    live.PID,
+		"host":   live.Host,
+		"url":    targetURL,
+	})
+	return 0
+}
+
+func runStop(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	stopped, err := RequestInstanceShutdown(context.Background(), *configDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "stop failed: %v\n", err)
+		return 1
+	}
+	_ = json.NewEncoder(stdout).Encode(map[string]any{
+		"ok":      true,
+		"stopped": stopped,
+	})
+	return 0
+}
+
+func runInstall(args []string, stdout, stderr io.Writer) int {
+	defaultDir, _ := DefaultInstallDir()
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+	installDir := fs.String("install-dir", defaultDir, "Target user installation directory")
+	binDir := fs.String("bin-dir", "", "Optional directory for cc-desktop CLI alias binary")
+	source := fs.String("source", "", "Source binary path (defaults to current executable)")
+	stopRunning := fs.Bool("stop-running", false, "Gracefully stop a running instance before installing")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	manifest, err := InstallDesktopBinary(context.Background(), InstallOptions{
+		ConfigDir:    *configDir,
+		InstallDir:   *installDir,
+		BinDir:       *binDir,
+		SourceBinary: *source,
+		StopRunning:  *stopRunning,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "install failed: %v\n", err)
+		return 1
+	}
+	_ = json.NewEncoder(stdout).Encode(manifest)
+	return 0
+}
+
+func runUninstall(args []string, stdout, stderr io.Writer) int {
+	defaultDir, _ := DefaultInstallDir()
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
+	installDir := fs.String("install-dir", defaultDir, "Target user installation directory")
+	binDir := fs.String("bin-dir", "", "Optional directory containing cc-desktop CLI alias binary")
+	purgeConfig := fs.Bool("purge-config", false, "Also remove known desktop config and vault files")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	report, err := UninstallDesktopBinary(context.Background(), *configDir, *installDir, *binDir, *purgeConfig)
+	if err != nil {
+		fmt.Fprintf(stderr, "uninstall failed: %v\n", err)
+		return 1
+	}
+	_ = json.NewEncoder(stdout).Encode(report)
+	return 0
+}
+
+func parsePackageTargets(spec string) ([]PackageTarget, error) {
+	items := strings.Split(spec, ",")
+	out := make([]PackageTarget, 0, len(items))
+	for _, raw := range items {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		slash := strings.IndexByte(part, '/')
+		if eq <= 0 || slash <= 0 || slash >= eq {
+			return nil, fmt.Errorf("invalid target spec %q (expected goos/goarch=path)", part)
+		}
+		out = append(out, PackageTarget{
+			GOOS:       part[:slash],
+			GOARCH:     part[slash+1 : eq],
+			BinaryPath: part[eq+1:],
+		})
+	}
+	return out, nil
+}
+
+func runPackage(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("package", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	outDir := fs.String("out-dir", "", "Output directory for release archives and SHA256SUMS")
+	version := fs.String("version", "dev", "Release version label")
+	commit := fs.String("commit", "", "Git commit SHA (defaults to build info vcs.revision)")
+	source := fs.String("source", "", "Single binary path for current GOOS/GOARCH")
+	targetsSpec := fs.String("targets", "", "Comma-separated goos/goarch=path specs")
+	readmePath := fs.String("readme", "", "Optional README.md path to embed")
+	licensePath := fs.String("license", "", "Optional LICENSE path to embed")
+	verifyOnly := fs.Bool("verify-only", false, "Only verify SHA256SUMS inside -out-dir")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*outDir) == "" {
+		fmt.Fprintf(stderr, "-out-dir is required\n")
+		return 2
+	}
+	if *verifyOnly {
+		entries, err := VerifyReleaseChecksums(*outDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "verify checksums failed: %v\n", err)
+			return 1
+		}
+		_ = json.NewEncoder(stdout).Encode(map[string]any{
+			"ok":       true,
+			"out_dir":  *outDir,
+			"archives": entries,
+		})
+		return 0
+	}
+	var targets []PackageTarget
+	if strings.TrimSpace(*targetsSpec) != "" {
+		var err error
+		targets, err = parsePackageTargets(*targetsSpec)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 2
+		}
+	} else {
+		src := strings.TrimSpace(*source)
+		if src == "" {
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintf(stderr, "locate executable: %v\n", err)
+				return 1
+			}
+			src = exe
+		}
+		targets = []PackageTarget{{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, BinaryPath: src}}
+	}
+	rev := strings.TrimSpace(*commit)
+	if rev == "" {
+		rev = detectBuildCommit()
+	}
+	report, err := BuildReleaseBundle(*outDir, *version, rev, *readmePath, *licensePath, targets)
+	if err != nil {
+		fmt.Fprintf(stderr, "package failed: %v\n", err)
+		return 1
+	}
+	_ = json.NewEncoder(stdout).Encode(report)
+	return 0
+}
+
+func runCLI(argv []string, stdout, stderr io.Writer) int {
+	args := argv
 	sub := "serve"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = args[0]
@@ -1866,56 +2268,31 @@ func main() {
 	}
 	switch sub {
 	case "doctor":
-		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+		fs.SetOutput(stderr)
 		configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
-		_ = fs.Parse(args)
-		os.Exit(runDoctor(*configDir, os.Stdout))
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		return runDoctor(*configDir, stdout)
 	case "serve":
-		fs := flag.NewFlagSet("serve", flag.ExitOnError)
-		listenAddr := fs.String("listen", "127.0.0.1:0", "Literal loopback listen address")
-		configDir := fs.String("config-dir", defaultConfigDir(), "Desktop config directory")
-		noLaunch := fs.Bool("no-launch", false, "Do not launch browser window automatically")
-		_ = fs.Parse(args)
-
-		safeAddr, err := ValidateLoopbackListenAddr(*listenAddr)
-		if err != nil {
-			log.Fatalf("refusing to listen: %v", err)
-		}
-		ln, err := net.Listen("tcp", safeAddr)
-		if err != nil {
-			log.Fatalf("listen %s: %v", safeAddr, err)
-		}
-		host := ln.Addr().String()
-		app, err := newDesktopApp(host, *configDir, *noLaunch, nil)
-		if err != nil {
-			_ = ln.Close()
-			log.Fatalf("init desktop companion: %v", err)
-		}
-		defer app.Close()
-
-		srv := &http.Server{Handler: app}
-		appURL := "http://" + host + desktopPath
-		fmt.Printf("OpenAgent Desktop Companion listening at %s (vault=%s)\n", appURL, app.vault.Backend())
-		if !*noLaunch {
-			if err := launchAppWindow(appURL, *configDir); err != nil {
-				log.Printf("window launch skipped: %v", err)
-			}
-		}
-
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sigCh
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = srv.Shutdown(ctx)
-		}()
-
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("serve: %v", err)
-		}
+		return runServe(args, stdout, stderr)
+	case "open":
+		return runOpen(args, stdout, stderr)
+	case "stop":
+		return runStop(args, stdout, stderr)
+	case "install":
+		return runInstall(args, stdout, stderr)
+	case "uninstall":
+		return runUninstall(args, stdout, stderr)
+	case "package":
+		return runPackage(args, stdout, stderr)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: cc-desktop [serve|doctor] [flags]\n")
-		os.Exit(2)
+		fmt.Fprintf(stderr, "usage: cc-desktop [serve|open|stop|doctor|install|uninstall|package] [flags]\n")
+		return 2
 	}
+}
+
+func main() {
+	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
 }

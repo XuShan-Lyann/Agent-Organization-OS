@@ -412,7 +412,7 @@ function defaultFacts(count = 1) {
   };
 }
 
-async function createHarness(routeHandlers = []) {
+async function createHarness(routeHandlers = [], options = {}) {
   const doc = parseHTML(htmlSource);
   const calls = [];
   const routes = [...routeHandlers];
@@ -470,6 +470,7 @@ async function createHarness(routeHandlers = []) {
 
   const sandbox = {
     document: doc,
+    location: { search: typeof options.search === "string" ? options.search : "" },
     fetch: fetchMock,
     FormData: MockFormData,
     URL,
@@ -1862,4 +1863,72 @@ test("deleting saved profile submits revoke_device mode, reuses idempotency key 
   assert.equal(dels2.length, 2);
   assert.equal(dels2[1].body.idempotency_key, dels1[0].body.idempotency_key);
   h.assertAllGovernanceDisabled("after deleting last active profile");
+});
+
+test("valid ?project=beta&task=b-2 deep link scopes initial boot, selects stream, and unlocks governance controls", async () => {
+  const artHash = "b".repeat(64);
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: (r) => {
+        if (r.query.get("project") === "beta" && r.query.get("task") === "b-2") {
+          return bootstrapPayload({
+            projectId: "beta",
+            taskId: "b-2",
+            tasks: [makeTask("b-1", 1), makeTask("b-2", 3, { title: "Deep-linked task" })],
+            artifacts: [{ version: 2, hash: artHash, size: 12 }],
+            facts: defaultFacts(2),
+          });
+        }
+        return jsonResponse({ error: "unexpected unscoped bootstrap" }, 400);
+      },
+    },
+  ], { search: "?project=beta&task=b-2" });
+  await h.boot();
+
+  const boots = h.calls.filter((c) => c.path === "/api/ade/bootstrap");
+  assert.equal(boots.length, 1);
+  assert.equal(boots[0].query.get("project"), "beta");
+  assert.equal(boots[0].query.get("task"), "b-2");
+
+  const streamSelects = h.calls.filter((c) => c.method === "POST" && c.path === "/api/stream/select");
+  assert.equal(streamSelects.length, 1);
+  assert.deepEqual(streamSelects[0].body, { project_id: "beta" });
+
+  assert.equal(h.$("active-task-title").textContent, "Deep-linked task");
+  h.assertAllGovernanceEnabled("after valid deep-link boot");
+});
+
+test("unsafe or malformed deep-link query parameters fail closed and missing deep-link task keeps governance disabled", async () => {
+  for (const badSearch of [
+    "?project=beta&token=secret123",
+    "?project=beta&task=ccpat_leaked_1234",
+    "?task=orphan-task",
+    "?project=..",
+  ]) {
+    const h = await createHarness([
+      {
+        when: (r) => r.path === "/api/ade/bootstrap",
+        respond: () => bootstrapPayload({ projectId: "alpha", taskId: "a-1", tasks: [makeTask("a-1", 1)] }),
+      },
+    ], { search: badSearch });
+    await h.boot();
+
+    const boots = h.calls.filter((c) => c.path === "/api/ade/bootstrap");
+    assert.equal(boots.length, 1, badSearch);
+    assert.equal(boots[0].query.get("project"), null, badSearch);
+    assert.equal(boots[0].query.get("task"), null, badSearch);
+    assert.equal(h.calls.filter((c) => c.path === "/api/stream/select").length, 0, badSearch);
+    assert.ok(h.$("status-msg").textContent.includes("忽略无效或不安全"), badSearch);
+  }
+
+  // Valid syntax pointing to missing task -> HTTP 404 keeps governance disabled.
+  const hMissing = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => jsonResponse({ error: "task not found" }, 404),
+    },
+  ], { search: "?project=beta&task=missing-9" });
+  await hMissing.boot();
+  hMissing.assertAllGovernanceDisabled("after 404 deep-link task bootstrap");
 });
