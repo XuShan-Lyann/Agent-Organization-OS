@@ -106,7 +106,9 @@ skeleton):
    - `.github/workflows/sdk-conformance.yml` runs `clients/shared`,
      `clients/desktop`, and `clients/mobile` unit tests + TypeScript type checks,
      `go test ./clients/conformance` (both `-tags skipCi` and live loopback),
-     and `go test ./cmd/cc-desktop`.
+     and `go test ./cmd/cc-desktop` (including
+     `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser` under `!skipCi`
+     when a Chromium-family browser is installed, explicitly skipping if absent).
 
 ## Alternatives considered
 

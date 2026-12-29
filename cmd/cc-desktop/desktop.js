@@ -43,6 +43,7 @@
     loadingContext: false,
     savingProfile: false,
     actionInFlight: false,
+    modalReturnFocus: new Map(),
     execCancelAttempts: new Map(),
     transferAttempt: null,
     activeArtifactVersion: 0,
@@ -457,7 +458,9 @@
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `tree-item${t.id === state.taskId && state.chatScope !== "lobby" ? " is-selected" : ""}`;
+      const isSelected = t.id === state.taskId && state.chatScope !== "lobby";
+      btn.className = `tree-item${isSelected ? " is-selected" : ""}`;
+      btn.setAttribute("aria-current", isSelected ? "true" : "false");
       const row = document.createElement("div");
       row.className = "tree-row";
       const left = document.createElement("span");
@@ -465,6 +468,7 @@
       const dot = document.createElement("span");
       dot.className = "state-dot";
       dot.setAttribute("data-state", t.state);
+      dot.setAttribute("aria-hidden", "true");
       const idText = document.createElement("span");
       idText.className = "mono";
       idText.textContent = ` ${t.id}`;
@@ -582,7 +586,9 @@
     // Group chat room header, rounds, unread count, participants
     const taskScopeActive = state.chatScope === "task" && Boolean(task);
     for (const b of document.querySelectorAll("[data-chat-scope]")) {
-      b.classList.toggle("is-active", b.getAttribute("data-chat-scope") === state.chatScope);
+      const isActive = b.getAttribute("data-chat-scope") === state.chatScope;
+      b.classList.toggle("is-active", isActive);
+      b.setAttribute("aria-pressed", isActive ? "true" : "false");
     }
     const policyPill = el("chat-policy-pill");
     if (policyPill) {
@@ -1369,18 +1375,26 @@
     }
   }
 
-  function setConsoleTab(tab) {
+  function setConsoleTab(tab, { focusTab = false } = {}) {
     for (const btn of document.querySelectorAll("[data-console-tab]")) {
-      btn.classList.toggle("is-active", btn.getAttribute("data-console-tab") === tab);
+      const isActive = btn.getAttribute("data-console-tab") === tab;
+      btn.classList.toggle("is-active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("tabindex", isActive ? "0" : "-1");
+      if (focusTab && isActive) btn.focus?.();
     }
     el("console-executions").hidden = tab !== "executions";
     el("console-stream").hidden = tab !== "stream";
     el("console-ccctl").hidden = tab !== "ccctl";
   }
 
-  function setRightTab(tab) {
+  function setRightTab(tab, { focusTab = false } = {}) {
     for (const btn of document.querySelectorAll("[data-right-tab]")) {
-      btn.classList.toggle("is-active", btn.getAttribute("data-right-tab") === tab);
+      const isActive = btn.getAttribute("data-right-tab") === tab;
+      btn.classList.toggle("is-active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("tabindex", isActive ? "0" : "-1");
+      if (focusTab && isActive) btn.focus?.();
     }
     el("right-diff-panel").hidden = tab !== "diff";
     el("right-artifacts-panel").hidden = tab !== "artifacts";
@@ -1536,13 +1550,64 @@
     await Promise.all([refreshState(), refreshADE(), refreshGitStatus()]);
   }
 
+  const MODAL_ORDER = ["cmdk-modal", "transfer-modal", "task-modal", "profile-modal"];
+
+  function isElementVisibleForFocus(node) {
+    if (!node || node.disabled || node.hidden) return false;
+    let cur = node.parentNode;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) return false;
+      cur = cur.parentNode;
+    }
+    if (typeof node.getClientRects === "function" && node.getClientRects().length === 0) {
+      return false;
+    }
+    return true;
+  }
+
+  function modalFocusableElements(modalEl) {
+    if (!modalEl || typeof modalEl.querySelectorAll !== "function") return [];
+    return [...modalEl.querySelectorAll("button, input, select, textarea, [href], [tabindex]")]
+      .filter((node) => node.getAttribute("tabindex") !== "-1" && isElementVisibleForFocus(node));
+  }
+
+  function topOpenModal() {
+    for (const id of MODAL_ORDER) {
+      const node = el(id);
+      if (node && !node.hidden) return node;
+    }
+    return null;
+  }
+
   function openModal(id) {
-    el(id).hidden = false;
+    const modal = el(id);
+    if (!modal) return;
+    if (modal.hidden && document.activeElement && document.activeElement !== document.body) {
+      state.modalReturnFocus.set(id, document.activeElement);
+    }
+    modal.hidden = false;
+    let initial = null;
+    if (id === "cmdk-modal") initial = el("cmdk-input");
+    else if (id === "task-modal") initial = el("task-form")?.elements?.namedItem("id") ?? null;
+    else if (id === "transfer-modal") initial = el("transfer-mode");
+    else if (id === "profile-modal") initial = el("profile-form")?.elements?.namedItem("id") ?? null;
+    if (!initial || !isElementVisibleForFocus(initial)) {
+      initial = modalFocusableElements(modal)[0] ?? null;
+    }
+    initial?.focus?.();
   }
 
   function closeModal(id) {
-    el(id).hidden = true;
+    const modal = el(id);
+    if (!modal) return;
+    const wasOpen = !modal.hidden;
+    modal.hidden = true;
     if (id === "profile-modal") state.profileFormDirty = false;
+    const prev = state.modalReturnFocus.get(id);
+    state.modalReturnFocus.delete(id);
+    if (wasOpen && prev && typeof prev.focus === "function" && isElementVisibleForFocus(prev)) {
+      prev.focus();
+    }
   }
 
   function buildCommandItems() {
@@ -1602,6 +1667,45 @@
   function toggleTheme() {
     const cur = htmlEl.getAttribute("data-theme") === "light" ? "dark" : "light";
     htmlEl.setAttribute("data-theme", cur);
+    el("theme-toggle-btn")?.setAttribute("aria-pressed", cur === "light" ? "true" : "false");
+  }
+
+  function setCenterMode(mode) {
+    htmlEl.setAttribute("data-center-mode", mode);
+    for (const b of document.querySelectorAll("[data-center-set]")) {
+      const isActive = b.getAttribute("data-center-set") === mode;
+      b.classList.toggle("is-active", isActive);
+      b.setAttribute("aria-pressed", isActive ? "true" : "false");
+    }
+  }
+
+  function toggleLeftPane() {
+    const next = htmlEl.getAttribute("data-left-size") === "collapsed" ? "normal" : "collapsed";
+    htmlEl.setAttribute("data-left-size", next);
+    el("toggle-left-btn")?.setAttribute("aria-expanded", next === "normal" ? "true" : "false");
+  }
+
+  function toggleRightPane() {
+    const next = htmlEl.getAttribute("data-right-size") === "collapsed" ? "normal" : "collapsed";
+    htmlEl.setAttribute("data-right-size", next);
+    el("toggle-right-btn")?.setAttribute("aria-expanded", next === "normal" ? "true" : "false");
+  }
+
+  function bindTablistKeyboard(selector, attr, activate) {
+    const tabs = [...document.querySelectorAll(selector)];
+    tabs.forEach((btn, idx) => {
+      btn.addEventListener("keydown", (e) => {
+        let nextIdx = -1;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx === -1) return;
+        e.preventDefault();
+        const nextTab = tabs[nextIdx].getAttribute(attr);
+        if (nextTab) activate(nextTab, { focusTab: true });
+      });
+    });
   }
 
   async function openFullWorkbench() {
@@ -1617,12 +1721,8 @@
   }
 
   // Event bindings
-  el("toggle-left-btn").addEventListener("click", () => {
-    htmlEl.setAttribute("data-left-size", htmlEl.getAttribute("data-left-size") === "collapsed" ? "normal" : "collapsed");
-  });
-  el("toggle-right-btn").addEventListener("click", () => {
-    htmlEl.setAttribute("data-right-size", htmlEl.getAttribute("data-right-size") === "collapsed" ? "normal" : "collapsed");
-  });
+  el("toggle-left-btn").addEventListener("click", () => toggleLeftPane());
+  el("toggle-right-btn").addEventListener("click", () => toggleRightPane());
   el("cycle-split-btn").addEventListener("click", () => {
     state.splitIdx = (state.splitIdx + 1) % SPLIT_MODES.length;
     htmlEl.setAttribute("data-split", SPLIT_MODES[state.splitIdx]);
@@ -1659,20 +1759,16 @@
   });
 
   for (const btn of document.querySelectorAll("[data-center-set]")) {
-    btn.addEventListener("click", () => {
-      const mode = btn.getAttribute("data-center-set");
-      htmlEl.setAttribute("data-center-mode", mode);
-      for (const b of document.querySelectorAll("[data-center-set]")) {
-        b.classList.toggle("is-active", b === btn);
-      }
-    });
+    btn.addEventListener("click", () => setCenterMode(btn.getAttribute("data-center-set")));
   }
 
   for (const btn of document.querySelectorAll("[data-task-filter]")) {
     btn.addEventListener("click", () => {
       state.taskFilter = btn.getAttribute("data-task-filter");
       for (const b of document.querySelectorAll("[data-task-filter]")) {
-        b.classList.toggle("is-active", b === btn);
+        const isActive = b === btn;
+        b.classList.toggle("is-active", isActive);
+        b.setAttribute("aria-pressed", isActive ? "true" : "false");
       }
       renderTasks();
     });
@@ -1685,7 +1781,7 @@
   el("jump-unconfirmed-exec-btn")?.addEventListener("click", () => {
     setConsoleTab("executions");
     if (htmlEl.getAttribute("data-center-mode") === "chat") {
-      htmlEl.setAttribute("data-center-mode", "split");
+      setCenterMode("split");
     }
   });
   el("open-reassign-btn")?.addEventListener("click", () => openTransferModal("reassign"));
@@ -1768,6 +1864,7 @@
   for (const btn of document.querySelectorAll("[data-console-tab]")) {
     btn.addEventListener("click", () => setConsoleTab(btn.getAttribute("data-console-tab")));
   }
+  bindTablistKeyboard("[data-console-tab]", "data-console-tab", setConsoleTab);
 
   for (const btn of document.querySelectorAll("[data-ccctl]")) {
     btn.addEventListener("click", () => void runCcctl(btn.getAttribute("data-ccctl")));
@@ -1776,13 +1873,16 @@
   for (const btn of document.querySelectorAll("[data-right-tab]")) {
     btn.addEventListener("click", () => setRightTab(btn.getAttribute("data-right-tab")));
   }
+  bindTablistKeyboard("[data-right-tab]", "data-right-tab", setRightTab);
 
   for (const btn of document.querySelectorAll("[data-diff-staged]")) {
     btn.addEventListener("click", () => {
       state.diffRequestSeq += 1;
       state.diffStaged = btn.getAttribute("data-diff-staged") === "1";
       for (const b of document.querySelectorAll("[data-diff-staged]")) {
-        b.classList.toggle("is-active", b === btn);
+        const isActive = b === btn;
+        b.classList.toggle("is-active", isActive);
+        b.setAttribute("aria-pressed", isActive ? "true" : "false");
       }
       if (state.activeDiffFile) void loadDiff(state.activeDiffFile);
     });
@@ -1796,25 +1896,41 @@
     renderCmdk("");
     el("cmdk-input").value = "";
     openModal("cmdk-modal");
-    el("cmdk-input").focus();
   });
   el("cmdk-input").addEventListener("input", (e) => renderCmdk(e.target.value));
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      const activeModal = topOpenModal();
+      if (activeModal) {
+        const focusable = modalFocusableElements(activeModal);
+        if (focusable.length > 0) {
+          const idx = focusable.indexOf(document.activeElement);
+          if (e.shiftKey && (idx <= 0)) {
+            e.preventDefault();
+            focusable[focusable.length - 1].focus();
+          } else if (!e.shiftKey && (idx === -1 || idx === focusable.length - 1)) {
+            e.preventDefault();
+            focusable[0].focus();
+          }
+        }
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       renderCmdk("");
       el("cmdk-input").value = "";
       openModal("cmdk-modal");
-      el("cmdk-input").focus();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
       e.preventDefault();
-      htmlEl.setAttribute("data-left-size", htmlEl.getAttribute("data-left-size") === "collapsed" ? "normal" : "collapsed");
+      toggleLeftPane();
     } else if (e.key === "Escape") {
-      closeModal("cmdk-modal");
-      closeModal("profile-modal");
-      closeModal("task-modal");
-      closeModal("transfer-modal");
+      const activeModal = topOpenModal();
+      if (activeModal) {
+        e.preventDefault();
+        closeModal(activeModal.id);
+      }
     }
   });
 

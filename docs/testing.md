@@ -1442,7 +1442,19 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，零改动 `internal/commandce
 - `-tags skipCi`：`cmd/cc-desktop` PASS（`17.495s`），`clients/conformance` PASS（`0.805s`）。
 - Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`36.225s`，无 `DATA RACE`）。
 - 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
-- 未验证：真实 Edge/Chromium GUI 人工点击联调、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新与 Track 3 新提交的远程五流 CI。
+- 未验证：真实 Edge/Chromium GUI 人工点击联调、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新（注：修复 `DefaultInstallDirFor` 目标平台路径分隔符后，提交 `544dbdd9` 已在云端 `main` 通过全部 5 条 `push` 工作流与 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验：`Build` `52558360150` `run_attempt: 2`（首轮仅 `Windows smoke` 命中无关 `database/sql.(*Rows).awaitDone` 偶发 panic）、`sdk-conformance` `52558360156`、`Command Center browser acceptance` `52558360204`、`dependency-audit` `52558360187`、`Command Center Linux isolation` `52558360189`，`race` `18160894479`: `43269` B / `sha256:0e51504a5f8f0f942999e2baddb75ce0720cf2d543daf5e3aaa45dcf20f3156c` / `28/28` required / `555` PASS，`browser` `18161170919`: `984` B / `sha256:17138ef9cb5a31811684d468f6c53116e5e1a5c1f8fbd1575c1c0455bafc4c85` / `[390, 768, 1280]`，`linux-isolation` `18158494356`: `1104` B / `sha256:ce203f179551716b38726ba5d6e960c3d57b726701201a5468e6c736005d54a2` / 3/3 PASS）。
+
+### 3.97 原生桌面端无障碍加固与真实 Chromium/Edge 渲染验收回归（2026-12-29）
+
+Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零改动 `internal/commandcenter/*`、`web/` 与依赖文件（`git diff -- go.mod go.sum` 为空）。
+
+- `gofmt -w cmd/cc-desktop`、`node --check cmd/cc-desktop/desktop.js`、`node --check cmd/cc-desktop/desktop.test.mjs` 与 `node --test cmd/cc-desktop/desktop.test.mjs`：**26/26 PASS**（0 fail / 0 skip）。
+- `go vet ./cmd/cc-desktop ./clients/conformance`：退出 `0`。
+- `go test -v ./cmd/cc-desktop ./clients/conformance -count=1 -timeout 3m`：`cmd/cc-desktop` **18/18 PASS**（`27.962s`，含无头 Edge 实测 `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser` `2.67s` 及门槛升至 `>=26` 的 `TestDesktopJSContextIsolationAndRaceRegression`，零跳过），`clients/conformance` **7/7 回环场景 PASS**（`secret_leaks=0`，`3.333s`）。
+- `-tags skipCi`：`cmd/cc-desktop` PASS（`16.554s`），`clients/conformance` PASS（`0.789s`）。
+- Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`40.037s`，无 `DATA RACE`）。
+- 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
+- 未验证：物理屏幕阅读器（NVDA / VoiceOver）实机朗读验收、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新，以及 Track 4 新提交的远程五流 CI。
 
 ## 4. 仍属集成层的测试
 
@@ -1452,6 +1464,7 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，零改动 `internal/commandce
 |---|---|---|
 | `tools/ccrelease-evidence`（跨进程合成夹具） | 本机 Node、Go | `TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers` 由 `internal/testenv` 报告缺失工具原因；`-tags skipCi` 仍覆盖纯 Go 归档/绑定逻辑 |
 | `internal/commandcenter/isolationtest` | Linux `docker` 守护进程与 `/usr/sbin/sshd` | 构建标签 `//go:build linux && !skipCi`，非 Linux 或缺少 `docker`/`sshd` 时跳过或按集成层排除；独立 CI 工作流 `Command Center Linux isolation` 禁止跳过并强制校验两项真机隔离通过 |
+| `cmd/cc-desktop`（无头渲染无障碍用例） | Chrome/Chromium/Edge | `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser`（`//go:build !skipCi`）由 `testenv.RequireChromium` 缺失时显式 skip；找到浏览器后断言失败即 FAIL |
 | `internal/commandcenter/browsertest` | Chromium/Chrome/Edge、Node、Vite | `TestCommandCenterResponsivePanelsInBrowser` 显式按缺失依赖 skip；已找到依赖但启动失败仍是 FAIL |
 | `internal/commandcenter/gitdiagnostics`（真实夹具） | Git | `TestCompareRealGitWorktreeFixtures` 缺失 Git 时显式 skip；8 项离线纯函数不依赖 Git |
 | `audio` | `ffmpeg` 在 `PATH` | `TestGetAudioFromVideo` 跳过 |

@@ -8,11 +8,12 @@
   <link rel="stylesheet" href="/desktop.css">
 </head>
 <body>
+  <a class="skip-link" href="#pane-center">跳至协作与控制台主区</a>
   <div class="ade-root">
     <!-- Top IDE Status & Command Bar -->
     <header class="topbar">
       <div class="topbar-group">
-        <button type="button" id="toggle-left-btn" class="icon-btn" title="切换左侧工作区栏 (Ctrl+B)" aria-label="切换左侧栏">◧</button>
+        <button type="button" id="toggle-left-btn" class="icon-btn" title="切换左侧工作区栏 (Ctrl+B)" aria-label="切换左侧栏" aria-expanded="true" aria-controls="pane-left">◧</button>
         <span class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
           <span class="brand-name">OpenAgent ADE</span>
@@ -33,15 +34,15 @@
         <span id="vault-badge" class="pill" title="凭据安全库">🔒 Vault</span>
         <span id="budget-pill" class="pill mono" title="工作区预算">Budget: —</span>
         <div class="seg-group" role="group" aria-label="中栏模式">
-          <button type="button" class="seg-btn" data-center-set="chat" title="仅协作流">Chat</button>
-          <button type="button" class="seg-btn is-active" data-center-set="split" title="上下分屏">Split</button>
-          <button type="button" class="seg-btn" data-center-set="console" title="仅控制台">Term</button>
+          <button type="button" class="seg-btn" data-center-set="chat" aria-pressed="false" title="仅协作流">Chat</button>
+          <button type="button" class="seg-btn is-active" data-center-set="split" aria-pressed="true" title="上下分屏">Split</button>
+          <button type="button" class="seg-btn" data-center-set="console" aria-pressed="false" title="仅控制台">Term</button>
         </div>
         <button type="button" id="cycle-split-btn" class="icon-btn" title="切换分屏比例 (50/50 · 65/35 · 35/65)" aria-label="切换分屏比例">⇅</button>
-        <button type="button" id="theme-toggle-btn" class="icon-btn" title="切换深浅主题" aria-label="切换主题">◐</button>
+        <button type="button" id="theme-toggle-btn" class="icon-btn" title="切换深浅主题" aria-label="切换主题" aria-pressed="false">◐</button>
         <button type="button" id="profile-modal-btn" class="btn-compact">连接配置</button>
         <button type="button" id="open-wb-btn" class="btn-compact btn-primary-ghost">Web 工作台</button>
-        <button type="button" id="toggle-right-btn" class="icon-btn" title="切换右侧审查栏" aria-label="切换右侧栏">◨</button>
+        <button type="button" id="toggle-right-btn" class="icon-btn" title="切换右侧审查栏" aria-label="切换右侧栏" aria-expanded="true" aria-controls="pane-right">◨</button>
       </div>
     </header>
 
@@ -72,10 +73,10 @@
             </span>
           </button>
           <div class="filter-row" role="group" aria-label="任务状态过滤">
-            <button type="button" class="chip is-active" data-task-filter="all">全部</button>
-            <button type="button" class="chip" data-task-filter="running">运行</button>
-            <button type="button" class="chip" data-task-filter="review">待审</button>
-            <button type="button" class="chip" data-task-filter="alert">告警</button>
+            <button type="button" class="chip is-active" data-task-filter="all" aria-pressed="true">全部</button>
+            <button type="button" class="chip" data-task-filter="running" aria-pressed="false">运行</button>
+            <button type="button" class="chip" data-task-filter="review" aria-pressed="false">待审</button>
+            <button type="button" class="chip" data-task-filter="alert" aria-pressed="false">告警</button>
           </div>
           <ul id="task-list" class="tree-list scroll-y"></ul>
         </section>
@@ -90,18 +91,18 @@
       </aside>
 
       <!-- Center Pane: Dual-Mode Chat/Governance + Runtime Terminal Console -->
-      <main class="pane pane-center" aria-label="协作与控制台分屏">
+      <main id="pane-center" class="pane pane-center" tabindex="-1" aria-label="协作与控制台分屏">
         <!-- Upper Sub-pane: Task Governance & Collaboration Stream -->
         <section class="center-top" id="center-chat-pane">
           <div class="task-header" id="active-task-header">
             <div class="task-title-row">
-              <span class="state-dot" id="active-task-dot" data-state="none"></span>
+              <span class="state-dot" id="active-task-dot" data-state="none" aria-hidden="true"></span>
               <h1 id="active-task-title" class="task-title">选择左侧任务，或先完成连接配置</h1>
               <span id="active-task-badge" class="badge">idle</span>
               <span id="active-task-meta" class="mono muted-xs"></span>
             </div>
             <p id="active-task-objective" class="task-desc"></p>
-            <div id="termination-warning" class="alert-banner" hidden>
+            <div id="termination-warning" class="alert-banner" role="alert" hidden>
               <span>⚠ 检测到未确认终止（termination_unconfirmed）：平台已冻结危险操作，请核查执行状态后再处理。</span>
               <button type="button" id="jump-unconfirmed-exec-btn" class="mini-btn btn-warn">定位执行控制台</button>
             </div>
@@ -129,9 +130,9 @@
           <div class="chat-room-bar" id="chat-room-bar">
             <div class="chat-room-top">
               <div class="seg-group" role="group" aria-label="群聊频道">
-                <button type="button" class="seg-btn is-active" data-chat-scope="task"># 任务群聊</button>
-                <button type="button" class="seg-btn" data-chat-scope="lobby"># 项目大厅</button>
-                <button type="button" class="seg-btn" data-chat-scope="all">全部动态</button>
+                <button type="button" class="seg-btn is-active" data-chat-scope="task" aria-pressed="true"># 任务群聊</button>
+                <button type="button" class="seg-btn" data-chat-scope="lobby" aria-pressed="false"># 项目大厅</button>
+                <button type="button" class="seg-btn" data-chat-scope="all" aria-pressed="false">全部动态</button>
               </div>
               <span id="chat-policy-pill" class="pill mono" title="讨论严格隔离，不自动注入 Agent 执行上下文">隔离讨论 · 不改状态</span>
               <span id="chat-round-pill" class="pill mono" hidden>回合: 0/100</span>
@@ -152,20 +153,20 @@
               <button type="button" id="clear-reply-btn" class="mini-btn">取消引用</button>
             </div>
             <div id="structured-fields" class="structured-fields" hidden>
-              <input type="text" id="msg-tool-id" class="input-compact mono" placeholder="Tool ID（例如 git-status）" hidden>
+              <input type="text" id="msg-tool-id" class="input-compact mono" aria-label="申请工具 ID" placeholder="Tool ID（例如 git-status）" hidden>
               <select id="msg-blocking" class="select-compact" aria-label="是否阻塞" hidden>
                 <option value="false">非阻塞</option>
                 <option value="true">阻塞中 (blocking)</option>
               </select>
-              <input type="text" id="msg-changes" class="input-compact" placeholder="变更项（逗号分隔，1–20 项）" hidden>
-              <input type="text" id="msg-action" class="input-compact" placeholder="待审批动作描述（必填）" hidden>
+              <input type="text" id="msg-changes" class="input-compact" aria-label="重规划变更项" placeholder="变更项（逗号分隔，1–20 项）" hidden>
+              <input type="text" id="msg-action" class="input-compact" aria-label="待审批动作描述" placeholder="待审批动作描述（必填）" hidden>
               <select id="msg-risk" class="select-compact" aria-label="风险等级" hidden>
                 <option value="low">风险: low</option>
                 <option value="medium">风险: medium</option>
                 <option value="high">风险: high</option>
               </select>
-              <input type="text" id="msg-artifact-hash" class="input-compact mono" placeholder="Artifact SHA-256（可选，64 位小写 hex）" hidden>
-              <input type="text" id="msg-evidence" class="input-compact" placeholder="证据摘要（可选）" hidden>
+              <input type="text" id="msg-artifact-hash" class="input-compact mono" aria-label="产物 SHA-256 哈希" placeholder="Artifact SHA-256（可选，64 位小写 hex）" hidden>
+              <input type="text" id="msg-evidence" class="input-compact" aria-label="证据摘要" placeholder="证据摘要（可选）" hidden>
             </div>
             <div class="composer">
               <select id="message-type" class="select-compact" aria-label="消息类型">
@@ -178,7 +179,7 @@
                 <option value="approval.request">approval.request</option>
               </select>
               <span id="composer-target-pill" class="pill mono"># 项目大厅</span>
-              <input type="text" id="message-text" class="composer-input" placeholder="向当前群聊发送消息（Enter 发送）…" autocomplete="off">
+              <input type="text" id="message-text" class="composer-input" aria-label="群聊消息内容" placeholder="向当前群聊发送消息（Enter 发送）…" autocomplete="off">
               <button type="submit" id="message-submit" class="btn-compact btn-primary">发送</button>
             </div>
           </form>
@@ -188,9 +189,9 @@
         <section class="center-bottom" id="center-console-pane" aria-label="执行控制台">
           <div class="console-bar">
             <div class="tab-group" role="tablist" aria-label="控制台标签">
-              <button type="button" class="tab-btn is-active" data-console-tab="executions" role="tab">Executions &amp; Logs</button>
-              <button type="button" class="tab-btn" data-console-tab="stream" role="tab">Live WS Stream</button>
-              <button type="button" class="tab-btn" data-console-tab="ccctl" role="tab">ccctl Terminal</button>
+              <button type="button" id="console-tab-executions" class="tab-btn is-active" data-console-tab="executions" role="tab" aria-selected="true" aria-controls="console-executions" tabindex="0">Executions &amp; Logs</button>
+              <button type="button" id="console-tab-stream" class="tab-btn" data-console-tab="stream" role="tab" aria-selected="false" aria-controls="console-stream" tabindex="-1">Live WS Stream</button>
+              <button type="button" id="console-tab-ccctl" class="tab-btn" data-console-tab="ccctl" role="tab" aria-selected="false" aria-controls="console-ccctl" tabindex="-1">ccctl Terminal</button>
             </div>
             <div class="ccctl-quick">
               <button type="button" class="mini-btn mono" data-ccctl="ide-workspace">ide-workspace</button>
@@ -202,25 +203,25 @@
               <button type="button" class="mini-btn mono" data-ccctl="recovery-evidence">recovery</button>
             </div>
           </div>
-          <div id="console-executions" class="console-body scroll-y mono"></div>
-          <div id="console-stream" class="console-body scroll-y mono" hidden></div>
-          <pre id="console-ccctl" class="console-body scroll-y mono" hidden>运行上方受控 ccctl 诊断命令查看输出（自动脱敏）。</pre>
+          <div id="console-executions" class="console-body scroll-y mono" role="tabpanel" aria-labelledby="console-tab-executions"></div>
+          <div id="console-stream" class="console-body scroll-y mono" role="tabpanel" aria-labelledby="console-tab-stream" hidden></div>
+          <pre id="console-ccctl" class="console-body scroll-y mono" role="tabpanel" aria-labelledby="console-tab-ccctl" hidden>运行上方受控 ccctl 诊断命令查看输出（自动脱敏）。</pre>
         </section>
       </main>
 
       <!-- Right Pane: Read-Only Git Diff & Immutable Deliverables -->
       <aside class="pane pane-right" id="pane-right" aria-label="变更审查与产物验证">
         <div class="right-tabs" role="tablist" aria-label="右侧审查标签">
-          <button type="button" class="tab-btn is-active" data-right-tab="diff" role="tab">Changes <span id="changes-count" class="count-badge">0</span></button>
-          <button type="button" class="tab-btn" data-right-tab="artifacts" role="tab">Deliverables <span id="artifacts-count" class="count-badge">0</span></button>
-          <button type="button" class="tab-btn" data-right-tab="files" role="tab">Files</button>
+          <button type="button" id="right-tab-diff" class="tab-btn is-active" data-right-tab="diff" role="tab" aria-selected="true" aria-controls="right-diff-panel" tabindex="0">Changes <span id="changes-count" class="count-badge">0</span></button>
+          <button type="button" id="right-tab-artifacts" class="tab-btn" data-right-tab="artifacts" role="tab" aria-selected="false" aria-controls="right-artifacts-panel" tabindex="-1">Deliverables <span id="artifacts-count" class="count-badge">0</span></button>
+          <button type="button" id="right-tab-files" class="tab-btn" data-right-tab="files" role="tab" aria-selected="false" aria-controls="right-files-panel" tabindex="-1">Files</button>
         </div>
 
-        <div id="right-diff-panel" class="right-panel">
+        <div id="right-diff-panel" class="right-panel" role="tabpanel" aria-labelledby="right-tab-diff">
           <div class="diff-toolbar">
             <div class="seg-group" role="group" aria-label="Diff 范围">
-              <button type="button" class="seg-btn is-active" data-diff-staged="0">Working</button>
-              <button type="button" class="seg-btn" data-diff-staged="1">Staged</button>
+              <button type="button" class="seg-btn is-active" data-diff-staged="0" aria-pressed="true">Working</button>
+              <button type="button" class="seg-btn" data-diff-staged="1" aria-pressed="false">Staged</button>
             </div>
             <span id="diff-authority-tag" class="mono muted-xs">diagnostic only</span>
           </div>
@@ -231,7 +232,7 @@
           <div id="diff-viewer" class="diff-viewer scroll-y mono"></div>
         </div>
 
-        <div id="right-artifacts-panel" class="right-panel" hidden>
+        <div id="right-artifacts-panel" class="right-panel" role="tabpanel" aria-labelledby="right-tab-artifacts" hidden>
           <div id="deliverables-list" class="deliverables-list scroll-y"></div>
           <div class="diff-viewer-head">
             <span id="artifact-active-head" class="mono muted-xs">点击上方产物版本预览已校验只读正文</span>
@@ -239,7 +240,7 @@
           <pre id="artifact-viewer" class="diff-viewer artifact-viewer scroll-y mono"></pre>
         </div>
 
-        <div id="right-files-panel" class="right-panel scroll-y" hidden>
+        <div id="right-files-panel" class="right-panel scroll-y" role="tabpanel" aria-labelledby="right-tab-files" hidden>
           <ul id="workspace-list" class="tree-list"></ul>
         </div>
       </aside>
@@ -329,7 +330,7 @@
   <!-- Modal 3: Ctrl+K Command Palette -->
   <div id="cmdk-modal" class="modal" role="dialog" aria-modal="true" aria-label="命令面板" hidden>
     <div class="modal-card modal-cmdk">
-      <input id="cmdk-input" class="cmdk-input" placeholder="输入命令、任务 ID、文件名或工作树…" autocomplete="off">
+      <input id="cmdk-input" class="cmdk-input" aria-label="搜索命令、任务、文件或工作树" placeholder="输入命令、任务 ID、文件名或工作树…" autocomplete="off">
       <ul id="cmdk-list" class="cmdk-list scroll-y"></ul>
     </div>
   </div>

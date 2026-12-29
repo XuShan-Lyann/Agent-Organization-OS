@@ -884,7 +884,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 25 || failCount != 0 || skipCount != 0 {
+	if passCount < 26 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }

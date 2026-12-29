@@ -176,7 +176,19 @@ class MockElement {
     return fireEvent(this, "click");
   }
 
-  focus() {}
+  focus() {
+    if (!this.disabled && !this.hidden && this.ownerDocument) {
+      this.ownerDocument.activeElement = this;
+    }
+  }
+
+  querySelectorAll(sel) {
+    return collectElements(this).filter((el) => matchesSelector(el, sel));
+  }
+
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
 
   reset() {
     for (const el of collectElements(this)) {
@@ -224,12 +236,13 @@ function matchesSelector(el, selector) {
   return selector.split(",").some((part) => matchesSimple(el, part));
 }
 
-function fireEvent(target, type) {
+function fireEvent(target, type, extra = {}) {
   const event = {
     type,
     target,
     defaultPrevented: false,
     preventDefault() { this.defaultPrevented = true; },
+    ...extra,
   };
   const listeners = target.listeners?.get(type) || [];
   const results = [];
@@ -245,6 +258,7 @@ function fireEvent(target, type) {
 
 function parseHTML(source) {
   const doc = {
+    activeElement: null,
     listeners: new Map(),
     addEventListener(type, fn) {
       if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -1931,4 +1945,89 @@ test("unsafe or malformed deep-link query parameters fail closed and missing dee
   ], { search: "?project=beta&task=missing-9" });
   await hMissing.boot();
   hMissing.assertAllGovernanceDisabled("after 404 deep-link task bootstrap");
+});
+
+test("WAI-ARIA tabs support Arrow/Home/End keys, pane/filter controls sync aria state, and modal traps Tab focus and restores on Escape", async () => {
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({ projectId: "alpha", taskId: "a-1", tasks: [makeTask("a-1", 1)] }),
+    },
+  ]);
+  await h.boot();
+
+  // Right review tablist keyboard navigation: ArrowRight -> artifacts, End -> files, Home -> diff.
+  const tabDiff = h.$("right-tab-diff");
+  const tabArt = h.$("right-tab-artifacts");
+  const tabFiles = h.$("right-tab-files");
+  assert.equal(tabDiff.getAttribute("aria-selected"), "true");
+  assert.equal(tabDiff.getAttribute("tabindex"), "0");
+  tabDiff.focus();
+  h.fire(tabDiff, "keydown", { key: "ArrowRight" });
+  assert.equal(h.doc.activeElement, tabArt);
+  assert.equal(tabArt.getAttribute("aria-selected"), "true");
+  assert.equal(tabArt.getAttribute("tabindex"), "0");
+  assert.equal(tabDiff.getAttribute("aria-selected"), "false");
+  assert.equal(tabDiff.getAttribute("tabindex"), "-1");
+  assert.equal(h.$("right-artifacts-panel").hidden, false);
+
+  h.fire(tabArt, "keydown", { key: "End" });
+  assert.equal(h.doc.activeElement, tabFiles);
+  assert.equal(h.$("right-files-panel").hidden, false);
+  h.fire(tabFiles, "keydown", { key: "Home" });
+  assert.equal(h.doc.activeElement, tabDiff);
+  assert.equal(h.$("right-diff-panel").hidden, false);
+
+  // Console tablist keyboard navigation: ArrowLeft from executions wraps to ccctl.
+  const cExec = h.$("console-tab-executions");
+  const cCcctl = h.$("console-tab-ccctl");
+  cExec.focus();
+  h.fire(cExec, "keydown", { key: "ArrowLeft" });
+  assert.equal(h.doc.activeElement, cCcctl);
+  assert.equal(h.$("console-ccctl").hidden, false);
+
+  // Left pane toggle via Ctrl+B syncs aria-expanded.
+  assert.equal(h.$("toggle-left-btn").getAttribute("aria-expanded"), "true");
+  h.fire(h.doc, "keydown", { key: "b", ctrlKey: true });
+  assert.equal(h.$("toggle-left-btn").getAttribute("aria-expanded"), "false");
+  h.fire(h.doc, "keydown", { key: "b", ctrlKey: true });
+  assert.equal(h.$("toggle-left-btn").getAttribute("aria-expanded"), "true");
+
+  // Theme & filter aria-pressed sync.
+  h.$("theme-toggle-btn").click();
+  assert.equal(h.$("theme-toggle-btn").getAttribute("aria-pressed"), "true");
+  const runFilter = h.doc.querySelector('[data-task-filter="running"]');
+  runFilter.click();
+  assert.equal(runFilter.getAttribute("aria-pressed"), "true");
+  assert.equal(h.doc.querySelector('[data-task-filter="all"]').getAttribute("aria-pressed"), "false");
+
+  // Modal initial focus, Tab/Shift+Tab cyclic trap, and Escape focus restoration.
+  const newTaskBtn = h.$("new-task-btn");
+  newTaskBtn.focus();
+  newTaskBtn.click();
+  const modal = h.$("task-modal");
+  assert.equal(modal.hidden, false);
+  const taskIdInput = h.$("task-form").elements.namedItem("id");
+  assert.equal(h.doc.activeElement, taskIdInput);
+
+  const focusable = modal
+    .querySelectorAll("button, input, select, textarea, [href], [tabindex]")
+    .filter((node) => !node.disabled && !node.hidden && node.getAttribute("tabindex") !== "-1");
+  assert.ok(focusable.length >= 3);
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+
+  first.focus();
+  const shiftTab = h.fire(h.doc, "keydown", { key: "Tab", shiftKey: true });
+  assert.equal(shiftTab.event.defaultPrevented, true);
+  assert.equal(h.doc.activeElement, last);
+
+  const fwdTab = h.fire(h.doc, "keydown", { key: "Tab", shiftKey: false });
+  assert.equal(fwdTab.event.defaultPrevented, true);
+  assert.equal(h.doc.activeElement, first);
+
+  const esc = h.fire(h.doc, "keydown", { key: "Escape" });
+  assert.equal(esc.event.defaultPrevented, true);
+  assert.equal(modal.hidden, true);
+  assert.equal(h.doc.activeElement, newTaskBtn);
 });
