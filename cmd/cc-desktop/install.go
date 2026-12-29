@@ -133,6 +133,43 @@ func SecondaryBinaryName(goos string) string {
 	return "cc-desktop"
 }
 
+func joinTargetOSPath(goos string, parts ...string) string {
+	sep := "/"
+	if goos == "windows" {
+		sep = `\`
+	}
+	var cleaned []string
+	preserveRootSlash := false
+	for _, raw := range parts {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if len(cleaned) == 0 && goos != "windows" && strings.HasPrefix(trimmed, "/") {
+			preserveRootSlash = true
+		}
+		var norm string
+		if goos == "windows" {
+			norm = strings.ReplaceAll(trimmed, "/", `\`)
+		} else {
+			norm = strings.ReplaceAll(trimmed, `\`, "/")
+		}
+		if len(cleaned) == 0 {
+			norm = strings.TrimRight(norm, `/\`)
+		} else {
+			norm = strings.Trim(norm, `/\`)
+		}
+		if norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	joined := strings.Join(cleaned, sep)
+	if preserveRootSlash && !strings.HasPrefix(joined, "/") {
+		return "/" + joined
+	}
+	return joined
+}
+
 // DefaultInstallDirFor computes the user-scoped installation directory for goos.
 func DefaultInstallDirFor(goos, homeDir, localAppData string) (string, error) {
 	if goos == "windows" {
@@ -141,14 +178,14 @@ func DefaultInstallDirFor(goos, homeDir, localAppData string) (string, error) {
 			if strings.TrimSpace(homeDir) == "" {
 				return "", errors.New("cannot determine Windows install directory: LOCALAPPDATA and HOME are empty")
 			}
-			base = filepath.Join(homeDir, "AppData", "Local")
+			base = joinTargetOSPath(goos, homeDir, "AppData", "Local")
 		}
-		return filepath.Join(base, "Programs", "OpenAgentDesktop"), nil
+		return joinTargetOSPath(goos, base, "Programs", "OpenAgentDesktop"), nil
 	}
 	if strings.TrimSpace(homeDir) == "" {
 		return "", errors.New("cannot determine POSIX install directory: home directory is empty")
 	}
-	return filepath.Join(homeDir, ".local", "share", "openagent-desktop", "bin"), nil
+	return joinTargetOSPath(goos, homeDir, ".local", "share", "openagent-desktop", "bin"), nil
 }
 
 // DefaultInstallDir returns the user-scoped install directory for the current host.

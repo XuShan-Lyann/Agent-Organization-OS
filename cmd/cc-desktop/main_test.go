@@ -2514,17 +2514,22 @@ func TestDesktopSingleInstanceReuseDeepLinkAndShutdown(t *testing.T) {
 }
 
 func TestDesktopInstallUninstallAndReproducibleReleasePackaging(t *testing.T) {
-	// Platform default install directories.
+	// Platform default install directories (must be target-OS deterministic on every host).
+	const wantWinDir = `C:\Users\alice\AppData\Local\Programs\OpenAgentDesktop`
 	winDir, err := DefaultInstallDirFor("windows", `C:\Users\alice`, `C:\Users\alice\AppData\Local`)
-	if err != nil || !strings.HasSuffix(filepath.ToSlash(winDir), "/AppData/Local/Programs/OpenAgentDesktop") {
-		t.Fatalf("unexpected Windows install dir: %q err=%v", winDir, err)
+	if err != nil || winDir != wantWinDir {
+		t.Fatalf("unexpected Windows install dir: %q want %q err=%v", winDir, wantWinDir, err)
+	}
+	winFallbackDir, err := DefaultInstallDirFor("windows", `C:\Users\alice`, "")
+	if err != nil || winFallbackDir != wantWinDir {
+		t.Fatalf("unexpected Windows fallback install dir: %q want %q err=%v", winFallbackDir, wantWinDir, err)
 	}
 	macDir, err := DefaultInstallDirFor("darwin", "/Users/alice", "")
-	if err != nil || !strings.HasSuffix(filepath.ToSlash(macDir), "/.local/share/openagent-desktop/bin") {
+	if err != nil || macDir != "/Users/alice/.local/share/openagent-desktop/bin" {
 		t.Fatalf("unexpected darwin install dir: %q err=%v", macDir, err)
 	}
 	linDir, err := DefaultInstallDirFor("linux", "/home/alice", "")
-	if err != nil || !strings.HasSuffix(filepath.ToSlash(linDir), "/.local/share/openagent-desktop/bin") {
+	if err != nil || linDir != "/home/alice/.local/share/openagent-desktop/bin" {
 		t.Fatalf("unexpected linux install dir: %q err=%v", linDir, err)
 	}
 
