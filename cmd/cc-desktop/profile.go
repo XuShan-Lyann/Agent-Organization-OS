@@ -21,6 +21,7 @@ import (
 
 const (
 	profilesFileName         = "profiles.json"
+	activeProfileFileName    = "active_profile.json"
 	maxProfileListBytes      = 1 << 20
 	maxLocalWorkspaceEntries = 200
 )
@@ -315,6 +316,80 @@ func (s *ProfileStore) Upsert(p Profile) ([]Profile, error) {
 		return nil, err
 	}
 	return existing, nil
+}
+
+func (s *ProfileStore) activePath() string {
+	return filepath.Join(filepath.Dir(s.path), activeProfileFileName)
+}
+
+func (s *ProfileStore) LoadActiveID() (string, error) {
+	data, err := os.ReadFile(s.activePath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	var state struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimSpace(state.ID)
+	if trimmed != "" && !validIDPattern.MatchString(trimmed) {
+		return "", errors.New("invalid active profile id")
+	}
+	return trimmed, nil
+}
+
+func (s *ProfileStore) SaveActiveID(id string) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		if err := os.Remove(s.activePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if !validIDPattern.MatchString(trimmed) {
+		return errors.New("invalid active profile id")
+	}
+	raw, err := json.Marshal(struct {
+		ID string `json:"id"`
+	}{ID: trimmed})
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic0600(s.activePath(), append(raw, '\n'))
+}
+
+func (s *ProfileStore) Delete(id string) (Profile, []Profile, bool, error) {
+	trimmed := strings.TrimSpace(id)
+	if !validIDPattern.MatchString(trimmed) {
+		return Profile{}, nil, false, errors.New("invalid profile id")
+	}
+	existing, err := s.Load()
+	if err != nil {
+		return Profile{}, nil, false, err
+	}
+	var removed Profile
+	found := false
+	remaining := make([]Profile, 0, len(existing))
+	for _, item := range existing {
+		if item.ID == trimmed {
+			removed = item
+			found = true
+			continue
+		}
+		remaining = append(remaining, item)
+	}
+	if !found {
+		return Profile{}, existing, false, nil
+	}
+	if err := s.Save(remaining); err != nil {
+		return Profile{}, nil, false, err
+	}
+	return removed, remaining, true, nil
 }
 
 func checkNoCredentialQueryParams(u *url.URL) error {

@@ -984,6 +984,53 @@ html[data-center-mode="console"] .center-top {
   line-height: 1.4;
 }
 
+.saved-profiles-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+}
+
+.saved-profiles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.saved-profiles-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.saved-profiles-list {
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.profile-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.profile-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .artifact-card {
   padding: 8px 10px;
   border-radius: 6px;

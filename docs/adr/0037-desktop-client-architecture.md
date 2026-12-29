@@ -54,8 +54,15 @@ skeleton):
      constant-time `X-CSRF-Token` verification on every `POST`, `64 KiB` body
      cap, and `4 MiB` upstream response cap.
    - Seals credentials using OS-native DPAPI (`CryptProtectData` /
-     `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows and
-     permission-checked `0600` AES-256-GCM (`vault.key` + per-ref AAD) on POSIX.
+     `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows,
+     macOS Keychain (`/usr/bin/security -i` stdin-only with `oa1_` envelope) on
+     macOS, Linux Secret Service (`secret-tool` stdin-only with `oa1_` envelope)
+     on Linux desktop sessions, and automatic fallback to permission-checked
+     `0600` AES-256-GCM (`vault.key` + per-ref AAD) on headless POSIX hosts or
+     when `OPENAGENT_DESKTOP_VAULT=file`. Manages multiple isolated connection
+     profiles (`profiles.json` + `active_profile.json`), registration-gated
+     switching (`POST /api/profile/select`), and deletion with optional server
+     device revocation (`POST /api/profile/delete`).
    - Launches the shared Web workbench in an isolated system Edge/Chrome/Chromium
      `--app=` window with zero credentials in command-line arguments.
    - Watches project events via Gorilla WebSocket `/stream` (closing permanently
@@ -121,5 +128,7 @@ skeleton):
 ### Follow-up
 
 - OS code signing/notarization, auto-update distribution, real-device tray/UX
-  accessibility checks, and native macOS Keychain / Linux Secret Service D-Bus
-  adapters remain open post-v1 release gates.
+  accessibility checks, and live macOS/Linux desktop keyring daemon
+  interoperability verification remain open post-v1 release gates (zero-dependency
+  `security -i` and `secret-tool` stdin adapters with `posix-aes256gcm-0600`
+  fallback are implemented and mock-tested).

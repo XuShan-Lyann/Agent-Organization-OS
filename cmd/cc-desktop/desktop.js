@@ -8,6 +8,9 @@
   const state = {
     configured: false,
     profile: null,
+    profiles: [],
+    profileFormDirty: false,
+    profileDeleteAttempts: new Map(),
     projects: [],
     projectId: "",
     taskId: "",
@@ -987,7 +990,11 @@
       state.localEntries = st.local_entries || [];
       state.recentEvents = st.recent_events || [];
       state.profile = st.active_profile || null;
-      if (state.profile) {
+      state.profiles = Array.isArray(st.profiles) ? st.profiles : (state.profile ? [state.profile] : []);
+      renderSavedProfiles();
+      const profileModal = el("profile-modal");
+      const skipAutoFill = profileModal && !profileModal.hidden && state.profileFormDirty;
+      if (state.profile && !skipAutoFill) {
         const form = el("profile-form");
         for (const [k, v] of Object.entries(state.profile)) {
           const input = form.elements.namedItem(k);
@@ -1380,12 +1387,162 @@
     el("right-files-panel").hidden = tab !== "files";
   }
 
+  function renderSavedProfiles() {
+    const list = el("saved-profiles-list");
+    if (!list) return;
+    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
+    if (!profiles.length) {
+      clearAndAppendEmpty(list, "尚未保存连接配置，可在下方表单创建。");
+      return;
+    }
+    list.replaceChildren();
+    const activeId = state.profile?.id || "";
+    for (const p of profiles) {
+      const li = document.createElement("li");
+      li.className = "profile-item-row";
+      const info = document.createElement("div");
+      info.className = "tree-label";
+      const title = document.createElement("div");
+      title.textContent = `${p.label || p.id}${p.id === activeId ? " [当前]" : ""}`;
+      const sub = document.createElement("div");
+      sub.className = "muted-xs mono";
+      sub.textContent = `${p.id} · ${p.baseUrl} · ${p.authMode}`;
+      info.append(title, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "profile-item-actions";
+      if (p.id !== activeId) {
+        const selBtn = document.createElement("button");
+        selBtn.type = "button";
+        selBtn.className = "mini-btn";
+        selBtn.setAttribute("data-profile-select", p.id);
+        selBtn.textContent = "切换";
+        selBtn.disabled = state.savingProfile;
+        selBtn.addEventListener("click", () => void selectSavedProfile(p.id));
+        actions.append(selBtn);
+      }
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "mini-btn";
+      editBtn.setAttribute("data-profile-edit", p.id);
+      editBtn.textContent = "编辑";
+      editBtn.disabled = state.savingProfile;
+      editBtn.addEventListener("click", () => {
+        populateProfileForm(p);
+        state.profileFormDirty = true;
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mini-btn btn-danger";
+      delBtn.setAttribute("data-profile-delete", p.id);
+      delBtn.textContent = "删除";
+      delBtn.disabled = state.savingProfile;
+      delBtn.addEventListener("click", () => void deleteSavedProfile(p.id));
+      actions.append(editBtn, delBtn);
+
+      li.append(info, actions);
+      list.append(li);
+    }
+  }
+
+  function populateProfileForm(p) {
+    const form = el("profile-form");
+    if (!form) return;
+    const fields = ["id", "label", "baseUrl", "workspaceId", "organizationId", "authMode", "defaultProjectId", "credentialRef", "deviceId", "deviceLabel", "localWorkspaceRoot", "sshTargetHint"];
+    for (const key of fields) {
+      const input = form.elements.namedItem(key);
+      if (!input) continue;
+      if (p) {
+        input.value = typeof p[key] === "string" ? p[key] : "";
+      } else if (key === "workspaceId") {
+        input.value = "default";
+      } else if (key === "authMode") {
+        input.value = "bearer";
+      } else {
+        input.value = "";
+      }
+    }
+    const sec = form.elements.namedItem("secret");
+    if (sec) sec.value = "";
+  }
+
+  async function selectSavedProfile(profileId) {
+    if (state.savingProfile || !profileId) return;
+    state.savingProfile = true;
+    state.stateRequestSeq += 1;
+    state.ackAttempts = new Map();
+    state.deliveries = [];
+    renderDeliveries();
+    renderSavedProfiles();
+    void beginContextSelection("", "", { clearProjectList: true });
+    try {
+      const out = await apiPost("/api/profile/select", { id: profileId });
+      state.profile = out.profile || null;
+      state.profiles = Array.isArray(out.profiles) ? out.profiles : state.profiles;
+      state.profileFormDirty = false;
+      closeModal("profile-modal");
+      setStatus(`已切换至连接配置 ${profileId}。`);
+      state.diffRequestSeq += 1;
+      state.activeWorktree = "";
+      state.activeDiffFile = "";
+      renderDiff(null);
+    } catch (err) {
+      state.loadingContext = false;
+      renderTasks();
+      renderCenter();
+      setStatus(`切换配置失败：${err.message}`);
+      return;
+    } finally {
+      state.savingProfile = false;
+      renderSavedProfiles();
+    }
+    await Promise.all([refreshState(), refreshADE(), refreshGitStatus()]);
+  }
+
+  async function deleteSavedProfile(profileId) {
+    if (state.savingProfile || !profileId) return;
+    const revokeDevice = el("profile-delete-mode")?.value !== "local";
+    const sig = `${profileId}:${revokeDevice ? "revoke" : "local"}`;
+    let idemKey = state.profileDeleteAttempts.get(sig);
+    if (!idemKey) {
+      idemKey = makeIdemKey("desk-prof-del");
+      state.profileDeleteAttempts.set(sig, idemKey);
+    }
+    state.savingProfile = true;
+    renderSavedProfiles();
+    try {
+      const payload = { id: profileId, revoke_device: revokeDevice };
+      if (revokeDevice) payload.idempotency_key = idemKey;
+      const out = await apiPost("/api/profile/delete", payload);
+      state.profileDeleteAttempts.delete(sig);
+      const prevActiveId = state.profile?.id || "";
+      state.profile = out.active_profile || null;
+      state.profiles = Array.isArray(out.profiles) ? out.profiles : [];
+      if (prevActiveId === profileId) {
+        state.stateRequestSeq += 1;
+        state.ackAttempts = new Map();
+        state.deliveries = [];
+        renderDeliveries();
+        void beginContextSelection("", "", { clearProjectList: true });
+      }
+      setStatus(`已删除连接配置 ${profileId}${out.device_revoked ? " 并注销服务端设备" : ""}。`);
+    } catch (err) {
+      setStatus(`删除配置失败：${err.message}`);
+      return;
+    } finally {
+      state.savingProfile = false;
+      renderSavedProfiles();
+    }
+    await Promise.all([refreshState(), refreshADE(), refreshGitStatus()]);
+  }
+
   function openModal(id) {
     el(id).hidden = false;
   }
 
   function closeModal(id) {
     el(id).hidden = true;
+    if (id === "profile-modal") state.profileFormDirty = false;
   }
 
   function buildCommandItems() {
@@ -1407,6 +1564,12 @@
     }
     for (const wt of state.git?.worktrees || []) {
       items.push({ label: `切换 Worktree：${wt.branch || wt.path}`, hint: "Git", run: () => { state.diffRequestSeq += 1; state.activeWorktree = wt.path; state.activeDiffFile = ""; renderDiff(null); void refreshGitStatus(); } });
+    }
+    const curProfId = state.profile?.id || "";
+    for (const p of state.profiles || []) {
+      if (p.id && p.id !== curProfId) {
+        items.push({ label: `切换连接配置：${p.label || p.id}`, hint: p.id, run: () => void selectSavedProfile(p.id) });
+      }
     }
     return items;
   }
@@ -1465,7 +1628,17 @@
     htmlEl.setAttribute("data-split", SPLIT_MODES[state.splitIdx]);
   });
   el("theme-toggle-btn").addEventListener("click", toggleTheme);
-  el("profile-modal-btn").addEventListener("click", () => openModal("profile-modal"));
+  el("profile-modal-btn").addEventListener("click", () => {
+    state.profileFormDirty = false;
+    renderSavedProfiles();
+    openModal("profile-modal");
+  });
+  el("profile-new-btn")?.addEventListener("click", () => {
+    populateProfileForm(null);
+    state.profileFormDirty = true;
+  });
+  el("profile-form")?.addEventListener("input", () => { state.profileFormDirty = true; });
+  el("profile-form")?.addEventListener("change", () => { state.profileFormDirty = true; });
   el("new-task-btn").addEventListener("click", () => openModal("task-modal"));
   el("open-wb-btn").addEventListener("click", () => void openFullWorkbench());
   el("refresh-ade-btn").addEventListener("click", () => void refreshADE());
@@ -1834,6 +2007,7 @@
     }
     try {
       e.target.elements.namedItem("secret").value = "";
+      state.profileFormDirty = false;
       closeModal("profile-modal");
       setStatus("配置已加密保存，桌面设备已注册。");
       state.diffRequestSeq += 1;

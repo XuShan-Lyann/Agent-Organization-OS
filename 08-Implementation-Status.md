@@ -75,7 +75,7 @@
 | FR-042 | 通过 MCP 暴露受治理的团队工具 | 完成 | `mcp_test.go`（15 个用例，含 `TestMCPPhase7ReadOnlyToolsAndCLI`） | 21 个工具（19 只读 + 2 写）；写工具要求幂等键；每令牌 60 请求/分钟 |
 | FR-043 | CLI、Webhook、Python/TypeScript SDK、A2A | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`mcp_test.go: TestMCPReadOnlyDiagnosticsToolsAndCLI`、`TestMCPPhase7ReadOnlyToolsAndCLI`、`sdk/conformance`、`sdk/python`、`sdk/typescript`、`cmd/ccctl`；npm tarball/Python wheel/Go 本地外部模块验收见 §3.18–3.20、§3.49、§3.78 | `task.facts`/`capability_stats.get`/`recovery_evidence.get` 与阶段 7 只读投影（`ide_workspace.get`/`team_matrix.get`/`policies.list`/`org_proposals.list`/`harness_handoffs.list`）已同步暴露于 MCP、`ccctl` CLI 与双语言 SDK（fail-closed）；实际 registry/Go module 发布仍是 release gate，不是实现缺口 |
 | FR-044 | 整个团队可作为复合 Agent 被外部调用 | 完成 | `webhook_test.go: TestA2ACompositeTeamAndCLI`、`TestA2ACreateTaskIsIdempotentAcrossActors` | — |
-| FR-045 | Web、桌面、移动共享 API 与权限模型 | 完成 | [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)、[ADR-0037](docs/adr/0037-desktop-client-architecture.md)、`delivery_test.go`、`web/`、设备面板查询/反馈及任务跳转回归（§3.46、§3.66）、PWA 壳无障碍回归（§3.67）、`clients/shared`（`6/6` + `tsc`）、`clients/desktop`（`6/6` + `tsc`）、`clients/mobile`（`3/3` + `tsc`）、`clients/conformance`（7 项回环场景）、`cmd/cc-desktop`（`20/20` JS + `13/13` Go，§3.91、§3.94、§3.97–§3.98、§3.102） | [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 确认 Web/PWA 为主管理工作台，[ADR-0037](docs/adr/0037-desktop-client-architecture.md) 补充零依赖 Go 原生桌面端宿主 `cmd/cc-desktop`（三栏 Orca 风格 ADE 工作台、只读 Git 工作树/差异检视器、隔离式任务群聊、执行停止/终止重确认、已校验只读产物预览、申请修订/转派/跨 Harness 交接，不改变 `/v1/` API、权限模型或 `HostRoutes()`）；`clients/mobile` 保留为零依赖 TypeScript 共享 API/深链接骨架；跨 OS 代码签名/公证/自动更新与真机渲染/屏幕阅读器验收继续由 `可访问性` 与 `ROADMAP.md` 门禁 #2 跟踪 |
+| FR-045 | Web、桌面、移动共享 API 与权限模型 | 完成 | [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)、[ADR-0037](docs/adr/0037-desktop-client-architecture.md)、`delivery_test.go`、`web/`、设备面板查询/反馈及任务跳转回归（§3.46、§3.66）、PWA 壳无障碍回归（§3.67）、`clients/shared`（`6/6` + `tsc`）、`clients/desktop`（`6/6` + `tsc`）、`clients/mobile`（`3/3` + `tsc`）、`clients/conformance`（7 项回环场景）、`cmd/cc-desktop`（`23/23` JS + `15/15` Go，§3.91、§3.94、§3.97–§3.98、§3.102–§3.103） | [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 确认 Web/PWA 为主管理工作台，[ADR-0037](docs/adr/0037-desktop-client-architecture.md) 补充零依赖 Go 原生桌面端宿主 `cmd/cc-desktop`（三栏 Orca 风格 ADE 工作台、只读 Git 工作树/差异检视器、隔离式任务群聊、执行停止/终止重确认、已校验只读产物预览、申请修订/转派/跨 Harness 交接、多连接配置管理与设备注销、Windows DPAPI / macOS Keychain / Linux Secret Service 适配及 `0600` AES-256-GCM 回退，不改变 `/v1/` API、权限模型或 `HostRoutes()`）；`clients/mobile` 保留为零依赖 TypeScript 共享 API/深链接骨架；跨 OS 代码签名/公证/自动更新、真机 Keychain/Secret Service 联调与真机渲染/屏幕阅读器验收继续由 `可访问性` 与 `ROADMAP.md` 门禁 #2 跟踪 |
 
 ### 1.6 安全与治理
 
@@ -1054,13 +1054,22 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 ## 3.102 原生桌面端 ADE 治理与产物审查闭环补齐（2026-12-29）
 
-仅变更 `cmd/cc-desktop`（零改动 `internal/commandcenter/*`、`HostRoutes()`、`web/` 与 `go.mod`/`go.sum`），严格遵守 CSP 与 `AGENTS.md` §2 不变量。实测命令与结果见 [测试指南](docs/testing.md) §3.94。
+仅变更 `cmd/cc-desktop`（零改动 `internal/commandcenter/*`、`HostRoutes()`、`web/` 与 `go.mod`/`go.sum`），严格遵守 CSP 与 `AGENTS.md` §2 不变量。实测命令与结果见 [测试指南](docs/testing.md) §3.94。候选提交 `e863089d` 已在 `XuShan-Lyann/Agent-Organization-OS/main` 通过五流首轮全绿（`Build` `52501789670`、`sdk-conformance` `52501789527`、`Command Center browser acceptance` `52501789476`、`dependency-audit` `52501789539`、`Command Center Linux isolation` `52501789567`）及 3 份原始 ZIP `v3`/`v2` 核验（`race` `18135998669`：`28/28` required / `555` PASS；`browser` `18137500129`：`[390, 768, 1280]`；`linux-isolation` `18135983904`：3/3 PASS）。
 
 | 能力 | 状态 | 证据 |
 |---|---|---|
 | 执行控制台停止执行与 `termination_unconfirmed` 二次确认 | 完成 | `POST /api/executions/cancel`、`TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback`（验证真实子进程取消、重放一致、跨目标 `409` 与 `session` 模式 `HostRoutes()` 排除提示）、`TestDesktopJSContextIsolationAndRaceRegression`（失败重试复用幂等键、HTTP `200` 后重新确认使用新键） |
 | 已校验只读产物正文预览与脱敏 | 完成 | `GET /api/artifacts/content`（宿主复核 `verified=true`、长度、SHA-256 与 UTF-8/二进制分类并脱敏），`TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback`、`TestDesktopJSContextIsolationAndRaceRegression`（乱序丢弃与切换项目清空） |
 | 申请修订（`Revision`）、人工转派（`Reassign`）与客观检查点跨 Harness 交接（`Handoff`） | 完成 | `/api/triage` 扩展 `revision` 与 `harness-handoff`（拦截 `context_text`/`file_snapshot`/`agent_claim_in_objective`、`409 execution_busy` `hint` 透传）及 `#transfer-modal`，`TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback`、`TestDesktopJSContextIsolationAndRaceRegression`（20/20 JS） |
+
+## 3.103 原生桌面端多连接配置管理与跨平台原生凭据库（2026-12-29）
+
+仅变更 `cmd/cc-desktop`（零改动 `internal/commandcenter/*`、`web/` 与 `go.mod`/`go.sum`），严格遵守 CSP、`AGENTS.md` §2 不变量及零参数明文泄漏约束。实测命令与结果见 [测试指南](docs/testing.md) §3.95。
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 多连接配置管理、凭据隔离与设备注销 | 完成 | `active_profile.json` 持久化、`POST /api/profile/select`（设备注册门控切换）、`POST /api/profile/delete`（可选幂等注销服务端设备并仅清理无引用凭据）、`handleSaveProfile` 跨源 `credentialRef` 隔离与 `#profile-modal` 脏表单防覆盖；`TestDesktopMultiProfileSwitchCredentialIsolationAndDeviceRevocation`、`TestDesktopJSContextIsolationAndRaceRegression`（23/23 JS） |
+| macOS Keychain / Linux Secret Service 适配与 `0600` AES-256-GCM 回退 | 完成 | `vault.go` / `vault_other.go`（`security -i` / `secret-tool` 纯 stdin + `oa1_` base64url 信封、最小白名单环境、stderr fail-closed、旧文件库兼容读取与迁移清理、无头 D-Bus 或 `OPENAGENT_DESKTOP_VAULT=file` 回退），`TestCrossPlatformKeyringAdaptersAndFallback`（三平台编译与 POSIX `go vet` 通过；真机 macOS/Linux 守护进程联调属发布门禁） |
 
 ## 4. 本次发现的文档冲突与处理
 

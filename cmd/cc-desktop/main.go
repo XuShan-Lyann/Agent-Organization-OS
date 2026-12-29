@@ -155,8 +155,16 @@ func newDesktopApp(host, configDir string, noLaunch bool, httpClient *http.Clien
 		seenDeliveries: map[string]bool{},
 	}
 	if len(loaded) > 0 {
-		p := loaded[0]
-		app.activeProfile = &p
+		selected := loaded[0]
+		if activeID, aErr := profiles.LoadActiveID(); aErr == nil && activeID != "" {
+			for _, candidate := range loaded {
+				if candidate.ID == activeID {
+					selected = candidate
+					break
+				}
+			}
+		}
+		app.activeProfile = &selected
 	}
 	return app, nil
 }
@@ -279,6 +287,10 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/profile":
 		a.handleSaveProfile(w, r)
+	case "/api/profile/select":
+		a.handleSelectProfile(w, r)
+	case "/api/profile/delete":
+		a.handleDeleteProfile(w, r)
 	case "/api/deliveries/poll":
 		a.handlePollDeliveries(w, r)
 	case "/api/deliveries/ack":
@@ -334,6 +346,13 @@ func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
 			localEntries = entries
 		}
 	}
+	allProfiles, _ := a.profiles.Load()
+	if allProfiles == nil {
+		allProfiles = []Profile{}
+	}
+	if len(allProfiles) == 0 && profileCopy != nil {
+		allProfiles = []Profile{*profileCopy}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"vault_backend":      a.vault.Backend(),
 		"stream_status":      status,
@@ -341,6 +360,7 @@ func (a *desktopApp) handleState(w http.ResponseWriter, _ *http.Request) {
 		"watched_project_id": watchedProject,
 		"recent_events":      recentEvents,
 		"active_profile":     profileCopy,
+		"profiles":           allProfiles,
 		"deliveries":         deliveries,
 		"local_entries":      localEntries,
 	})
@@ -835,8 +855,33 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// credential reference that the previous workspace is still using.
 	a.profileSaveMu.Lock()
 	defer a.profileSaveMu.Unlock()
+
+	existing, err := a.profiles.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load profiles")
+		return
+	}
+	var prevProfile *Profile
+	for i := range existing {
+		if existing[i].ID == p.ID {
+			cp := existing[i]
+			prevProfile = &cp
+		} else if existing[i].CredentialRef == p.CredentialRef &&
+			(existing[i].BaseURL != p.BaseURL || existing[i].AuthMode != p.AuthMode) {
+			writeError(w, http.StatusBadRequest, "credentialRef is already bound to a different server origin or authMode")
+			return
+		}
+	}
+
 	secret := strings.TrimSpace(in.Secret)
 	if secret == "" {
+		if prevProfile == nil ||
+			prevProfile.BaseURL != p.BaseURL ||
+			prevProfile.AuthMode != p.AuthMode ||
+			prevProfile.CredentialRef != p.CredentialRef {
+			writeError(w, http.StatusBadRequest, "secret is required when adding a profile or changing baseUrl/authMode/credentialRef")
+			return
+		}
 		secret, err = a.resolveAuth(p)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "profile credential unavailable")
@@ -864,9 +909,26 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := a.profiles.Upsert(p); err != nil {
+	updatedList, err := a.profiles.Upsert(p)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if err := a.profiles.SaveActiveID(p.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if prevProfile != nil && prevProfile.CredentialRef != p.CredentialRef {
+		stillUsed := false
+		for _, item := range updatedList {
+			if item.CredentialRef == prevProfile.CredentialRef {
+				stillUsed = true
+				break
+			}
+		}
+		if !stillUsed {
+			_ = a.vault.Delete(prevProfile.CredentialRef)
+		}
 	}
 
 	a.mu.Lock()
@@ -883,7 +945,210 @@ func (a *desktopApp) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 
 	var dev cc.Device
 	_ = json.Unmarshal(respBytes, &dev)
-	writeJSON(w, http.StatusOK, map[string]any{"profile": p, "device": dev})
+	writeJSON(w, http.StatusOK, map[string]any{"profile": p, "profiles": updatedList, "device": dev})
+}
+
+func (a *desktopApp) handleSelectProfile(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	targetID := strings.TrimSpace(in.ID)
+	if !validIDPattern.MatchString(targetID) {
+		writeError(w, http.StatusBadRequest, "invalid profile id")
+		return
+	}
+	a.profileSaveMu.Lock()
+	defer a.profileSaveMu.Unlock()
+
+	loaded, err := a.profiles.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load profiles")
+		return
+	}
+	var target *Profile
+	for i := range loaded {
+		if loaded[i].ID == targetID {
+			cp := loaded[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "profile not found")
+		return
+	}
+	secret, err := a.resolveAuth(*target)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "profile credential unavailable")
+		return
+	}
+	regBody, err := json.Marshal(cc.RegisterDevice{ID: target.DeviceID, Label: target.DeviceLabel, Platform: cc.PlatformDesktop})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "invalid device registration")
+		return
+	}
+	respBytes, status, err := a.sendUpstream(r.Context(), *target, http.MethodPost,
+		"/v1/workspaces/"+url.PathEscape(target.WorkspaceID)+"/devices", regBody, "desk-reg-"+randomHex(12), secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSecrets(err.Error(), secret))
+		return
+	}
+	if status < 200 || status >= 300 {
+		writeError(w, status, fmt.Sprintf("device registration rejected (%d)", status))
+		return
+	}
+	if err := a.profiles.SaveActiveID(target.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	a.mu.Lock()
+	cp := *target
+	a.activeProfile = &cp
+	a.streamCursor = 0
+	a.deliveries = nil
+	a.seenDeliveries = map[string]bool{}
+	a.deliveryRevision++
+	a.mu.Unlock()
+
+	a.startStreamWatcher(*target)
+
+	var dev cc.Device
+	_ = json.Unmarshal(respBytes, &dev)
+	writeJSON(w, http.StatusOK, map[string]any{"profile": *target, "profiles": loaded, "device": dev})
+}
+
+func (a *desktopApp) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID             string `json:"id"`
+		RevokeDevice   bool   `json:"revoke_device"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	targetID := strings.TrimSpace(in.ID)
+	if !validIDPattern.MatchString(targetID) {
+		writeError(w, http.StatusBadRequest, "invalid profile id")
+		return
+	}
+	if in.RevokeDevice && strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "idempotency_key is required when revoke_device is true")
+		return
+	}
+
+	a.profileSaveMu.Lock()
+	defer a.profileSaveMu.Unlock()
+
+	loaded, err := a.profiles.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load profiles")
+		return
+	}
+	var target *Profile
+	for i := range loaded {
+		if loaded[i].ID == targetID {
+			cp := loaded[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "profile not found")
+		return
+	}
+
+	deviceRevoked := false
+	if in.RevokeDevice {
+		secret, err := a.resolveAuth(*target)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "profile credential unavailable for device revocation")
+			return
+		}
+		path := fmt.Sprintf("/v1/workspaces/%s/devices/%s/revoke",
+			url.PathEscape(target.WorkspaceID), url.PathEscape(target.DeviceID))
+		_, status, err := a.sendUpstream(r.Context(), *target, http.MethodPost, path, []byte("{}"), in.IdempotencyKey, secret)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, RedactSecrets(err.Error(), secret))
+			return
+		}
+		if status < 200 || status >= 300 {
+			writeError(w, status, fmt.Sprintf("device revocation rejected (%d)", status))
+			return
+		}
+		deviceRevoked = true
+	}
+
+	removed, remaining, deleted, err := a.profiles.Delete(targetID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !deleted {
+		writeError(w, http.StatusNotFound, "profile not found")
+		return
+	}
+	if remaining == nil {
+		remaining = []Profile{}
+	}
+
+	refStillUsed := false
+	for _, item := range remaining {
+		if item.CredentialRef == removed.CredentialRef {
+			refStillUsed = true
+			break
+		}
+	}
+	vaultDeleted := false
+	if !refStillUsed {
+		if err := a.vault.Delete(removed.CredentialRef); err == nil {
+			vaultDeleted = true
+		}
+	}
+
+	a.mu.Lock()
+	wasActive := a.activeProfile != nil && a.activeProfile.ID == removed.ID
+	var nextActive *Profile
+	if wasActive {
+		if len(remaining) > 0 {
+			cp := remaining[0]
+			a.activeProfile = &cp
+			nextActive = &cp
+		} else {
+			a.activeProfile = nil
+		}
+		a.streamCursor = 0
+		a.deliveries = nil
+		a.seenDeliveries = map[string]bool{}
+		a.deliveryRevision++
+	} else if a.activeProfile != nil {
+		cp := *a.activeProfile
+		nextActive = &cp
+	}
+	a.mu.Unlock()
+
+	if wasActive {
+		if nextActive != nil {
+			_ = a.profiles.SaveActiveID(nextActive.ID)
+			a.startStreamWatcher(*nextActive)
+		} else {
+			_ = a.profiles.SaveActiveID("")
+			a.startStreamWatcher(Profile{})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted_id":     removed.ID,
+		"device_revoked": deviceRevoked,
+		"vault_deleted":  vaultDeleted,
+		"active_profile": nextActive,
+		"profiles":       remaining,
+	})
 }
 
 func (a *desktopApp) handlePollDeliveries(w http.ResponseWriter, r *http.Request) {
@@ -1569,15 +1834,18 @@ func runDoctor(configDir string, stdout io.Writer) int {
 	} else {
 		vaultBackend = vault.Backend()
 	}
-	profiles, pErr := NewProfileStore(configDir).Load()
+	profileStore := NewProfileStore(configDir)
+	profiles, pErr := profileStore.Load()
+	activeID, _ := profileStore.LoadActiveID()
 	browserBin, bErr := DetectBrowserBinary()
 	report := map[string]any{
-		"config_dir":      configDir,
-		"vault_backend":   vaultBackend,
-		"vault_error":     vaultErr,
-		"profile_count":   len(profiles),
-		"browser_binary":  browserBin,
-		"browser_missing": bErr != nil,
+		"config_dir":        configDir,
+		"vault_backend":     vaultBackend,
+		"vault_error":       vaultErr,
+		"profile_count":     len(profiles),
+		"active_profile_id": activeID,
+		"browser_binary":    browserBin,
+		"browser_missing":   bErr != nil,
 	}
 	if pErr != nil {
 		report["profile_error"] = pErr.Error()

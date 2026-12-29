@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -879,7 +880,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 20 || failCount != 0 || skipCount != 0 {
+	if passCount < 23 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }
@@ -1855,5 +1856,439 @@ func TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback(t *test
 	}
 	if !hoff.ControlLeaseCleared || hoff.ToActor != mock1.ActorID || hoff.ToAdapterID != "adapter-2" {
 		t.Fatalf("unexpected handoff record: %+v", hoff)
+	}
+}
+
+func TestCrossPlatformKeyringAdaptersAndFallback(t *testing.T) {
+	// 1. Portable fileGCMVault (posix-aes256gcm-0600) round-trip and tamper checks.
+	gcmDir := t.TempDir()
+	gv, err := newFileGCMVault(gcmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv.Backend() != "posix-aes256gcm-0600" {
+		t.Fatalf("unexpected gcm backend: %s", gv.Backend())
+	}
+	const gcmSecret = "ccpat_gcm_synthetic_secret_1122"
+	if err := gv.Set("ref-gcm", gcmSecret); err != nil {
+		t.Fatal(err)
+	}
+	got, err := gv.Get("ref-gcm")
+	if err != nil || got != gcmSecret {
+		t.Fatalf("fileGCMVault Get = %q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(gcmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		data, _ := os.ReadFile(filepath.Join(gcmDir, entry.Name()))
+		if bytes.Contains(data, []byte(gcmSecret)) {
+			t.Fatalf("plaintext secret leaked in %s", entry.Name())
+		}
+	}
+	if err := gv.Delete("ref-gcm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gv.Get("ref-gcm"); err != ErrSecretNotFound {
+		t.Fatalf("expected ErrSecretNotFound after delete, got %v", err)
+	}
+	// Corrupt ciphertext must fail closed.
+	if err := os.WriteFile(filepath.Join(gcmDir, posixVaultFile), []byte(`{"ref-bad":"AAAA"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gv.Get("ref-bad"); err == nil {
+		t.Fatal("expected error for corrupt ciphertext")
+	}
+	// Invalid key length must fail closed.
+	badKeyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badKeyDir, posixKeyFile), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badGV, err := newFileGCMVault(badKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := badGV.Set("ref-k", "secret"); err == nil {
+		t.Fatal("expected error for invalid key length")
+	}
+
+	// 2. macOS Keychain adapter: stdin-only security -i, special characters, stderr fail-closed, legacy migration.
+	macStore := map[string]string{}
+	macDir := t.TempDir()
+	macLegacy, err := newFileGCMVault(macDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := macLegacy.Set("legacy-ref", "legacy-secret-value"); err != nil {
+		t.Fatal(err)
+	}
+	var lastMacArgs []string
+	var lastMacStdin string
+	failStderr := false
+	macRunner := func(_ context.Context, name string, args []string, stdin string, _ []string) (string, string, error) {
+		lastMacArgs = append([]string(nil), args...)
+		lastMacStdin = stdin
+		if failStderr {
+			return "", "security: SecKeychainSearchCopyNext: error", nil
+		}
+		if name != "/usr/bin/security" || !reflect.DeepEqual(args, []string{"-i"}) {
+			return "", "unexpected invocation", os.ErrInvalid
+		}
+		fields := strings.Fields(strings.TrimSpace(stdin))
+		if len(fields) == 0 {
+			return "", "", nil
+		}
+		switch fields[0] {
+		case "add-generic-password":
+			var acct, val string
+			for i := 1; i < len(fields)-1; i++ {
+				if fields[i] == "-a" {
+					acct = fields[i+1]
+				}
+				if fields[i] == "-w" {
+					val = fields[i+1]
+				}
+			}
+			macStore[acct] = val
+			return "", "", nil
+		case "find-generic-password":
+			var acct string
+			for i := 1; i < len(fields)-1; i++ {
+				if fields[i] == "-a" {
+					acct = fields[i+1]
+				}
+			}
+			val, ok := macStore[acct]
+			if !ok {
+				return "", "security: The specified item could not be found in the keychain.", os.ErrNotExist
+			}
+			return val + "\n", "", nil
+		case "delete-generic-password":
+			var acct string
+			for i := 1; i < len(fields)-1; i++ {
+				if fields[i] == "-a" {
+					acct = fields[i+1]
+				}
+			}
+			delete(macStore, acct)
+			return "", "", nil
+		default:
+			return "", "unknown command", os.ErrInvalid
+		}
+	}
+	macVault := newMacOSKeychainVault("/usr/bin/security", macLegacy, macRunner)
+	if macVault.Backend() != "macos-keychain" {
+		t.Fatalf("unexpected macOS backend: %s", macVault.Backend())
+	}
+	const trickySecret = "cc_session=a b; q=\"1\"\n2"
+	if err := macVault.Set("desk-mac", trickySecret); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(lastMacArgs, []string{"-i"}) {
+		t.Fatalf("expected security -i argv only, got %v", lastMacArgs)
+	}
+	if strings.Contains(lastMacStdin, trickySecret) {
+		t.Fatal("macOS stdin must use oa1_ encoded envelope, not raw secret")
+	}
+	if !strings.Contains(lastMacStdin, "oa1_") || !strings.Contains(lastMacStdin, "ref:desk-mac") {
+		t.Fatalf("unexpected macOS stdin payload: %q", lastMacStdin)
+	}
+	gotMac, err := macVault.Get("desk-mac")
+	if err != nil || gotMac != trickySecret {
+		t.Fatalf("macOS Get = %q err=%v", gotMac, err)
+	}
+	// Legacy fallback read on keyring miss, then purge on Set.
+	legacyGot, err := macVault.Get("legacy-ref")
+	if err != nil || legacyGot != "legacy-secret-value" {
+		t.Fatalf("macOS legacy fallback Get = %q err=%v", legacyGot, err)
+	}
+	if err := macVault.Set("legacy-ref", "migrated-value"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := macLegacy.Get("legacy-ref"); err != ErrSecretNotFound {
+		t.Fatalf("expected legacy file entry purged on Set, got %v", err)
+	}
+	failStderr = true
+	if err := macVault.Set("desk-mac-fail", "must-fail"); err == nil {
+		t.Fatal("expected error when security -i writes to stderr even with nil err")
+	}
+	failStderr = false
+	if err := macVault.Delete("desk-mac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := macVault.Get("desk-mac"); err != ErrSecretNotFound {
+		t.Fatalf("expected ErrSecretNotFound after macOS Delete, got %v", err)
+	}
+
+	// 3. Linux Secret Service adapter and headless fallback selection.
+	linuxStore := map[string]string{}
+	var lastLinuxArgs []string
+	var lastLinuxStdin string
+	linuxRunner := func(_ context.Context, name string, args []string, stdin string, _ []string) (string, string, error) {
+		lastLinuxArgs = append([]string(nil), args...)
+		lastLinuxStdin = stdin
+		if name != "/usr/bin/secret-tool" || len(args) == 0 {
+			return "", "bad invocation", os.ErrInvalid
+		}
+		acct := ""
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "account" {
+				acct = args[i+1]
+			}
+		}
+		switch args[0] {
+		case "store":
+			linuxStore[acct] = strings.TrimSpace(stdin)
+			return "", "", nil
+		case "lookup":
+			val, ok := linuxStore[acct]
+			if !ok {
+				return "", "", os.ErrNotExist
+			}
+			return val + "\n", "", nil
+		case "clear":
+			delete(linuxStore, acct)
+			return "", "", nil
+		case "search":
+			return "", "", nil
+		default:
+			return "", "unknown op", os.ErrInvalid
+		}
+	}
+	linuxLegacy, _ := newFileGCMVault(t.TempDir())
+	linuxVault := newLinuxSecretServiceVault("/usr/bin/secret-tool", linuxLegacy, linuxRunner)
+	if linuxVault.Backend() != "linux-secret-service" {
+		t.Fatalf("unexpected linux backend: %s", linuxVault.Backend())
+	}
+	if err := linuxVault.Set("desk-lin", trickySecret); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range lastLinuxArgs {
+		if strings.Contains(arg, trickySecret) || strings.Contains(arg, "oa1_") {
+			t.Fatalf("secret leaked in secret-tool argv: %q", arg)
+		}
+	}
+	if !strings.HasPrefix(lastLinuxStdin, "oa1_") {
+		t.Fatalf("expected oa1_ envelope on secret-tool stdin, got %q", lastLinuxStdin)
+	}
+	gotLin, err := linuxVault.Get("desk-lin")
+	if err != nil || gotLin != trickySecret {
+		t.Fatalf("linux Get = %q err=%v", gotLin, err)
+	}
+	if err := linuxVault.Delete("desk-lin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linuxVault.Get("desk-lin"); err != ErrSecretNotFound {
+		t.Fatalf("expected ErrSecretNotFound after linux Delete, got %v", err)
+	}
+
+	lookPathOK := func(bin string) (string, error) { return "/usr/bin/" + bin, nil }
+	// OPENAGENT_DESKTOP_VAULT=file forces fallback.
+	vForce, err := selectPosixSecretVault("linux", t.TempDir(), func(k string) string {
+		if k == "OPENAGENT_DESKTOP_VAULT" {
+			return "file"
+		}
+		if k == "DBUS_SESSION_BUS_ADDRESS" {
+			return "unix:path=/run/user/1000/bus"
+		}
+		return ""
+	}, lookPathOK, linuxRunner)
+	if err != nil || vForce.Backend() != "posix-aes256gcm-0600" {
+		t.Fatalf("expected forced file fallback, got %v err=%v", vForce, err)
+	}
+	// Missing DBUS_SESSION_BUS_ADDRESS falls back on Linux.
+	vNoDBus, err := selectPosixSecretVault("linux", t.TempDir(), func(string) string { return "" }, lookPathOK, linuxRunner)
+	if err != nil || vNoDBus.Backend() != "posix-aes256gcm-0600" {
+		t.Fatalf("expected headless D-Bus fallback, got %v err=%v", vNoDBus, err)
+	}
+	// Probe writing stderr falls back on Linux.
+	vBadProbe, err := selectPosixSecretVault("linux", t.TempDir(), func(k string) string {
+		if k == "DBUS_SESSION_BUS_ADDRESS" {
+			return "unix:path=/run/user/1000/bus"
+		}
+		return ""
+	}, lookPathOK, func(context.Context, string, []string, string, []string) (string, string, error) {
+		return "", "Cannot autolaunch D-Bus without X11", nil
+	})
+	if err != nil || vBadProbe.Backend() != "posix-aes256gcm-0600" {
+		t.Fatalf("expected probe-stderr fallback, got %v err=%v", vBadProbe, err)
+	}
+	// Healthy D-Bus selects linux-secret-service.
+	vLinuxNative, err := selectPosixSecretVault("linux", t.TempDir(), func(k string) string {
+		if k == "DBUS_SESSION_BUS_ADDRESS" {
+			return "unix:path=/run/user/1000/bus"
+		}
+		return ""
+	}, lookPathOK, linuxRunner)
+	if err != nil || vLinuxNative.Backend() != "linux-secret-service" {
+		t.Fatalf("expected linux-secret-service, got %v err=%v", vLinuxNative, err)
+	}
+}
+
+func TestDesktopMultiProfileSwitchCredentialIsolationAndDeviceRevocation(t *testing.T) {
+	ctx := context.Background()
+	makeServer := func(orgName, tokenSecret string) (*cc.Store, cc.Principal, *httptest.Server, *int) {
+		t.Helper()
+		store, err := cc.Open(filepath.Join(t.TempDir(), orgName+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		owner := cc.Principal{TenantID: orgName, ActorID: "owner-" + orgName, Kind: cc.Human}
+		org, err := store.CreateOrganization(ctx, owner, "org-"+orgName, orgName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner.TenantID = org.ID
+		var leakedHits int
+		srv := httptest.NewServer(cc.NewHTTPHandler(store, func(r *http.Request) (cc.Principal, error) {
+			auth := r.Header.Get("Authorization")
+			if auth != "Bearer "+tokenSecret {
+				if auth != "" {
+					leakedHits++
+				}
+				return cc.Principal{}, cc.ErrDenied
+			}
+			return owner, nil
+		}))
+		t.Cleanup(srv.Close)
+		return store, owner, srv, &leakedHits
+	}
+
+	const tokA = "ccpat_multi_server_a_secret_1111"
+	const tokB = "ccpat_multi_server_b_secret_2222"
+	storeA, ownerA, srvA, _ := makeServer("srv-a", tokA)
+	_, _, srvB, leakedB := makeServer("srv-b", tokB)
+
+	configDir := t.TempDir()
+	host := "127.0.0.1:19461"
+	app, err := newDesktopApp(host, configDir, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	post := func(target *desktopApp, path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+path, bytes.NewReader(raw))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("X-CSRF-Token", target.csrf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		target.ServeHTTP(w, req)
+		return w
+	}
+
+	profA := Profile{
+		ID: "prof-a", Label: "Server A", BaseURL: srvA.URL, WorkspaceID: cc.DefaultWorkspace,
+		AuthMode: "bearer", CredentialRef: "cred-a", DeviceID: "dev-a", DeviceLabel: "Desk A",
+	}
+	profB := Profile{
+		ID: "prof-b", Label: "Server B", BaseURL: srvB.URL, WorkspaceID: cc.DefaultWorkspace,
+		AuthMode: "bearer", CredentialRef: "cred-b", DeviceID: "dev-b", DeviceLabel: "Desk B",
+	}
+
+	if w := post(app, "/api/profile", map[string]any{"profile": profA, "secret": tokA}); w.Code != http.StatusOK {
+		t.Fatalf("save prof-a failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := post(app, "/api/profile", map[string]any{"profile": profB, "secret": tokB}); w.Code != http.StatusOK {
+		t.Fatalf("save prof-b failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Cross-profile credential isolation: prof-c on srvB cannot share cred-a.
+	profC := profB
+	profC.ID, profC.CredentialRef, profC.DeviceID = "prof-c", "cred-a", "dev-c"
+	if w := post(app, "/api/profile", map[string]any{"profile": profC, "secret": "ccpat_other_3333"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting shared credentialRef across origins, got %d %s", w.Code, w.Body.String())
+	}
+	// Editing prof-a baseUrl to srvB with empty secret must be rejected without calling srvB.
+	hijackA := profA
+	hijackA.BaseURL = srvB.URL
+	if w := post(app, "/api/profile", map[string]any{"profile": hijackA, "secret": ""}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting secret reuse after baseUrl change, got %d %s", w.Code, w.Body.String())
+	}
+	if *leakedB != 0 {
+		t.Fatalf("server A credential leaked to server B (%d hits)", *leakedB)
+	}
+
+	// GET /api/state returns both profiles and active_profile == prof-b.
+	wState := httptest.NewRecorder()
+	app.ServeHTTP(wState, httptest.NewRequest(http.MethodGet, "http://"+host+"/api/state", nil))
+	var st struct {
+		ActiveProfile *Profile  `json:"active_profile"`
+		Profiles      []Profile `json:"profiles"`
+	}
+	if err := json.Unmarshal(wState.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Profiles) != 2 || st.ActiveProfile == nil || st.ActiveProfile.ID != "prof-b" {
+		t.Fatalf("unexpected state profiles: active=%+v count=%d", st.ActiveProfile, len(st.Profiles))
+	}
+
+	// Reopening app restores persisted active_profile.json (prof-b).
+	app2, err := newDesktopApp(host, configDir, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app2.Close()
+	if cur, err := app2.currentProfile(); err != nil || cur.ID != "prof-b" {
+		t.Fatalf("expected reopened app to restore prof-b, got %+v err=%v", cur, err)
+	}
+
+	// Switch back to prof-a.
+	if w := post(app, "/api/profile/select", map[string]any{"id": "prof-a"}); w.Code != http.StatusOK {
+		t.Fatalf("select prof-a failed: %d %s", w.Code, w.Body.String())
+	}
+	if cur, err := app.currentProfile(); err != nil || cur.ID != "prof-a" {
+		t.Fatalf("expected active prof-a after select, got %+v err=%v", cur, err)
+	}
+
+	// Delete prof-a with revoke_device=true -> revokes dev-a on srvA, deletes cred-a, promotes prof-b.
+	wDelA := post(app, "/api/profile/delete", map[string]any{"id": "prof-a", "revoke_device": true, "idempotency_key": "del-a-1"})
+	if wDelA.Code != http.StatusOK {
+		t.Fatalf("delete prof-a failed: %d %s", wDelA.Code, wDelA.Body.String())
+	}
+	var delA struct {
+		DeviceRevoked bool      `json:"device_revoked"`
+		VaultDeleted  bool      `json:"vault_deleted"`
+		ActiveProfile *Profile  `json:"active_profile"`
+		Profiles      []Profile `json:"profiles"`
+	}
+	if err := json.Unmarshal(wDelA.Body.Bytes(), &delA); err != nil {
+		t.Fatal(err)
+	}
+	if !delA.DeviceRevoked || !delA.VaultDeleted || delA.ActiveProfile == nil || delA.ActiveProfile.ID != "prof-b" || len(delA.Profiles) != 1 {
+		t.Fatalf("unexpected delete prof-a result: %+v", delA)
+	}
+	if _, err := app.vault.Get("cred-a"); err != ErrSecretNotFound {
+		t.Fatalf("expected cred-a deleted from vault, got %v", err)
+	}
+	devsA, err := storeA.Devices(ctx, ownerA, cc.DefaultWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devsA.Items {
+		if d.ID == "dev-a" && d.RevokedAt == 0 {
+			t.Fatalf("expected dev-a revoked/inactive on server A, got %+v", d)
+		}
+	}
+
+	// Delete last profile prof-b -> active_profile becomes nil and profiles empty.
+	wDelB := post(app, "/api/profile/delete", map[string]any{"id": "prof-b", "revoke_device": false})
+	if wDelB.Code != http.StatusOK {
+		t.Fatalf("delete prof-b failed: %d %s", wDelB.Code, wDelB.Body.String())
+	}
+	var delB struct {
+		VaultDeleted  bool      `json:"vault_deleted"`
+		ActiveProfile *Profile  `json:"active_profile"`
+		Profiles      []Profile `json:"profiles"`
+	}
+	if err := json.Unmarshal(wDelB.Body.Bytes(), &delB); err != nil {
+		t.Fatal(err)
+	}
+	if !delB.VaultDeleted || delB.ActiveProfile != nil || len(delB.Profiles) != 0 {
+		t.Fatalf("unexpected delete prof-b result: %+v", delB)
 	}
 }

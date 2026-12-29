@@ -259,6 +259,19 @@
         <h2 id="profile-modal-title">连接配置与 OS 安全凭据库</h2>
         <button type="button" class="icon-btn" data-close-modal="profile-modal" aria-label="关闭">✕</button>
       </div>
+      <div class="saved-profiles-box">
+        <div class="saved-profiles-head">
+          <span class="section-title">已保存连接配置</span>
+          <div class="saved-profiles-tools">
+            <select id="profile-delete-mode" class="select-compact" aria-label="删除模式">
+              <option value="revoke">删除并注销服务端设备</option>
+              <option value="local">仅移除本地配置与凭据</option>
+            </select>
+            <button type="button" id="profile-new-btn" class="mini-btn">+ 新建配置草稿</button>
+          </div>
+        </div>
+        <ul id="saved-profiles-list" class="tree-list saved-profiles-list"></ul>
+      </div>
       <form id="profile-form" class="form-grid">
         <label>Profile ID <input name="id" required placeholder="work-default"></label>
         <label>Label <input name="label" required placeholder="Workstation"></label>

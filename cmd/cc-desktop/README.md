@@ -15,7 +15,7 @@
 
 ## Security & Architectural Boundaries
 - **Loopback only & strict CSP**: Refuses non-literal-loopback listen addresses; enforces exact `Host` equality, `Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'`, zero inline styles/handlers, `Origin` checks, constant-time `X-CSRF-Token` validation on every `POST`, `64 KiB` request body cap, and `4 MiB` upstream response cap.
-- **OS-sealed credentials**: Uses Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows and permission-checked `0600` AES-256-GCM (`vault.key` + per-ref AAD) on POSIX. Non-secret `profiles.json` rejects raw tokens and `ccpat_` literals.
+- **OS-sealed credentials & multi-profile management**: Uses Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) on Windows, macOS Keychain (`security -i` stdin-only with `oa1_` base64url envelope) on macOS, Linux Secret Service (`secret-tool` stdin-only with `oa1_` envelope) on Linux desktop sessions, and automatic fallback to permission-checked `0600` AES-256-GCM (`vault.key` + per-ref AAD) on headless POSIX hosts or when `OPENAGENT_DESKTOP_VAULT=file`. Legacy file-vault entries remain readable on keyring miss and are purged on `Set`/`Delete`. Supports multiple saved profiles (`profiles.json` + `active_profile.json`), strict cross-profile `credentialRef`/origin isolation, device-registration-gated switching (`POST /api/profile/select`), and profile deletion with optional server device revocation (`POST /api/profile/delete`). Non-secret `profiles.json` rejects raw tokens and `ccpat_` literals.
 - **Isolated app window**: Launches via Edge/Chrome/Chromium `--app=` mode with zero credentials in argv. Only strictly same-origin `/command-center` and `/command-center/app` URLs (without credential query params) are permitted.
 - **Read-only local Git & no local orchestration**: All Git commands run with `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `--no-ext-diff`, `--no-color`, and 5s timeout. Governed writes proxy 1-to-1 to `/v1/` with `Idempotency-Key` and optimistic `version`.
 - **Project and task selection**. Changing projects, tasks or profiles immediately clears the displayed task, facts and artifacts. The renderer ignores late responses and holds governed actions until the selected context has loaded. A failed refresh also invalidates an existing selection. A successful empty project can still receive project messages and new tasks. The action bar locks during submission and snapshots the project, task, task version, artifact version, hash and control lease before sending the request.
@@ -36,7 +36,7 @@ go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-d
 ```bash
 # Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
 # which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
-# The wrapper requires at least 20 passes, zero failures and zero skips.
+# The wrapper requires at least 23 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
 

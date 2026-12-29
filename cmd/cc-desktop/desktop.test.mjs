@@ -1712,3 +1712,154 @@ test("transfer modal submits reassign and objective-only harness-handoff with co
   await h.settle();
   assert.equal(h.$("transfer-modal").hidden, true);
 });
+
+test("saved profiles list renders active badge, switches active profile via /api/profile/select with full context fence, and stays locked if switch fails", async () => {
+  const profA = { id: "prof-a", label: "Cluster A", baseUrl: "https://a.example", workspaceId: "default", authMode: "bearer", credentialRef: "cred-a", deviceId: "dev-a", deviceLabel: "Desk A", defaultProjectId: "alpha" };
+  const profB = { id: "prof-b", label: "Cluster B", baseUrl: "https://b.example", workspaceId: "default", authMode: "bearer", credentialRef: "cred-b", deviceId: "dev-b", deviceLabel: "Desk B", defaultProjectId: "beta" };
+  let failSwitch = false;
+  let active = "alpha";
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/state",
+      respond: () => ({
+        vault_backend: "windows-dpapi",
+        stream_status: "ready",
+        active_profile: active === "alpha" ? profA : profB,
+        profiles: [profA, profB],
+        deliveries: [],
+        local_entries: [],
+        recent_events: [],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && (r.query.get("project") === "beta" || (!r.query.get("project") && active === "beta")),
+      respond: () => bootstrapPayload({ projectId: "beta", taskId: "b-1", tasks: [makeTask("b-1", 2)] }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({ projectId: "alpha", taskId: "a-1", tasks: [makeTask("a-1", 1)] }),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/profile/select",
+      respond: () => {
+        if (failSwitch) return jsonResponse({ error: "device registration rejected (403)" }, 403);
+        active = "beta";
+        return jsonResponse({ profile: profB, profiles: [profA, profB] }, 200);
+      },
+    },
+  ]);
+  await h.boot();
+
+  h.$("profile-modal-btn").click();
+  const listText = h.$("saved-profiles-list").textContent;
+  assert.ok(listText.includes("Cluster A"));
+  assert.ok(listText.includes("Cluster B"));
+  assert.ok(listText.includes("当前"));
+
+  // Failed switch keeps context locked and surfaces error.
+  failSwitch = true;
+  h.doc.querySelector('[data-profile-select="prof-b"]').click();
+  await h.settle();
+  assert.ok(h.$("status-msg").textContent.includes("403"));
+  h.assertAllGovernanceDisabled("after failed profile switch");
+
+  // Successful switch posts /api/profile/select and loads Beta.
+  failSwitch = false;
+  h.doc.querySelector('[data-profile-select="prof-b"]').click();
+  await h.settle();
+  const selects = h.calls.filter((c) => c.method === "POST" && c.path === "/api/profile/select");
+  assert.equal(selects.length, 2);
+  assert.deepEqual(selects[1].body, { id: "prof-b" });
+  assert.equal(h.$("active-task-title").textContent, "b-1 title");
+});
+
+test("editing a saved profile or clicking + new draft populates profile-form without 4s background state refresh clobbering user input", async () => {
+  const profA = { id: "prof-a", label: "Cluster A", baseUrl: "https://a.example", workspaceId: "default", authMode: "bearer", credentialRef: "cred-a", deviceId: "dev-a", deviceLabel: "Desk A", defaultProjectId: "alpha" };
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/state",
+      respond: () => ({
+        vault_backend: "windows-dpapi",
+        stream_status: "ready",
+        active_profile: profA,
+        profiles: [profA],
+        deliveries: [],
+        local_entries: [],
+        recent_events: [],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({ projectId: "alpha", taskId: "a-1", tasks: [makeTask("a-1", 1)] }),
+    },
+  ]);
+  await h.boot();
+
+  h.$("profile-modal-btn").click();
+  h.$("profile-new-btn").click();
+  const form = h.$("profile-form");
+  form.elements.namedItem("id").value = "draft-b";
+  form.elements.namedItem("label").value = "Draft Cluster B";
+  h.fire(form.elements.namedItem("label"), "input");
+
+  // Trigger background /api/state refresh while modal is open and dirty.
+  h.intervals[0]();
+  await h.settle();
+  assert.equal(form.elements.namedItem("id").value, "draft-b");
+  assert.equal(form.elements.namedItem("label").value, "Draft Cluster B");
+
+  // Clicking edit on saved prof-a loads prof-a fields cleanly.
+  h.doc.querySelector('[data-profile-edit="prof-a"]').click();
+  assert.equal(form.elements.namedItem("id").value, "prof-a");
+  assert.equal(form.elements.namedItem("baseUrl").value, "https://a.example");
+});
+
+test("deleting saved profile submits revoke_device mode, reuses idempotency key on retry, and clears loaded context when active last profile is removed", async () => {
+  const profA = { id: "prof-a", label: "Cluster A", baseUrl: "https://a.example", workspaceId: "default", authMode: "bearer", credentialRef: "cred-a", deviceId: "dev-a", deviceLabel: "Desk A", defaultProjectId: "alpha" };
+  let delCalls = 0;
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/state",
+      respond: () => ({
+        vault_backend: "windows-dpapi",
+        stream_status: "ready",
+        active_profile: delCalls >= 2 ? null : profA,
+        profiles: delCalls >= 2 ? [] : [profA],
+        deliveries: [],
+        local_entries: [],
+        recent_events: [],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => delCalls >= 2
+        ? { configured: false }
+        : bootstrapPayload({ projectId: "alpha", taskId: "a-1", tasks: [makeTask("a-1", 1)] }),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/profile/delete",
+      respond: () => {
+        delCalls += 1;
+        if (delCalls === 1) return jsonResponse({ error: "network timeout" }, 502);
+        return jsonResponse({ deleted_id: "prof-a", device_revoked: true, vault_deleted: true, active_profile: null, profiles: [] }, 200);
+      },
+    },
+  ]);
+  await h.boot();
+  h.$("profile-modal-btn").click();
+  h.$("profile-delete-mode").value = "revoke";
+
+  // 1st attempt fails -> retry must reuse the same idempotency_key.
+  h.doc.querySelector('[data-profile-delete="prof-a"]').click();
+  await h.settle();
+  const dels1 = h.calls.filter((c) => c.method === "POST" && c.path === "/api/profile/delete");
+  assert.equal(dels1.length, 1);
+  assert.equal(dels1[0].body.revoke_device, true);
+
+  h.doc.querySelector('[data-profile-delete="prof-a"]').click();
+  await h.settle();
+  const dels2 = h.calls.filter((c) => c.method === "POST" && c.path === "/api/profile/delete");
+  assert.equal(dels2.length, 2);
+  assert.equal(dels2[1].body.idempotency_key, dels1[0].body.idempotency_key);
+  h.assertAllGovernanceDisabled("after deleting last active profile");
+});

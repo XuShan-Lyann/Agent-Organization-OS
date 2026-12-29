@@ -35,7 +35,7 @@
 | 端 | 仓库位置 | 当前状态 | 交付边界 |
 |---|---|---|---|
 | Web / PWA | `web/` | 完整实现，核心门禁已接入浏览器矩阵 | **首版主交付面**，承载全部控制平面与协作 UI；继续关闭真机与屏幕阅读器可访问性验收（Gate #2）。 |
-| 原生桌面端 | `clients/desktop/`、`cmd/cc-desktop/` | 零依赖 Go 原生桌面宿主已按 [ADR-0037](adr/0037-desktop-client-architecture.md) 落地（`16/16` JS + `12/12` Go） | 提供三栏 Orca 风格 ADE 工作台、只读 Git 工作树/差异检视器与隔离式任务群聊，仅复用 `/v1/` API、权限模型与受控 `ccctl` 诊断桥（不实现独立编排或状态机）；跨 OS 代码签名/公证、自动更新分发、原生 macOS Keychain / Linux Secret Service 适配及真机无障碍验收仍属外部发布门禁。 |
+| 原生桌面端 | `clients/desktop/`、`cmd/cc-desktop/` | 零依赖 Go 原生桌面宿主已按 [ADR-0037](adr/0037-desktop-client-architecture.md) 落地（`23/23` JS + `15/15` Go） | 提供三栏 Orca 风格 ADE 工作台、只读 Git 工作树/差异检视器、隔离式任务群聊、执行停止/终止重确认、已校验只读产物预览、修订/转派/跨 Harness 交接、多连接配置管理（含设备注销与跨配置凭据隔离）及零依赖 Windows DPAPI / macOS Keychain / Linux Secret Service（带 `0600` AES-256-GCM 回退）适配；仅复用 `/v1/` API、权限模型与受控 `ccctl` 诊断桥（不实现独立编排或状态机）；跨 OS 代码签名/公证、自动更新分发、真机 Keychain / Secret Service 守护进程联调及真机无障碍验收仍属外部发布门禁。 |
 | 原生移动壳 | `clients/mobile/` | 零依赖 TS 骨架、单测与类型检查通过 | 仅负责 `platform: "mobile"` 设备注册、前台指针轮询、安全相对深链接路由与幂等确认，**不缓存正文/成果字节**；iOS/Android 原生壳签名分发作为后续原生交付阶段。 |
 
 ## 4. SDK 与 Go Module 正式发布计划（Gate #6）
