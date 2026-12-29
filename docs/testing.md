@@ -1408,6 +1408,18 @@ go run -mod=readonly ./sdk/conformance/runner
   - `command-center-linux-isolation-evidence.zip`（ID `18020618691`，`1109` bytes，`sha256:482ea1d32c2b7d6b71f1cad3f5fc8069781e6dbcf361afbd8a9ddda17aa0fa60`）：`TestRealDockerContainerIsolationAndCancellation`、`TestRealOpenSSHUserCertAndProcessGroupCancellation`、`TestRealLinuxOSUserIsolationAndCancellation` 全通过，0 SKIP / 0 FAIL。
 - **未验证边界**：跨进程共享 SQLite 下的验收器等待合并（当前进程内合并、跨进程 fail-closed 返回 `409 conflict`）、多主机生产 SSH、真实 CLI 厂商人工重登录与锁定版本兼容性、真机与屏幕阅读器、桌面端跨 OS 签名/公证/自动更新、外部生产 OTLP/Connector 部署、实模凭证评估及 npm / PyPI / Go module 正式发包。
 
+### 3.94 原生桌面端 ADE 治理与产物审查闭环回归（2026-12-29）
+
+Windows amd64，Go `go1.26.12`，Node `v24.20.0`，零改动 `internal/commandcenter/*`、`web/` 与依赖文件（`git diff -- go.mod go.sum` 为空）。
+
+- `node --check cmd/cc-desktop/desktop.js`、`node --check cmd/cc-desktop/desktop.test.mjs` 与 `node --test cmd/cc-desktop/desktop.test.mjs`：**20/20 PASS**（0 fail / 0 skip）。
+- `gofmt`/`gofumpt` + `go vet ./cmd/cc-desktop ./clients/conformance`：退出 `0`。
+- `go test -v ./cmd/cc-desktop ./clients/conformance -count=1 -timeout 3m`：`cmd/cc-desktop` **13/13 PASS**（含新增 `TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback` 与门槛升至 `>=20` 的 `TestDesktopJSContextIsolationAndRaceRegression`），`clients/conformance` **7/7 回环场景 PASS**（`secret_leaks=0`，`3.487s`）。
+- `-tags skipCi`：`cmd/cc-desktop` PASS（`17.118s`），`clients/conformance` PASS（`1.596s`）。
+- Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`24.832s`，无 `DATA RACE`）。
+- 三平台交叉编译（`linux/amd64`、`darwin/arm64`、`windows/amd64`）：均退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
+- 未验证：真实 Edge/Chromium GUI 人工点击联调、真实 `session` 模式下通过外部 `ccctl execution-cancel` 操作、远程五流 CI（新提交待推送后复验）。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

@@ -40,6 +40,10 @@
     loadingContext: false,
     savingProfile: false,
     actionInFlight: false,
+    execCancelAttempts: new Map(),
+    transferAttempt: null,
+    activeArtifactVersion: 0,
+    artifactRequestSeq: 0,
     taskAttempt: null,
     contextEpoch: 0,
     adeRequestSeq: 0,
@@ -66,7 +70,8 @@
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const msg = data.error ? (data.hint ? `${data.error}: ${data.hint}` : data.error) : `HTTP ${res.status}`;
+      throw new Error(msg);
     }
     return data;
   }
@@ -84,7 +89,8 @@
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const msg = data.error ? (data.hint ? `${data.error}: ${data.hint}` : data.error) : `HTTP ${res.status}`;
+      throw new Error(msg);
     }
     return data;
   }
@@ -115,10 +121,25 @@
     for (const btn of document.querySelectorAll("[data-action]")) {
       btn.disabled = !ready;
     }
+    for (const btn of document.querySelectorAll("[data-governed-trigger]")) {
+      btn.disabled = !ready;
+    }
+    for (const btn of document.querySelectorAll("[data-exec-cancel]")) {
+      btn.disabled = !ready;
+    }
     const bar = el("governance-bar");
     if (bar) {
       bar.setAttribute("data-context-state", state.loadingContext ? "loading" : (ready ? "ready" : "empty"));
     }
+  }
+
+  function clearArtifactPreview() {
+    state.activeArtifactVersion = 0;
+    state.artifactRequestSeq += 1;
+    const head = el("artifact-active-head");
+    if (head) head.textContent = "点击上方产物版本预览已校验只读正文";
+    const viewer = el("artifact-viewer");
+    if (viewer) viewer.textContent = "";
   }
 
   function clearLoadedContext() {
@@ -135,8 +156,13 @@
     state.replyToMessageId = "";
     state.msgAttempt = null;
     state.chatReadAttempt = null;
+    state.execCancelAttempts = new Map();
+    state.transferAttempt = null;
     state.loadedProjectId = "";
     state.loadedTaskId = "";
+    clearArtifactPreview();
+    const tm = el("transfer-modal");
+    if (tm) tm.hidden = true;
   }
 
   // Single entry point for every project/task context change (project select,
@@ -544,7 +570,9 @@
     el("fact-events").textContent = `平台事件: ${events}`;
     el("fact-evidence").textContent = `客观验证: ${verified} (已校验)`;
 
-    const hasUnconfirmed = (facts?.harness_events?.executions || []).some((ex) => ex.termination_unconfirmed === true);
+    const hasUnconfirmed =
+      (facts?.harness_events?.executions || []).some((ex) => ex.termination_unconfirmed === true) ||
+      (task ? (state.ide?.executions || []).some((ex) => ex.task_id === task.id && ex.termination_unconfirmed === true) : false);
     el("termination-warning").hidden = !hasUnconfirmed;
     updateGovernanceControls();
 
@@ -769,7 +797,22 @@
         row.className = "log-entry";
         const head = document.createElement("div");
         head.className = "log-entry-head";
-        head.textContent = `[${ex.state}] ${ex.task_id} · adapter=${ex.adapter_id || "-"} · exit=${ex.exit_code ?? "-"}${ex.termination_unconfirmed ? " [UNCONFIRMED]" : ""}`;
+        const summary = document.createElement("span");
+        summary.textContent = `[${ex.state}] ${ex.task_id} · adapter=${ex.adapter_id || "-"} · exit=${ex.exit_code ?? "-"}${ex.termination_unconfirmed ? " [UNCONFIRMED]" : ""}`;
+        head.append(summary);
+        if (task && ex.task_id === task.id && ex.id && (ex.state === "running" || ex.termination_unconfirmed === true)) {
+          const isRunning = ex.state === "running";
+          const mode = isRunning ? "stop" : "reconfirm";
+          const actBtn = document.createElement("button");
+          actBtn.type = "button";
+          actBtn.className = `mini-btn ${isRunning ? "btn-danger" : "btn-warn"}`;
+          actBtn.setAttribute("data-exec-cancel", ex.id);
+          actBtn.setAttribute("data-exec-mode", mode);
+          actBtn.textContent = isRunning ? "停止执行" : "重新确认终止";
+          actBtn.disabled = state.loadingContext || state.actionInFlight;
+          actBtn.addEventListener("click", () => void cancelTaskExecution(ex.id, mode));
+          head.append(actBtn);
+        }
         const body = document.createElement("div");
         body.textContent = ex.output || ex.error || "(no output)";
         row.append(head, body);
@@ -794,7 +837,10 @@
 
   function renderDeliverables() {
     const container = el("deliverables-list");
-    const artifacts = activeTaskObject() ? (state.deliverables?.artifacts || []) : [];
+    const task = activeTaskObject();
+    const artifacts = task ? (state.deliverables?.artifacts || []) : [];
+    const reviews = task ? (state.deliverables?.reviews || []) : [];
+    const verifications = task ? (state.deliverables?.verifications || []) : [];
     el("artifacts-count").textContent = String(artifacts.length);
     if (!artifacts.length) {
       clearAndAppendEmpty(container, "当前任务暂无不可变产物版本。");
@@ -817,7 +863,75 @@
       hash.className = "hash-text";
       hash.textContent = art.hash || "";
       card.append(row, hash);
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "artifact-meta-row";
+      const badges = document.createElement("span");
+      badges.className = "msg-meta-group";
+      const storedBadge = document.createElement("span");
+      storedBadge.className = "badge";
+      const hasContent = art.content_stored !== false;
+      storedBadge.textContent = hasContent ? "已存正文" : "仅哈希";
+      badges.append(storedBadge);
+      const ver = verifications.find((v) => v.artifact_version === art.version && v.artifact_hash === art.hash);
+      if (ver) {
+        const vb = document.createElement("span");
+        vb.className = "badge";
+        vb.textContent = ver.passed ? "验收通过" : "验收未过";
+        badges.append(vb);
+      }
+      const rev = reviews.find((r) => r.artifact_version === art.version && r.artifact_hash === art.hash);
+      if (rev) {
+        const rb = document.createElement("span");
+        rb.className = "badge";
+        rb.textContent = rev.approved ? "已批准" : "已驳回";
+        badges.append(rb);
+      }
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "mini-btn";
+      previewBtn.setAttribute("data-preview-artifact", String(art.version));
+      previewBtn.textContent = "预览正文";
+      previewBtn.disabled = !hasContent;
+      previewBtn.addEventListener("click", () => void loadArtifactContent(art.version, art.hash || ""));
+      metaRow.append(badges, previewBtn);
+      card.append(metaRow);
       container.append(card);
+    }
+  }
+
+  async function loadArtifactContent(version, expectedHash) {
+    const task = activeTaskObject();
+    if (!task || !hasLoadedProject()) return;
+    const epoch = state.contextEpoch;
+    const targetProject = state.projectId;
+    const targetTask = task.id;
+    const seq = ++state.artifactRequestSeq;
+    state.activeArtifactVersion = version;
+    const head = el("artifact-active-head");
+    const viewer = el("artifact-viewer");
+    if (head) head.textContent = `正在校验读取 ${targetTask} v${version}…`;
+    if (viewer) viewer.textContent = "";
+    try {
+      const q = new URLSearchParams({ project: targetProject, task: targetTask, version: String(version) });
+      const res = await apiGet(`/api/artifacts/content?${q.toString()}`);
+      if (epoch !== state.contextEpoch || seq !== state.artifactRequestSeq || state.projectId !== targetProject || state.taskId !== targetTask || state.activeArtifactVersion !== version) {
+        return;
+      }
+      if (res.project_id !== targetProject || res.task_id !== targetTask || res.version !== version || res.verified !== true || (expectedHash && res.hash !== expectedHash)) {
+        throw new Error("产物内容归属或 SHA-256 校验不一致。");
+      }
+      if (head) {
+        head.textContent = `${targetTask} v${res.version} · ${res.size ?? 0} B · SHA-256 已校验`;
+      }
+      if (viewer) {
+        viewer.textContent = res.binary ? "二进制产物，跳过文本预览。" : (res.text ?? "");
+      }
+    } catch (err) {
+      if (epoch !== state.contextEpoch || seq !== state.artifactRequestSeq) return;
+      if (head) head.textContent = `预览失败：${err.message}`;
+      if (viewer) viewer.textContent = "";
+      setStatus(`产物预览失败：${err.message}`);
     }
   }
 
@@ -1084,6 +1198,12 @@
         approve: actionName === "review-approve",
         reason,
       };
+    } else if (actionName === "revision") {
+      if (task.state !== "rejected") {
+        setStatus("仅已驳回（rejected）的任务可以申请新一轮修订。");
+        return;
+      }
+      body = { version: task.version, reason };
     } else if (actionName === "take-control") {
       body = { version: task.version, reason };
     } else if (actionName === "release-control") {
@@ -1122,6 +1242,109 @@
       }
       updateGovernanceControls();
     }
+  }
+
+  async function cancelTaskExecution(execId, mode) {
+    if (state.loadingContext || state.actionInFlight) {
+      setStatus(state.loadingContext ? "当前项目/任务上下文正在加载，已锁定执行控制。" : "上一项治理操作仍在提交中，请勿重复点击。");
+      return;
+    }
+    const task = activeTaskObject();
+    const targetProject = state.projectId;
+    const epoch = state.contextEpoch;
+    if (!task || !targetProject || !execId) {
+      setStatus("请先选择已加载完成的任务。");
+      return;
+    }
+    // Reuse the idempotency key ONLY when retrying a request that failed before
+    // receiving a settled response. Once HTTP 200 is returned (even if
+    // termination_unconfirmed is still true), clear the entry so a subsequent
+    // re-confirmation click generates a fresh key and re-probes termination.
+    const sig = `${targetProject}:${task.id}:${execId}:${mode}`;
+    let idemKey = state.execCancelAttempts.get(sig);
+    if (!idemKey) {
+      idemKey = makeIdemKey("desk-exec-cancel");
+      state.execCancelAttempts.set(sig, idemKey);
+    }
+    const payload = {
+      project_id: targetProject,
+      task_id: task.id,
+      execution_id: execId,
+      idempotency_key: idemKey,
+    };
+    state.actionInFlight = true;
+    updateGovernanceControls();
+    try {
+      const res = await apiPost("/api/executions/cancel", payload);
+      if (epoch !== state.contextEpoch) return;
+      state.execCancelAttempts.delete(sig);
+      if (res.termination_unconfirmed) {
+        setStatus(`已请求停止 ${execId}，但终止尚未确认（termination_unconfirmed=true）；可稍后点击“重新确认终止”使用新键核验。`);
+      } else {
+        setStatus(`执行 ${execId} 已确认终止（state=${res.state || "cancelled"}）。`);
+      }
+      await refreshADE();
+    } catch (err) {
+      if (epoch === state.contextEpoch) {
+        setStatus(`停止/确认执行失败：${err.message}`);
+      }
+    } finally {
+      if (epoch === state.contextEpoch) {
+        state.actionInFlight = false;
+      }
+      updateGovernanceControls();
+    }
+  }
+
+  function syncTransferModeFields() {
+    const mode = el("transfer-mode")?.value || "reassign";
+    const isHandoff = mode === "harness-handoff";
+    const adpField = el("transfer-adapter-field");
+    if (adpField) adpField.hidden = !isHandoff;
+    const title = el("transfer-modal-title");
+    if (title) title.textContent = isHandoff ? "受控跨 Harness 交接" : "人工转派任务";
+  }
+
+  function openTransferModal(mode) {
+    const task = activeTaskObject();
+    if (!task) {
+      setStatus("请先选择已加载完成的任务。");
+      return;
+    }
+    const modeSel = el("transfer-mode");
+    if (modeSel) modeSel.value = mode === "harness-handoff" ? "harness-handoff" : "reassign";
+    const agentSel = el("transfer-agent-select");
+    if (agentSel) {
+      agentSel.replaceChildren();
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "选择或下方手填";
+      agentSel.append(empty);
+      for (const ag of state.workspaceAgents || []) {
+        if (!ag || !ag.id || ag.active === false) continue;
+        const opt = document.createElement("option");
+        opt.value = ag.id;
+        opt.textContent = ag.name ? `${ag.name} (${ag.id})` : ag.id;
+        agentSel.append(opt);
+      }
+    }
+    const adpSel = el("transfer-adapter-select");
+    if (adpSel) {
+      adpSel.replaceChildren();
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "选择或下方手填";
+      adpSel.append(empty);
+      for (const adp of state.ide?.adapters || []) {
+        if (!adp || !adp.id) continue;
+        const opt = document.createElement("option");
+        opt.value = adp.id;
+        opt.textContent = `${adp.id} (${adp.kind || "adapter"} · ${adp.health || "unknown"})`;
+        adpSel.append(opt);
+      }
+    }
+    syncTransferModeFields();
+    openModal("transfer-modal");
   }
 
   async function runCcctl(command) {
@@ -1286,6 +1509,89 @@
     btn.addEventListener("click", () => void runGovernedAction(btn.getAttribute("data-action")));
   }
 
+  el("jump-unconfirmed-exec-btn")?.addEventListener("click", () => {
+    setConsoleTab("executions");
+    if (htmlEl.getAttribute("data-center-mode") === "chat") {
+      htmlEl.setAttribute("data-center-mode", "split");
+    }
+  });
+  el("open-reassign-btn")?.addEventListener("click", () => openTransferModal("reassign"));
+  el("open-handoff-btn")?.addEventListener("click", () => openTransferModal("harness-handoff"));
+  el("transfer-mode")?.addEventListener("change", () => syncTransferModeFields());
+  el("transfer-agent-select")?.addEventListener("change", (e) => {
+    if (e.target.value && el("transfer-target-actor")) el("transfer-target-actor").value = e.target.value;
+  });
+  el("transfer-adapter-select")?.addEventListener("change", (e) => {
+    if (e.target.value && el("transfer-target-adapter")) el("transfer-target-adapter").value = e.target.value;
+  });
+
+  el("transfer-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.loadingContext || state.actionInFlight) {
+      setStatus(state.loadingContext ? "当前上下文正在加载，已锁定提交。" : "上一项治理操作仍在提交中，请勿重复点击。");
+      return;
+    }
+    const task = activeTaskObject();
+    const targetProject = state.projectId;
+    const epoch = state.contextEpoch;
+    if (!task || !targetProject) {
+      setStatus("请先选择已加载完成的任务。");
+      return;
+    }
+    const mode = el("transfer-mode")?.value === "harness-handoff" ? "harness-handoff" : "reassign";
+    const targetActor = (el("transfer-target-actor")?.value || "").trim();
+    const targetAdapter = (el("transfer-target-adapter")?.value || "").trim();
+    const reason = (el("transfer-reason")?.value || "").trim();
+    if (!targetActor || !reason) {
+      setStatus("请填写目标 Agent ID 与原因。");
+      return;
+    }
+    const body = { version: task.version, target_actor: targetActor, reason };
+    if (mode === "harness-handoff") {
+      if (!targetAdapter) {
+        setStatus("跨 Harness 交接必须填写 Target Adapter ID。");
+        return;
+      }
+      body.target_adapter_id = targetAdapter;
+      if (task.control_lease_id) {
+        body.control_lease_id = task.control_lease_id;
+      }
+    }
+    const signature = JSON.stringify([targetProject, task.id, mode, body]);
+    if (state.transferAttempt?.signature !== signature) {
+      state.transferAttempt = { signature, key: makeIdemKey(`desk-${mode}`) };
+    }
+    const attempt = state.transferAttempt;
+    const submitBtn = el("transfer-submit");
+    state.actionInFlight = true;
+    if (submitBtn) submitBtn.disabled = true;
+    updateGovernanceControls();
+    try {
+      await apiPost("/api/triage", {
+        action: mode,
+        project_id: targetProject,
+        task_id: task.id,
+        idempotency_key: attempt.key,
+        body,
+      });
+      if (epoch !== state.contextEpoch) return;
+      state.transferAttempt = null;
+      closeModal("transfer-modal");
+      setStatus(`已提交 ${mode} -> ${targetProject}/${task.id}`);
+      await refreshADE();
+    } catch (err) {
+      if (epoch === state.contextEpoch) {
+        setStatus(`操作被拒绝：${err.message}`);
+      }
+    } finally {
+      if (epoch === state.contextEpoch) {
+        state.actionInFlight = false;
+        if (submitBtn) submitBtn.disabled = false;
+      }
+      updateGovernanceControls();
+    }
+  });
+
   for (const btn of document.querySelectorAll("[data-console-tab]")) {
     btn.addEventListener("click", () => setConsoleTab(btn.getAttribute("data-console-tab")));
   }
@@ -1335,6 +1641,7 @@
       closeModal("cmdk-modal");
       closeModal("profile-modal");
       closeModal("task-modal");
+      closeModal("transfer-modal");
     }
   });
 

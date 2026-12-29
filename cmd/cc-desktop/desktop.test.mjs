@@ -1424,3 +1424,291 @@ test("chat mark-read advances cursor with version, fences stale responses, and c
   assert.equal(h.$("chat-unread-pill").textContent, "未读: 0");
   assert.equal(h.$("chat-mark-read-btn").disabled, true);
 });
+
+test("execution cancel stops running execution, uses fresh idempotency key on subsequent termination re-confirmation, and reuses key on network error", async () => {
+  let cancelCalls = 0;
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "t-exec",
+        tasks: [makeTask("t-exec", 2, { state: "running" })],
+        executions: [
+          { id: "exec-1", task_id: "t-exec", adapter_id: "local-1", state: "running", exit_code: 0, output: "working...", termination_unconfirmed: false },
+        ],
+        facts: {
+          agent_claims: { artifact_claims: [], message_claims: [] },
+          harness_events: { events: [], executions: [{ id: "exec-1", state: "running", termination_unconfirmed: false }] },
+          objective_evidence: { verifications: [] },
+        },
+      }),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/executions/cancel",
+      respond: () => {
+        cancelCalls += 1;
+        if (cancelCalls === 1) return jsonResponse({ error: "temporary network error" }, 502);
+        if (cancelCalls === 2) return jsonResponse({ id: "exec-1", state: "cancelled", termination_unconfirmed: true }, 200);
+        return jsonResponse({ id: "exec-1", state: "cancelled", termination_unconfirmed: false }, 200);
+      },
+    },
+  ]);
+  await h.boot();
+
+  const stopBtn = h.doc.querySelector('[data-exec-cancel="exec-1"]');
+  assert.ok(stopBtn, "running execution must render stop button");
+  assert.equal(stopBtn.textContent, "停止执行");
+
+  // 1st click fails -> retry must reuse the same idempotency key.
+  stopBtn.click();
+  await h.settle();
+  const calls1 = h.calls.filter((c) => c.method === "POST" && c.path === "/api/executions/cancel");
+  assert.equal(calls1.length, 1);
+  assert.equal(calls1[0].body.execution_id, "exec-1");
+
+  h.doc.querySelector('[data-exec-cancel="exec-1"]').click();
+  await h.settle();
+  const calls2 = h.calls.filter((c) => c.method === "POST" && c.path === "/api/executions/cancel");
+  assert.equal(calls2.length, 2);
+  assert.equal(calls2[1].body.idempotency_key, calls1[0].body.idempotency_key, "failed attempt retry must reuse key");
+
+  // After HTTP 200 with termination_unconfirmed: true, re-confirming must use a FRESH key.
+  h.route(
+    (r) => r.path === "/api/ade/bootstrap",
+    () => bootstrapPayload({
+      projectId: "alpha",
+      taskId: "t-exec",
+      tasks: [makeTask("t-exec", 2, { state: "running" })],
+      executions: [
+        { id: "exec-1", task_id: "t-exec", adapter_id: "local-1", state: "cancelled", exit_code: -1, output: "stopping", termination_unconfirmed: true },
+      ],
+      facts: {
+        agent_claims: { artifact_claims: [], message_claims: [] },
+        harness_events: { events: [], executions: [{ id: "exec-1", state: "cancelled", termination_unconfirmed: true }] },
+        objective_evidence: { verifications: [] },
+      },
+    }),
+  );
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+
+  assert.equal(h.$("termination-warning").hidden, false);
+  const reconfirmBtn = h.doc.querySelector('[data-exec-cancel="exec-1"]');
+  assert.ok(reconfirmBtn);
+  assert.equal(reconfirmBtn.textContent, "重新确认终止");
+  reconfirmBtn.click();
+  await h.settle();
+
+  const calls3 = h.calls.filter((c) => c.method === "POST" && c.path === "/api/executions/cancel");
+  assert.equal(calls3.length, 3);
+  assert.notEqual(calls3[2].body.idempotency_key, calls2[1].body.idempotency_key, "re-confirmation after settled 200 must use a fresh key");
+});
+
+test("artifact content preview verifies hash and task scope, fences out-of-order responses, and clears on project switch", async () => {
+  const slowAlpha = deferred();
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => bootstrapPayload({
+        projectId: "beta",
+        taskId: "t-b",
+        tasks: [makeTask("t-b", 1)],
+        artifacts: [{ version: 1, hash: "bbbb".repeat(16), content_size: 8, content_stored: true }],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "t-a",
+        tasks: [makeTask("t-a", 1)],
+        artifacts: [
+          { version: 1, hash: "aaaa".repeat(16), content_size: 10, content_stored: true },
+          { version: 2, hash: "cccc".repeat(16), content_size: 12, content_stored: true },
+        ],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/artifacts/content" && r.query.get("project") === "alpha" && r.query.get("version") === "1",
+      respond: () => slowAlpha.promise,
+    },
+    {
+      when: (r) => r.path === "/api/artifacts/content" && r.query.get("project") === "alpha" && r.query.get("version") === "2",
+      respond: () => ({
+        project_id: "alpha", task_id: "t-a", version: 2, hash: "cccc".repeat(16), size: 12,
+        content_type: "application/octet-stream", created_at: 10, verified: true, binary: false, truncated: false,
+        text: "verified v2 body",
+      }),
+    },
+  ]);
+  await h.boot();
+
+  const btn1 = h.doc.querySelector('[data-preview-artifact="1"]');
+  const btn2 = h.doc.querySelector('[data-preview-artifact="2"]');
+  assert.ok(btn1 && btn2);
+
+  btn1.click();
+  btn2.click();
+  await h.settle();
+  assert.equal(h.$("artifact-viewer").textContent, "verified v2 body");
+
+  // Resolve slow v1 late -> must be ignored.
+  slowAlpha.resolve({
+    project_id: "alpha", task_id: "t-a", version: 1, hash: "aaaa".repeat(16), size: 10,
+    content_type: "application/octet-stream", created_at: 9, verified: true, binary: false, truncated: false,
+    text: "stale v1 body",
+  });
+  await h.settle();
+  assert.equal(h.$("artifact-viewer").textContent, "verified v2 body");
+
+  // Switch to Beta -> preview viewer must clear.
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+  assert.equal(h.$("artifact-viewer").textContent, "");
+});
+
+test("revision action blocks non-rejected tasks client-side and submits versioned revision on rejected task", async () => {
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => bootstrapPayload({
+        projectId: "alpha",
+        taskId: "t-run",
+        tasks: [makeTask("t-run", 3, { state: "running" })],
+      }),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/triage",
+      respond: () => jsonResponse({ id: "t-rej", state: "ready", version: 5 }, 200),
+    },
+  ]);
+  await h.boot();
+
+  const revBtn = h.doc.querySelector('[data-action="revision"]');
+  assert.ok(revBtn, "revision button must exist");
+  revBtn.click();
+  await h.settle();
+  assert.equal(h.calls.filter((c) => c.path === "/api/triage").length, 0, "must not submit revision on running task");
+
+  h.route(
+    (r) => r.path === "/api/ade/bootstrap",
+    () => bootstrapPayload({
+      projectId: "alpha",
+      taskId: "t-rej",
+      tasks: [makeTask("t-rej", 4, { state: "rejected", artifact_version: 1 })],
+      artifacts: [{ version: 1, hash: "dddd".repeat(16), content_size: 8, content_stored: true }],
+    }),
+  );
+  h.$("refresh-ade-btn").click();
+  await h.settle();
+  const sel = h.$("project-select");
+  sel.value = "alpha";
+  h.fire(sel, "change");
+  await h.settle();
+
+  h.$("triage-reason").value = "rerun after fix";
+  revBtn.click();
+  await h.settle();
+  const posts = h.calls.filter((c) => c.method === "POST" && c.path === "/api/triage");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.action, "revision");
+  assert.equal(posts[0].body.task_id, "t-rej");
+  assert.deepEqual(posts[0].body.body, { version: 4, reason: "rerun after fix" });
+});
+
+test("transfer modal submits reassign and objective-only harness-handoff with control_lease_id, surfaces execution_busy hint, and resets on context switch", async () => {
+  let handoffCount = 0;
+  const h = await createHarness([
+    {
+      when: (r) => r.path === "/api/ade/bootstrap" && r.query.get("project") === "beta",
+      respond: () => bootstrapPayload({
+        projectId: "beta",
+        taskId: "t-b",
+        tasks: [makeTask("t-b", 1)],
+      }),
+    },
+    {
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => ({
+        ...bootstrapPayload({
+          projectId: "alpha",
+          taskId: "t-ho",
+          tasks: [makeTask("t-ho", 6, { state: "handoff", control_lease_id: "ctl-99", control_owner: "owner" })],
+        }),
+        workspace_agents: [
+          { id: "mock-1", name: "Mock One", active: true },
+          { id: "mock-2", name: "Mock Two", active: true },
+        ],
+        ide_workspace: {
+          ...bootstrapPayload({
+            projectId: "alpha",
+            taskId: "t-ho",
+            tasks: [makeTask("t-ho", 6, { state: "handoff", control_lease_id: "ctl-99", control_owner: "owner" })],
+          }).ide_workspace,
+          adapters: [{ id: "adapter-2", kind: "local", health: "healthy" }],
+        },
+      }),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/triage" && r.body.action === "reassign",
+      respond: () => jsonResponse({ id: "t-ho", state: "ready", version: 7 }, 200),
+    },
+    {
+      when: (r) => r.method === "POST" && r.path === "/api/triage" && r.body.action === "harness-handoff",
+      respond: () => {
+        handoffCount += 1;
+        if (handoffCount === 1) {
+          return jsonResponse({ error: "execution_busy", hint: "Stop execution first" }, 409);
+        }
+        return jsonResponse({ id: "hoff-1", control_lease_cleared: true }, 200);
+      },
+    },
+  ]);
+  await h.boot();
+
+  // Reassign flow.
+  h.$("open-reassign-btn").click();
+  assert.equal(h.$("transfer-modal").hidden, false);
+  h.$("transfer-target-actor").value = "mock-2";
+  h.$("transfer-reason").value = "rebalance load";
+  h.fire(h.$("transfer-form"), "submit");
+  await h.settle();
+
+  const reassignPosts = h.calls.filter((c) => c.method === "POST" && c.path === "/api/triage" && c.body.action === "reassign");
+  assert.equal(reassignPosts.length, 1);
+  assert.deepEqual(reassignPosts[0].body.body, { version: 6, target_actor: "mock-2", reason: "rebalance load" });
+
+  // Handoff flow with execution_busy hint surfacing and control_lease_id attachment.
+  h.$("open-handoff-btn").click();
+  assert.equal(h.$("transfer-modal").hidden, false);
+  h.$("transfer-target-actor").value = "mock-1";
+  h.$("transfer-target-adapter").value = "adapter-2";
+  h.$("transfer-reason").value = "switch adapter";
+  h.fire(h.$("transfer-form"), "submit");
+  await h.settle();
+  assert.ok(h.$("status-msg").textContent.includes("execution_busy"));
+  assert.ok(h.$("status-msg").textContent.includes("Stop execution first"));
+
+  // Retry succeeds with control_lease_id and zero forbidden context fields.
+  h.fire(h.$("transfer-form"), "submit");
+  await h.settle();
+  const handoffPosts = h.calls.filter((c) => c.method === "POST" && c.path === "/api/triage" && c.body.action === "harness-handoff");
+  assert.equal(handoffPosts.length, 2);
+  assert.equal(handoffPosts[1].body.idempotency_key, handoffPosts[0].body.idempotency_key);
+  assert.deepEqual(handoffPosts[1].body.body, {
+    version: 6, target_actor: "mock-1", target_adapter_id: "adapter-2",
+    reason: "switch adapter", control_lease_id: "ctl-99",
+  });
+
+  // Switching project closes modal.
+  h.$("open-handoff-btn").click();
+  assert.equal(h.$("transfer-modal").hidden, false);
+  const sel = h.$("project-select");
+  sel.value = "beta";
+  h.fire(sel, "change");
+  await h.settle();
+  assert.equal(h.$("transfer-modal").hidden, true);
+});

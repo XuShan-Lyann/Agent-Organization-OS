@@ -102,7 +102,8 @@
             </div>
             <p id="active-task-objective" class="task-desc"></p>
             <div id="termination-warning" class="alert-banner" hidden>
-              ⚠ 检测到未确认终止（termination_unconfirmed）：平台已冻结危险操作，请核查执行状态后再处理。
+              <span>⚠ 检测到未确认终止（termination_unconfirmed）：平台已冻结危险操作，请核查执行状态后再处理。</span>
+              <button type="button" id="jump-unconfirmed-exec-btn" class="mini-btn btn-warn">定位执行控制台</button>
             </div>
             <div class="facts-strip">
               <span class="fact-pill fact-untrusted" id="fact-claims">Agent 自述: 0 (不可信)</span>
@@ -116,6 +117,9 @@
             <button type="button" class="btn-compact btn-ok" data-action="verify">Verify</button>
             <button type="button" class="btn-compact btn-ok" data-action="review-approve">Approve</button>
             <button type="button" class="btn-compact btn-warn" data-action="review-reject">Reject</button>
+            <button type="button" class="btn-compact btn-warn" data-action="revision" title="对已驳回（rejected）任务申请新一轮修订">Revision</button>
+            <button type="button" id="open-reassign-btn" class="btn-compact" data-governed-trigger="reassign" title="人工转派给已注册 Agent">Reassign</button>
+            <button type="button" id="open-handoff-btn" class="btn-compact" data-governed-trigger="harness-handoff" title="受控跨 Harness 交接（仅客观检查点）">Handoff</button>
             <button type="button" class="btn-compact" data-action="take-control">Take Control</button>
             <button type="button" class="btn-compact" data-action="release-control">Release</button>
             <button type="button" class="btn-compact" data-action="retry">Retry</button>
@@ -227,8 +231,12 @@
           <div id="diff-viewer" class="diff-viewer scroll-y mono"></div>
         </div>
 
-        <div id="right-artifacts-panel" class="right-panel scroll-y" hidden>
-          <div id="deliverables-list" class="deliverables-list"></div>
+        <div id="right-artifacts-panel" class="right-panel" hidden>
+          <div id="deliverables-list" class="deliverables-list scroll-y"></div>
+          <div class="diff-viewer-head">
+            <span id="artifact-active-head" class="mono muted-xs">点击上方产物版本预览已校验只读正文</span>
+          </div>
+          <pre id="artifact-viewer" class="diff-viewer artifact-viewer scroll-y mono"></pre>
         </div>
 
         <div id="right-files-panel" class="right-panel scroll-y" hidden>
@@ -310,6 +318,50 @@
     <div class="modal-card modal-cmdk">
       <input id="cmdk-input" class="cmdk-input" placeholder="输入命令、任务 ID、文件名或工作树…" autocomplete="off">
       <ul id="cmdk-list" class="cmdk-list scroll-y"></ul>
+    </div>
+  </div>
+
+  <!-- Modal 4: Governed Task Reassign / Cross-Harness Handoff -->
+  <div id="transfer-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="transfer-modal-title" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="transfer-modal-title">人工转派 / 跨 Harness 交接</h2>
+        <button type="button" class="icon-btn" data-close-modal="transfer-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="transfer-form" class="form-grid">
+        <label class="span-2">操作模式
+          <select id="transfer-mode" name="mode">
+            <option value="reassign">Reassign · 人工转派给已注册 Agent</option>
+            <option value="harness-handoff">Handoff · 受控跨 Harness 交接（仅客观检查点）</option>
+          </select>
+        </label>
+        <label>已注册 Agent（快速选择）
+          <select id="transfer-agent-select">
+            <option value="">选择或下方手填</option>
+          </select>
+        </label>
+        <label>Target Actor ID（必填）
+          <input id="transfer-target-actor" name="target_actor" required placeholder="例如 mock-2">
+        </label>
+        <div id="transfer-adapter-field" class="span-2 transfer-adapter-grid" hidden>
+          <label>可用 Adapter（快速选择）
+            <select id="transfer-adapter-select">
+              <option value="">选择或下方手填</option>
+            </select>
+          </label>
+          <label>Target Adapter ID（交接必填）
+            <input id="transfer-target-adapter" name="target_adapter_id" placeholder="例如 adapter-2">
+          </label>
+        </div>
+        <label class="span-2">原因（必填）
+          <input id="transfer-reason" name="reason" required maxlength="1000" placeholder="说明转派或跨 Harness 交接原因">
+        </label>
+        <p id="transfer-guard-note" class="span-2 muted-xs transfer-note">交接仅传递客观恢复检查点（不传递上下文文本、文件快照或 Agent 自述）；若存在运行中或未确认执行，平台将返回 execution_busy。</p>
+        <div class="modal-actions span-2">
+          <button type="button" class="btn-compact" data-close-modal="transfer-modal">取消</button>
+          <button type="submit" id="transfer-submit" class="btn-compact btn-primary">提交</button>
+        </div>
+      </form>
     </div>
   </div>
 

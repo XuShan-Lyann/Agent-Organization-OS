@@ -64,6 +64,16 @@ skeleton):
      read-only local workspace directory inspector that masks sensitive
      filenames without reading file bytes, and runs allowlisted `ccctl`
      diagnostics in-process via `commandcenter.RunCLI` with output redaction.
+   - Closes the ADE governance and artifact review loop strictly over existing
+     `/v1/` APIs without widening `HostRoutes()`: `POST /api/executions/cancel`
+     for stopping running executions and re-confirming `termination_unconfirmed`
+     (fresh idempotency key per re-probe, explicit guidance when `session` mode
+     encounters excluded `/executions`), `GET /api/artifacts/content` for
+     host-verified SHA-256 read-only artifact preview with binary detection and
+     secret redaction, and `revision` / `reassign` / objective-only
+     `harness-handoff` (rejecting `context_text`, `file_snapshot`, and
+     `agent_claim_in_objective`, surfacing `execution_busy` hints) in
+     `/api/triage`.
    - Provides task-scoped group chat rooms (`# 任务群聊` / `# 项目大厅` / `全部动态`)
      backed by existing `/v1/projects/{project}/messages`, `/messages/read-state`,
      and `/v1/workspaces/{workspace}/agents` APIs: strict discussion isolation

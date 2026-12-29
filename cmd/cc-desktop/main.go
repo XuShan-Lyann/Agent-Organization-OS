@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
@@ -33,6 +34,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	cc "github.com/the-open-agent/openagent/internal/commandcenter"
@@ -73,12 +75,14 @@ var allowedCcctlCommands = map[string]string{
 var allowedTriageActions = map[string]string{
 	"verify":          "verify",
 	"review":          "review",
+	"revision":        "revision",
 	"take-control":    "control",
 	"release-control": "control/release",
 	"cancel-request":  "cancel-request",
 	"force-cancel":    "cancel",
 	"retry":           "retry",
 	"reassign":        "reassign",
+	"harness-handoff": "harness-handoff",
 }
 
 var allowedMessageTypes = map[string]bool{
@@ -249,6 +253,8 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.handleGitStatus(w, r)
 		case "/api/git/diff":
 			a.handleGitDiff(w, r)
+		case "/api/artifacts/content":
+			a.handleArtifactContent(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -281,6 +287,8 @@ func (a *desktopApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleOpenWorkbench(w, r)
 	case "/api/triage":
 		a.handleTriage(w, r)
+	case "/api/executions/cancel":
+		a.handleCancelExecution(w, r)
 	case "/api/ccctl":
 		a.handleCcctl(w, r)
 	case "/api/stream/select":
@@ -1057,8 +1065,66 @@ func (a *desktopApp) handleTriage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported triage action")
 		return
 	}
-	if !validIDPattern.MatchString(in.ProjectID) || !validIDPattern.MatchString(in.TaskID) || strings.TrimSpace(in.IdempotencyKey) == "" {
-		writeError(w, http.StatusBadRequest, "project_id, task_id, and idempotency_key are required")
+	if !validIDPattern.MatchString(in.ProjectID) || !cc.ValidTaskID(in.TaskID) || strings.TrimSpace(in.IdempotencyKey) == "" || len(bytes.TrimSpace(in.Body)) == 0 {
+		writeError(w, http.StatusBadRequest, "project_id, task_id, idempotency_key, and body are required")
+		return
+	}
+	if in.Action == "harness-handoff" {
+		var hi cc.HarnessHandoffInput
+		dec := json.NewDecoder(bytes.NewReader(in.Body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&hi); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid harness-handoff payload")
+			return
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			writeError(w, http.StatusBadRequest, "unexpected trailing JSON in harness-handoff payload")
+			return
+		}
+		if hi.Version < 1 || !validIDPattern.MatchString(hi.TargetActor) || !validIDPattern.MatchString(hi.TargetAdapterID) || strings.TrimSpace(hi.Reason) == "" {
+			writeError(w, http.StatusBadRequest, "version, target_actor, target_adapter_id, and reason are required")
+			return
+		}
+		if strings.TrimSpace(hi.ContextText) != "" || len(hi.FileSnapshot) > 0 || hi.AgentClaimInObjective {
+			writeError(w, http.StatusBadRequest, "harness-handoff rejects context_text, file_snapshot, and agent_claim_in_objective")
+			return
+		}
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	secret, _ := a.resolveAuth(p)
+	path := fmt.Sprintf("/v1/projects/%s/tasks/%s/%s",
+		url.PathEscape(in.ProjectID), url.PathEscape(in.TaskID), suffix)
+	raw, status, err := a.callUpstreamRaw(r.Context(), p, http.MethodPost, path, in.Body, in.IdempotencyKey)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSensitivePatterns(err.Error(), secret))
+		return
+	}
+	clean := RedactSensitivePatterns(string(raw), secret)
+	if json.Valid([]byte(clean)) {
+		raw = []byte(clean)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleCancelExecution(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID      string `json:"project_id"`
+		TaskID         string `json:"task_id"`
+		ExecutionID    string `json:"execution_id"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := decodeStrictJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !validIDPattern.MatchString(in.ProjectID) || !cc.ValidTaskID(in.TaskID) || !validIDPattern.MatchString(in.ExecutionID) || strings.TrimSpace(in.IdempotencyKey) == "" {
+		writeError(w, http.StatusBadRequest, "project_id, task_id, execution_id, and idempotency_key are required")
 		return
 	}
 	p, err := a.currentProfile()
@@ -1066,16 +1132,96 @@ func (a *desktopApp) handleTriage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	path := fmt.Sprintf("/v1/projects/%s/tasks/%s/%s",
-		url.PathEscape(in.ProjectID), url.PathEscape(in.TaskID), suffix)
-	raw, status, err := a.callUpstreamRaw(r.Context(), p, http.MethodPost, path, in.Body, in.IdempotencyKey)
+	secret, _ := a.resolveAuth(p)
+	path := fmt.Sprintf("/v1/projects/%s/tasks/%s/executions/%s/cancel",
+		url.PathEscape(in.ProjectID), url.PathEscape(in.TaskID), url.PathEscape(in.ExecutionID))
+	raw, status, err := a.callUpstreamRaw(r.Context(), p, http.MethodPost, path, []byte("{}"), in.IdempotencyKey)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, RedactSensitivePatterns(err.Error(), secret))
 		return
+	}
+	if status == http.StatusNotFound && p.AuthMode == "session" {
+		writeError(w, http.StatusNotFound, "session 模式未开放执行控制路由（HostRoutes 排除 /executions），请改用 bearer 令牌或运行 ccctl execution-cancel")
+		return
+	}
+	clean := RedactSensitivePatterns(string(raw), secret)
+	if json.Valid([]byte(clean)) {
+		raw = []byte(clean)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+func (a *desktopApp) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if len(q["project"]) != 1 || len(q["task"]) != 1 || len(q["version"]) != 1 {
+		writeError(w, http.StatusBadRequest, "project, task, and version query parameters are required")
+		return
+	}
+	project := strings.TrimSpace(q.Get("project"))
+	task := strings.TrimSpace(q.Get("task"))
+	version, err := strconv.ParseInt(strings.TrimSpace(q.Get("version")), 10, 64)
+	if !validIDPattern.MatchString(project) || !cc.ValidTaskID(task) || err != nil || version < 1 || version > cc.MaxArtifactVersions {
+		writeError(w, http.StatusBadRequest, "invalid project, task, or artifact version")
+		return
+	}
+	p, err := a.currentProfile()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	secret, _ := a.resolveAuth(p)
+	path := fmt.Sprintf("/v1/projects/%s/tasks/%s/artifacts/%d/content",
+		url.PathEscape(project), url.PathEscape(task), version)
+	raw, status, err := a.callUpstream(r.Context(), p, http.MethodGet, path, nil, "")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, RedactSensitivePatterns(err.Error(), secret))
+		return
+	}
+	if status < 200 || status >= 300 {
+		clean := RedactSensitivePatterns(string(raw), secret)
+		if json.Valid([]byte(clean)) {
+			raw = []byte(clean)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+		return
+	}
+	var ac cc.ArtifactContent
+	if err := json.Unmarshal(raw, &ac); err != nil {
+		writeError(w, http.StatusBadGateway, "invalid artifact content response")
+		return
+	}
+	if !ac.Verified || ac.Version != version || ac.Size < 0 || ac.Size > cc.MaxArtifactContentBytes ||
+		int64(len(ac.Content)) != ac.Size || ac.ContentType != "application/octet-stream" {
+		writeError(w, http.StatusBadGateway, "artifact content verification metadata mismatch")
+		return
+	}
+	sum := sha256.Sum256(ac.Content)
+	if hex.EncodeToString(sum[:]) != ac.Hash {
+		writeError(w, http.StatusBadGateway, "artifact content SHA-256 verification failed")
+		return
+	}
+	isBinary := bytes.IndexByte(ac.Content, 0) >= 0 || !utf8.Valid(ac.Content)
+	cleanText := ""
+	if !isBinary {
+		cleanText = RedactSensitivePatterns(string(ac.Content), secret)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project_id":   project,
+		"task_id":      task,
+		"version":      ac.Version,
+		"hash":         ac.Hash,
+		"size":         ac.Size,
+		"content_type": ac.ContentType,
+		"created_at":   ac.CreatedAt,
+		"verified":     true,
+		"binary":       isBinary,
+		"truncated":    false,
+		"text":         cleanText,
+	})
 }
 
 func (a *desktopApp) handleCcctl(w http.ResponseWriter, r *http.Request) {

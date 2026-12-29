@@ -6,11 +6,11 @@
 - **Top IDE Bar**: Project switcher, active Git worktree/branch pill, `Ctrl+K` command palette, WebSocket `/stream` status badge, OS vault badge, workspace budget summary, pane mode toggles (`Chat` / `Split` / `Term`), split ratio presets (`50/50` · `65/35` · `35/65`), dark/light theme switch, connection profile modal, and validated link to the full Web workbench.
 - **Left Pane**: Read-only linked Git worktrees (`git worktree list --porcelain`), filterable DAG/agent tasks (`全部` / `运行` / `待审` / `告警`) with `+ 新建` modal, and cross-device attention pointers (`定位` / `Ack`).
 - **Center Dual-Mode Split Pane**:
-  - *Collaboration & Governance*: task header, `termination_unconfirmed` alert banner, three-tier fact trust pills (`Agent 自述` / `平台事件` / `客观验证`), inline governed action bar (`Verify`, `Approve`, `Reject`, `Take Control`, `Release`, `Retry`, `Cancel`), task-scoped group chat rooms (`# 任务群聊` / `# 项目大厅` / `全部动态`) with participant `@mention` roster, per-task `max_rounds` meter, private read cursors (`POST /api/chat/read`), reply-to (`causation_id`), and structured composer for all 7 message types (`/api/messages/send`). Chat messages stay strictly isolated from Agent execution context and never mutate task state, budget, permissions, or approvals.
-  - *Runtime Terminal Console*: tabs for `Executions & Logs`, `Live WS Stream` frames, and allowlisted in-process `ccctl` diagnostics (`ide-workspace`, `facts`, `attention`, `handoffs`, `matrix`, `policies`, `recovery`).
+  - *Collaboration & Governance*: task header, `termination_unconfirmed` alert banner (with jump button to the execution console), three-tier fact trust pills (`Agent 自述` / `平台事件` / `客观验证`), inline governed action bar (`Verify`, `Approve`, `Reject`, `Revision`, `Reassign`, `Handoff`, `Take Control`, `Release`, `Retry`, `Cancel`), `#transfer-modal` for human reassignment and objective-only cross-harness handoff (`control_lease_id` attached automatically when held), task-scoped group chat rooms (`# 任务群聊` / `# 项目大厅` / `全部动态`) with participant `@mention` roster, per-task `max_rounds` meter, private read cursors (`POST /api/chat/read`), reply-to (`causation_id`), and structured composer for all 7 message types (`/api/messages/send`). Chat messages stay strictly isolated from Agent execution context and never mutate task state, budget, permissions, or approvals.
+  - *Runtime Terminal Console*: tabs for `Executions & Logs` (with inline `停止执行` / `重新确认终止` wired to `POST /api/executions/cancel`, fresh idempotency key on re-confirmation after HTTP 200, and explicit `session`-mode `HostRoutes()` guidance), `Live WS Stream` frames, and allowlisted in-process `ccctl` diagnostics (`ide-workspace`, `facts`, `attention`, `handoffs`, `matrix`, `policies`, `recovery`).
 - **Right Pane**:
   - *Changes & Diff*: strictly read-only `git status --porcelain=v1 -z` parsed by `internal/commandcenter/gitdiagnostics`, `Working` / `Staged` toggle, unified diff viewer with line highlighting, automatic redaction of tokens/keys/PEM blocks, and protected-file lockout (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`, `id_rsa*`, `id_ed25519*`).
-  - *Deliverables*: immutable `ArtifactVersion` list with SHA-256 hashes.
+  - *Deliverables*: immutable `ArtifactVersion` list with SHA-256 hashes, verification/review badges, and read-only `预览正文` preview (`GET /api/artifacts/content`, host-verified SHA-256, binary detection, and secret redaction).
   - *Files*: read-only local directory metadata browser.
 
 ## Security & Architectural Boundaries
@@ -36,7 +36,7 @@ go run ./cmd/cc-desktop serve -listen 127.0.0.1:14002 -config-dir ~/.openagent-d
 ```bash
 # Runs all Go tests including TestDesktopJSContextIsolationAndRaceRegression,
 # which executes cmd/cc-desktop/desktop.test.mjs via Node (22 in CI).
-# The wrapper requires at least 16 passes, zero failures and zero skips.
+# The wrapper requires at least 20 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
 

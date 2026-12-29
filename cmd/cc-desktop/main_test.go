@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -878,7 +879,7 @@ func TestDesktopJSContextIsolationAndRaceRegression(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^# skipped ([0-9]+)$`).FindStringSubmatch(text); len(m) == 2 {
 		skipCount, _ = strconv.Atoi(m[1])
 	}
-	if passCount < 16 || failCount != 0 || skipCount != 0 {
+	if passCount < 20 || failCount != 0 || skipCount != 0 {
 		t.Fatalf("unexpected TAP summary (pass=%d fail=%d skip=%d):\n%s", passCount, failCount, skipCount, text)
 	}
 }
@@ -1433,5 +1434,426 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 	}
 	if refreshed.ProjectReadState != boot.ProjectReadState {
 		t.Fatalf("task read changed project cursor: before=%+v after=%+v", boot.ProjectReadState, refreshed.ProjectReadState)
+	}
+}
+
+func buildDesktopLoopbackHelper(t *testing.T, dir string) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "helper.go")
+	code := `package main
+import (
+	"fmt"
+	"os"
+	"time"
+)
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sleep" {
+		if len(os.Args) > 2 {
+			_ = os.WriteFile(os.Args[2], []byte("ready"), 0o600)
+		}
+		time.Sleep(15 * time.Second)
+		return
+	}
+	fmt.Println("ok")
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := "helper"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	out := filepath.Join(dir, name)
+	cmd := exec.Command("go", "build", "-o", out, src)
+	if outBytes, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build helper binary: %v\n%s", err, string(outBytes))
+	}
+	return out
+}
+
+func TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback(t *testing.T) {
+	ctx := context.Background()
+	store, err := cc.Open(filepath.Join(t.TempDir(), "ade-loop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	owner := cc.Principal{TenantID: "org-ade", ActorID: "owner-1", Kind: cc.Human}
+	mock1 := cc.Principal{TenantID: "org-ade", ActorID: "mock-1", Kind: cc.Mock}
+	mock2 := cc.Principal{TenantID: "org-ade", ActorID: "mock-2", Kind: cc.Mock}
+	org, err := store.CreateOrganization(ctx, owner, "ade-org", "ADE Loopback Org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.TenantID = org.ID
+	mock1.TenantID = org.ID
+	mock2.TenantID = org.ID
+
+	const projectID = "ade-proj"
+	if _, err := store.CreateProject(ctx, owner, "ade-p", projectID, "ADE Project"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{mock1.ActorID, mock2.ActorID} {
+		if _, err := store.CreateAgent(ctx, owner, "ade-ag-"+id, cc.DefaultWorkspace, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RegisterMock(ctx, owner, "ade-rm-"+id, projectID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	helperBin := buildDesktopLoopbackHelper(t, root)
+	for _, adpID := range []string{"adapter-1", "adapter-2"} {
+		if _, err := store.RegisterAdapter(ctx, owner, "ade-adp-"+adpID, cc.DefaultWorkspace, cc.NewAdapter{
+			ID:      adpID,
+			Kind:    cc.AdapterLocal,
+			Version: "test-1",
+			Capabilities: cc.AdapterCapabilities{
+				MaxConcurrency: 1,
+				FileSystem:     "workspace",
+			},
+			Local: &cc.LocalAdapterConfig{
+				Root:     root,
+				Programs: []string{helperBin},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CheckAdapterHealth(ctx, owner, "ade-hlth-"+adpID, cc.DefaultWorkspace, adpID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.BindAgentRuntime(ctx, owner, "ade-bind-m1", cc.DefaultWorkspace, mock1.ActorID, cc.BindAgentRuntimeInput{
+		ActiveAdapterID: "adapter-1", AllowedAdapters: []string{"adapter-1", "adapter-2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BindAgentRuntime(ctx, owner, "ade-bind-m2", cc.DefaultWorkspace, mock2.ActorID, cc.BindAgentRuntimeInput{
+		ActiveAdapterID: "adapter-1", AllowedAdapters: []string{"adapter-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const ownerSecret = "ccpat_synthetic_ade_owner_token_123456"
+	bearerAuth := func(r *http.Request) (cc.Principal, error) {
+		if r.Header.Get("Authorization") != "Bearer "+ownerSecret {
+			return cc.Principal{}, cc.ErrDenied
+		}
+		return owner, nil
+	}
+	bearerSrv := httptest.NewServer(cc.NewHTTPHandler(store, bearerAuth))
+	defer bearerSrv.Close()
+
+	sessionHandler, err := cc.NewHostHTTPHandler(store, func(r *http.Request) (cc.SessionIdentity, error) {
+		if r.Header.Get("Cookie") != "cc_session=ok" {
+			return cc.SessionIdentity{}, cc.ErrDenied
+		}
+		return cc.SessionIdentity{Provider: "desktop-test", Subject: "owner-1", AccountName: "owner-1"}, nil
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionSrv := httptest.NewServer(sessionHandler)
+	defer sessionSrv.Close()
+
+	makeApp := func(host, baseURL, authMode, credRef, secret string, client *http.Client) *desktopApp {
+		t.Helper()
+		app, err := newDesktopApp(host, t.TempDir(), true, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(app.Close)
+		if err := app.vault.Set(credRef, secret); err != nil {
+			t.Fatal(err)
+		}
+		app.activeProfile = &Profile{
+			ID: credRef, Label: credRef, BaseURL: baseURL, WorkspaceID: cc.DefaultWorkspace,
+			OrganizationID: org.ID, Origin: baseURL, AuthMode: authMode, CredentialRef: credRef,
+			DeviceID: credRef, DeviceLabel: credRef, DefaultProjectID: projectID,
+		}
+		return app
+	}
+	postDesktop := func(app *desktopApp, host, path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+path, bytes.NewReader(raw))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("X-CSRF-Token", app.csrf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		return w
+	}
+
+	deskHost := "127.0.0.1:19455"
+	app := makeApp(deskHost, bearerSrv.URL, "bearer", "ade-owner-cred", ownerSecret, bearerSrv.Client())
+	sessHost := "127.0.0.1:19456"
+	sessApp := makeApp(sessHost, sessionSrv.URL+"/api/command-center", "session", "ade-sess-cred", "cc_session=ok", sessionSrv.Client())
+
+	// Sub-check 1: Stop real running execution via POST /api/executions/cancel, replay, conflict, and session 404 hint.
+	execTask, err := store.CreateTask(ctx, owner, "ade-ct-exec", projectID, cc.NewTask{
+		ID: "exec-cancel-task", Title: "Exec cancel", Objective: "Cancel running exec", Acceptance: "cancelled", Budget: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execClaim, err := store.Claim(ctx, mock1, "ade-cl-exec", projectID, execTask.ID, cc.Claim{Version: execTask.Version, LeaseSeconds: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execRun, err := store.Start(ctx, mock1, "ade-st-exec", projectID, execTask.ID, cc.LeaseCommand{Version: execClaim.Version, LeaseID: execClaim.LeaseID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyFile := filepath.Join(t.TempDir(), "ready.txt")
+	execDone := make(chan struct{})
+	go func() {
+		defer close(execDone)
+		_, _ = store.Execute(ctx, mock1, "ade-run-sleep", projectID, execTask.ID, cc.ExecutionRequest{
+			Version: execRun.Version, LeaseID: execRun.LeaseID, AdapterID: "adapter-1",
+			Argv: []string{helperBin, "sleep", readyFile}, TimeoutSeconds: 30, MaxOutputBytes: 4096,
+		})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, statErr := os.Stat(readyFile); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("helper process did not signal ready in time")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	execs, err := store.Executions(ctx, owner, projectID, execTask.ID)
+	if err != nil || len(execs) != 1 || execs[0].State != cc.ExecutionRunning {
+		t.Fatalf("expected 1 running execution, got %+v err=%v", execs, err)
+	}
+	execID := execs[0].ID
+
+	wCancel := postDesktop(app, deskHost, "/api/executions/cancel", map[string]any{
+		"project_id": projectID, "task_id": execTask.ID, "execution_id": execID, "idempotency_key": "desk-cancel-1",
+	})
+	if wCancel.Code != http.StatusOK {
+		t.Fatalf("cancel execution failed: %d %s", wCancel.Code, wCancel.Body.String())
+	}
+	var cancelledExec cc.Execution
+	if err := json.Unmarshal(wCancel.Body.Bytes(), &cancelledExec); err != nil {
+		t.Fatal(err)
+	}
+	if cancelledExec.State != cc.ExecutionCancelled || cancelledExec.TerminationUnconfirmed {
+		t.Fatalf("expected confirmed cancelled execution, got %+v", cancelledExec)
+	}
+	<-execDone
+
+	wReplay := postDesktop(app, deskHost, "/api/executions/cancel", map[string]any{
+		"project_id": projectID, "task_id": execTask.ID, "execution_id": execID, "idempotency_key": "desk-cancel-1",
+	})
+	if wReplay.Code != http.StatusOK || strings.TrimSpace(wReplay.Body.String()) != strings.TrimSpace(wCancel.Body.String()) {
+		t.Fatalf("expected identical cancel replay, got %d %s (want %s)", wReplay.Code, wReplay.Body.String(), wCancel.Body.String())
+	}
+
+	// Reusing the same idempotency key on a different execution returns 409 conflict.
+	wConflict := postDesktop(app, deskHost, "/api/executions/cancel", map[string]any{
+		"project_id": projectID, "task_id": execTask.ID, "execution_id": "other-exec-id", "idempotency_key": "desk-cancel-1",
+	})
+	if wConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on cancel key conflict, got %d %s", wConflict.Code, wConflict.Body.String())
+	}
+
+	// Session mode excludes /executions in HostRoutes -> clear 404 guidance.
+	wSessCancel := postDesktop(sessApp, sessHost, "/api/executions/cancel", map[string]any{
+		"project_id": projectID, "task_id": execTask.ID, "execution_id": execID, "idempotency_key": "desk-sess-cancel",
+	})
+	if wSessCancel.Code != http.StatusNotFound || (!strings.Contains(wSessCancel.Body.String(), "bearer") && !strings.Contains(wSessCancel.Body.String(), "ccctl execution-cancel")) {
+		t.Fatalf("expected session 404 guidance, got %d %s", wSessCancel.Code, wSessCancel.Body.String())
+	}
+
+	// Sub-check 2: Artifact content read-only preview (redacted UTF-8, binary, 404).
+	textTask, err := store.CreateTask(ctx, owner, "ade-ct-text", projectID, cc.NewTask{
+		ID: "art-text-task", Title: "Artifact text", Objective: "Preview text artifact", Acceptance: "clean preview", Budget: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	textClaim, _ := store.Claim(ctx, mock1, "ade-cl-text", projectID, textTask.ID, cc.Claim{Version: textTask.Version, LeaseSeconds: 120})
+	textRun, _ := store.Start(ctx, mock1, "ade-st-text", projectID, textTask.ID, cc.LeaseCommand{Version: textClaim.Version, LeaseID: textClaim.LeaseID})
+	textBytes := []byte("report line\ntoken=ccpat_secret_in_artifact_998877\n")
+	textSum := sha256.Sum256(textBytes)
+	textHash := hex.EncodeToString(textSum[:])
+	textSubmitted, err := store.SubmitResult(ctx, mock1, "ade-sub-text", projectID, textTask.ID, cc.Result{
+		LeaseCommand: cc.LeaseCommand{Version: textRun.Version, LeaseID: textRun.LeaseID},
+		ArtifactHash: textHash, Evidence: "report ready", Usage: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AttachArtifactContent(ctx, mock1, "ade-att-text", projectID, textTask.ID, 1, cc.ArtifactContentUpload{Hash: textHash, Content: textBytes}); err != nil {
+		t.Fatal(err)
+	}
+
+	wPreview := httptest.NewRecorder()
+	app.ServeHTTP(wPreview, httptest.NewRequest(http.MethodGet, "http://"+deskHost+"/api/artifacts/content?project="+projectID+"&task="+textTask.ID+"&version=1", nil))
+	if wPreview.Code != http.StatusOK {
+		t.Fatalf("artifact preview failed: %d %s", wPreview.Code, wPreview.Body.String())
+	}
+	var preview struct {
+		ProjectID string `json:"project_id"`
+		TaskID    string `json:"task_id"`
+		Version   int64  `json:"version"`
+		Hash      string `json:"hash"`
+		Verified  bool   `json:"verified"`
+		Binary    bool   `json:"binary"`
+		Text      string `json:"text"`
+	}
+	if err := json.Unmarshal(wPreview.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.ProjectID != projectID || preview.TaskID != textTask.ID || preview.Version != 1 || preview.Hash != textHash || !preview.Verified || preview.Binary {
+		t.Fatalf("unexpected text artifact preview: %+v", preview)
+	}
+	if !strings.Contains(preview.Text, "[REDACTED]") || strings.Contains(preview.Text, "ccpat_secret_in_artifact_998877") {
+		t.Fatalf("expected redacted artifact text, got %q", preview.Text)
+	}
+
+	binTask, err := store.CreateTask(ctx, owner, "ade-ct-bin", projectID, cc.NewTask{
+		ID: "art-bin-task", Title: "Artifact binary", Objective: "Preview binary artifact", Acceptance: "binary flag", Budget: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binClaim, _ := store.Claim(ctx, mock1, "ade-cl-bin", projectID, binTask.ID, cc.Claim{Version: binTask.Version, LeaseSeconds: 120})
+	binRun, _ := store.Start(ctx, mock1, "ade-st-bin", projectID, binTask.ID, cc.LeaseCommand{Version: binClaim.Version, LeaseID: binClaim.LeaseID})
+	binBytes := []byte{0x00, 0x89, 0x50, 0x4e}
+	binSum := sha256.Sum256(binBytes)
+	binHash := hex.EncodeToString(binSum[:])
+	if _, err := store.SubmitResult(ctx, mock1, "ade-sub-bin", projectID, binTask.ID, cc.Result{
+		LeaseCommand: cc.LeaseCommand{Version: binRun.Version, LeaseID: binRun.LeaseID},
+		ArtifactHash: binHash, Evidence: "binary ready", Usage: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AttachArtifactContent(ctx, mock1, "ade-att-bin", projectID, binTask.ID, 1, cc.ArtifactContentUpload{Hash: binHash, Content: binBytes}); err != nil {
+		t.Fatal(err)
+	}
+	wBin := httptest.NewRecorder()
+	app.ServeHTTP(wBin, httptest.NewRequest(http.MethodGet, "http://"+deskHost+"/api/artifacts/content?project="+projectID+"&task="+binTask.ID+"&version=1", nil))
+	if wBin.Code != http.StatusOK {
+		t.Fatalf("binary preview failed: %d %s", wBin.Code, wBin.Body.String())
+	}
+	var binPreview struct {
+		Verified bool   `json:"verified"`
+		Binary   bool   `json:"binary"`
+		Text     string `json:"text"`
+	}
+	if err := json.Unmarshal(wBin.Body.Bytes(), &binPreview); err != nil {
+		t.Fatal(err)
+	}
+	if !binPreview.Verified || !binPreview.Binary || binPreview.Text != "" {
+		t.Fatalf("unexpected binary preview: %+v", binPreview)
+	}
+
+	wMiss := httptest.NewRecorder()
+	app.ServeHTTP(wMiss, httptest.NewRequest(http.MethodGet, "http://"+deskHost+"/api/artifacts/content?project="+projectID+"&task="+textTask.ID+"&version=2", nil))
+	if wMiss.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing artifact content, got %d %s", wMiss.Code, wMiss.Body.String())
+	}
+
+	// Sub-check 3: Review reject -> Revision -> bootstrap succeeds with cleared hash.
+	wReject := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "review", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-rej-1",
+		"body": map[string]any{"version": textSubmitted.Version, "artifact_version": 1, "artifact_hash": textHash, "approve": false, "reason": "needs revision"},
+	})
+	if wReject.Code != http.StatusOK {
+		t.Fatalf("review reject failed: %d %s", wReject.Code, wReject.Body.String())
+	}
+	var rejected cc.Task
+	if err := json.Unmarshal(wReject.Body.Bytes(), &rejected); err != nil {
+		t.Fatal(err)
+	}
+	wRev := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "revision", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-rev-1",
+		"body": map[string]any{"version": rejected.Version, "reason": "fix token"},
+	})
+	if wRev.Code != http.StatusOK {
+		t.Fatalf("revision failed: %d %s", wRev.Code, wRev.Body.String())
+	}
+	var revised cc.Task
+	if err := json.Unmarshal(wRev.Body.Bytes(), &revised); err != nil {
+		t.Fatal(err)
+	}
+	if revised.State != cc.Ready || revised.ArtifactVersion != 1 || revised.ArtifactHash != "" {
+		t.Fatalf("unexpected revised task: %+v", revised)
+	}
+	wBoot := httptest.NewRecorder()
+	app.ServeHTTP(wBoot, httptest.NewRequest(http.MethodGet, "http://"+deskHost+"/api/ade/bootstrap?project="+projectID+"&task="+textTask.ID, nil))
+	if wBoot.Code != http.StatusOK {
+		t.Fatalf("bootstrap after revision failed: %d %s", wBoot.Code, wBoot.Body.String())
+	}
+
+	// Sub-check 4: Reassign & objective-only HarnessHandoff (reject context_text, clear control lease).
+	wReassign := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "reassign", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-reassign-1",
+		"body": map[string]any{"version": revised.Version, "target_actor": mock2.ActorID, "reason": "rebalance"},
+	})
+	if wReassign.Code != http.StatusOK {
+		t.Fatalf("reassign failed: %d %s", wReassign.Code, wReassign.Body.String())
+	}
+	var reassigned cc.Task
+	if err := json.Unmarshal(wReassign.Body.Bytes(), &reassigned); err != nil {
+		t.Fatal(err)
+	}
+	if reassigned.AssignedClaimant != mock2.ActorID {
+		t.Fatalf("expected assigned_claimant=%s, got %+v", mock2.ActorID, reassigned)
+	}
+
+	wBadHandoff := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "harness-handoff", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-hoff-bad",
+		"body": map[string]any{
+			"version": reassigned.Version, "target_actor": mock1.ActorID, "target_adapter_id": "adapter-2",
+			"reason": "leak test", "context_text": "leak",
+		},
+	})
+	if wBadHandoff.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting context_text in harness-handoff, got %d %s", wBadHandoff.Code, wBadHandoff.Body.String())
+	}
+
+	reassignedClaim, err := store.Claim(ctx, mock2, "ade-cl-m2", projectID, textTask.ID, cc.Claim{Version: reassigned.Version, LeaseSeconds: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reassignedRun, err := store.Start(ctx, mock2, "ade-st-m2", projectID, textTask.ID, cc.LeaseCommand{Version: reassignedClaim.Version, LeaseID: reassignedClaim.LeaseID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wTake := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "take-control", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-take-1",
+		"body": map[string]any{"version": reassignedRun.Version, "reason": "handoff prep"},
+	})
+	if wTake.Code != http.StatusOK {
+		t.Fatalf("take-control failed: %d %s", wTake.Code, wTake.Body.String())
+	}
+	var held cc.Task
+	if err := json.Unmarshal(wTake.Body.Bytes(), &held); err != nil {
+		t.Fatal(err)
+	}
+	wHandoff := postDesktop(app, deskHost, "/api/triage", map[string]any{
+		"action": "harness-handoff", "project_id": projectID, "task_id": textTask.ID, "idempotency_key": "ade-hoff-1",
+		"body": map[string]any{
+			"version": held.Version, "target_actor": mock1.ActorID, "target_adapter_id": "adapter-2",
+			"control_lease_id": held.ControlLeaseID, "reason": "switch runtime",
+		},
+	})
+	if wHandoff.Code != http.StatusOK {
+		t.Fatalf("harness-handoff failed: %d %s", wHandoff.Code, wHandoff.Body.String())
+	}
+	var hoff cc.HarnessHandoffRecord
+	if err := json.Unmarshal(wHandoff.Body.Bytes(), &hoff); err != nil {
+		t.Fatal(err)
+	}
+	if !hoff.ControlLeaseCleared || hoff.ToActor != mock1.ActorID || hoff.ToAdapterID != "adapter-2" {
+		t.Fatalf("unexpected handoff record: %+v", hoff)
 	}
 }
