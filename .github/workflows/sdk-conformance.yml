@@ -85,7 +85,19 @@ jobs:
           go test ./sdk/conformance/runner -tags skipCi -count=1 -timeout 2m
           go run ./sdk/conformance/runner
       - name: Verify surface clients and desktop host against isolated loopback handlers
+        shell: bash
         run: |
+          set -euo pipefail
+          browser="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [[ -z "$browser" || ! -x "$browser" ]]; then
+            echo '::error::Desktop rendered accessibility verification requires an installed Chromium-family browser.'
+            exit 1
+          fi
+          "$browser" --version
+          export CHROME_PATH="$browser"
+          node --test web/tests/command-center-browser-evidence.test.mjs
           go test ./clients/conformance -tags skipCi -count=1 -timeout 2m
           go test ./clients/conformance -count=1 -timeout 2m
-          go test ./cmd/cc-desktop -count=1 -timeout 2m
+          go test ./cmd/cc-desktop -tags skipCi -count=1 -timeout 2m
+          go test -json ./cmd/cc-desktop -count=1 -v -timeout 3m | tee "$RUNNER_TEMP/cc-desktop-evidence.jsonl"
+          node web/scripts/check-desktop-browser-evidence.mjs "$RUNNER_TEMP/cc-desktop-evidence.jsonl"

@@ -209,13 +209,13 @@ func TestDesktopWorkbenchRenderedAndAccessibilityInBrowser(t *testing.T) {
 		}
 	})
 
-	run := func(actions ...chromedp.Action) {
+	run := func(t *testing.T, actions ...chromedp.Action) {
 		t.Helper()
 		if err := chromedp.Run(tabCtx, actions...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wait := func(expr string) {
+	wait := func(t *testing.T, expr string) {
 		t.Helper()
 		var ok bool
 		if err := chromedp.Run(tabCtx, chromedp.Poll(expr, &ok, chromedp.WithPollingTimeout(12*time.Second))); err != nil {
@@ -224,19 +224,19 @@ func TestDesktopWorkbenchRenderedAndAccessibilityInBrowser(t *testing.T) {
 			t.Fatalf("condition %s failed: %v (active-task-title=%q)", expr, err, title)
 		}
 	}
-	check := func(expr string) {
+	check := func(t *testing.T, expr string) {
 		t.Helper()
 		var ok bool
-		run(chromedp.Evaluate(expr, &ok))
+		run(t, chromedp.Evaluate(expr, &ok))
 		if !ok {
 			t.Fatalf("rendered assertion failed: %s", expr)
 		}
 	}
 
 	// Desktop 3-pane viewport: 1440x900
-	run(chromedp.EmulateViewport(1440, 900))
-	run(emulation.SetFocusEmulationEnabled(true))
-	run(chromedp.ActionFunc(func(ctx context.Context) error {
+	run(t, chromedp.EmulateViewport(1440, 900))
+	run(t, emulation.SetFocusEmulationEnabled(true))
+	run(t, chromedp.ActionFunc(func(ctx context.Context) error {
 		_, _, errorText, err := page.Navigate(targetURL).Do(ctx)
 		if err != nil {
 			return err
@@ -247,112 +247,119 @@ func TestDesktopWorkbenchRenderedAndAccessibilityInBrowser(t *testing.T) {
 		return nil
 	}))
 
-	wait(`document.getElementById("active-task-title")?.textContent.includes("a-2") && document.getElementById("governance-bar")?.getAttribute("data-context-state") === "ready"`)
+	wait(t, `document.getElementById("active-task-title")?.textContent.includes("a-2") && document.getElementById("governance-bar")?.getAttribute("data-context-state") === "ready"`)
 
-	// Zero horizontal overflow & side-by-side 3-pane geometry.
-	check(`document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`)
-	check(`(() => {
-		const l = document.getElementById("pane-left").getBoundingClientRect();
-		const c = document.getElementById("pane-center").getBoundingClientRect();
-		const r = document.getElementById("pane-right").getBoundingClientRect();
-		return l.width >= 250 && c.width >= 400 && r.width >= 350 && l.right <= c.left + 2 && c.right <= r.left + 2;
-	})()`)
+	// Zero horizontal overflow, side-by-side 3-pane geometry, landmarks, live regions, single h1, zero inline styles, and 100% accessible names.
+	t.Run("three_pane_landmarks_and_accessible_names", func(t *testing.T) {
+		check(t, `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`)
+		check(t, `(() => {
+			const l = document.getElementById("pane-left").getBoundingClientRect();
+			const c = document.getElementById("pane-center").getBoundingClientRect();
+			const r = document.getElementById("pane-right").getBoundingClientRect();
+			return l.width >= 250 && c.width >= 400 && r.width >= 350 && l.right <= c.left + 2 && c.right <= r.left + 2;
+		})()`)
+		check(t, `Boolean(document.querySelector("header") && document.querySelector("main#pane-center") && document.querySelector("aside#pane-left") && document.querySelector("aside#pane-right") && document.querySelector("footer") && document.querySelector("a.skip-link") && document.querySelectorAll("h1").length === 1 && document.querySelector('[role="status"][aria-live="polite"]') && document.querySelector('[role="log"][aria-live="polite"]'))`)
+		check(t, `document.querySelectorAll("[style]").length === 0`)
+		check(t, `(() => {
+			const controls = Array.from(document.querySelectorAll("button, input, select, textarea")).filter((el) => !el.hidden && el.getClientRects().length > 0);
+			return controls.length > 0 && controls.every((el) => {
+				if (el.getAttribute("aria-label")?.trim()) return true;
+				const labelledBy = el.getAttribute("aria-labelledby")?.trim();
+				if (labelledBy && labelledBy.split(/\s+/).some((id) => document.getElementById(id)?.textContent?.trim())) return true;
+				if (el.id && document.querySelector('label[for="' + el.id + '"]')?.textContent?.trim()) return true;
+				if (el.closest("label")?.textContent?.trim()) return true;
+				if ((el.tagName === "BUTTON") && el.textContent?.trim()) return true;
+				return false;
+			});
+		})()`)
+	})
 
-	// Landmarks, live regions, single h1, zero inline styles, and 100% accessible names.
-	check(`Boolean(document.querySelector("header") && document.querySelector("main#pane-center") && document.querySelector("aside#pane-left") && document.querySelector("aside#pane-right") && document.querySelector("footer") && document.querySelector("a.skip-link") && document.querySelectorAll("h1").length === 1 && document.querySelector('[role="status"][aria-live="polite"]') && document.querySelector('[role="log"][aria-live="polite"]'))`)
-	check(`document.querySelectorAll("[style]").length === 0`)
-	check(`(() => {
-		const controls = Array.from(document.querySelectorAll("button, input, select, textarea")).filter((el) => !el.hidden && el.getClientRects().length > 0);
-		return controls.length > 0 && controls.every((el) => {
-			if (el.getAttribute("aria-label")?.trim()) return true;
-			const labelledBy = el.getAttribute("aria-labelledby")?.trim();
-			if (labelledBy && labelledBy.split(/\s+/).some((id) => document.getElementById(id)?.textContent?.trim())) return true;
-			if (el.id && document.querySelector('label[for="' + el.id + '"]')?.textContent?.trim()) return true;
-			if (el.closest("label")?.textContent?.trim()) return true;
-			if ((el.tagName === "BUTTON") && el.textContent?.trim()) return true;
-			return false;
-		});
-	})()`)
+	// Skip-link becomes visible with focus outline on real keyboard Tab, Enter focuses #pane-center, and Ctrl+B toggles left pane.
+	t.Run("skip_link_and_pane_toggle_shortcuts", func(t *testing.T) {
+		var blurred bool
+		run(t, chromedp.Evaluate(`(() => { document.activeElement?.blur?.(); return true; })()`, &blurred))
+		run(t, chromedp.KeyEvent(kb.Tab))
+		wait(t, `document.activeElement === document.querySelector("a.skip-link")`)
+		check(t, `(() => {
+			const s = document.querySelector("a.skip-link");
+			const rect = s.getBoundingClientRect();
+			const cs = getComputedStyle(s);
+			return rect.top >= 0 && rect.height >= 20 && cs.outlineStyle !== "none";
+		})()`)
+		run(t, chromedp.KeyEvent(kb.Enter))
+		wait(t, `document.activeElement?.id === "pane-center"`)
 
-	// Skip-link becomes visible with focus outline on real keyboard Tab, and Enter focuses #pane-center.
-	var blurred bool
-	run(chromedp.Evaluate(`(() => { document.activeElement?.blur?.(); return true; })()`, &blurred))
-	run(chromedp.KeyEvent(kb.Tab))
-	wait(`document.activeElement === document.querySelector("a.skip-link")`)
-	check(`(() => {
-		const s = document.querySelector("a.skip-link");
-		const rect = s.getBoundingClientRect();
-		const cs = getComputedStyle(s);
-		return rect.top >= 0 && rect.height >= 20 && cs.outlineStyle !== "none";
-	})()`)
-	run(chromedp.KeyEvent(kb.Enter))
-	wait(`document.activeElement?.id === "pane-center"`)
-
-	// Real keyboard Ctrl+B collapses and re-expands left pane with aria-expanded sync.
-	run(dispatchCtrlKey("b", "KeyB", 66))
-	wait(`document.getElementById("toggle-left-btn").getAttribute("aria-expanded") === "false"`)
-	check(`document.getElementById("pane-left").getBoundingClientRect().width === 0`)
-	run(dispatchCtrlKey("b", "KeyB", 66))
-	wait(`document.getElementById("toggle-left-btn").getAttribute("aria-expanded") === "true"`)
-	check(`document.getElementById("pane-left").getBoundingClientRect().width >= 250`)
+		run(t, dispatchCtrlKey("b", "KeyB", 66))
+		wait(t, `document.getElementById("toggle-left-btn").getAttribute("aria-expanded") === "false"`)
+		check(t, `document.getElementById("pane-left").getBoundingClientRect().width === 0`)
+		run(t, dispatchCtrlKey("b", "KeyB", 66))
+		wait(t, `document.getElementById("toggle-left-btn").getAttribute("aria-expanded") === "true"`)
+		check(t, `document.getElementById("pane-left").getBoundingClientRect().width >= 250`)
+	})
 
 	// Center mode toggles (Chat / Term / Split) and split ratio presets change real geometry.
-	run(chromedp.Click(`[data-center-set="chat"]`, chromedp.ByQuery))
-	check(`document.querySelector('[data-center-set="chat"]').getAttribute("aria-pressed") === "true" && document.getElementById("center-console-pane").getBoundingClientRect().height === 0`)
-	run(chromedp.Click(`[data-center-set="console"]`, chromedp.ByQuery))
-	check(`document.querySelector('[data-center-set="console"]').getAttribute("aria-pressed") === "true" && document.getElementById("center-chat-pane").getBoundingClientRect().height === 0`)
-	run(chromedp.Click(`[data-center-set="split"]`, chromedp.ByQuery))
-	var ratio50, ratio65 float64
-	run(chromedp.Evaluate(`document.getElementById("center-chat-pane").getBoundingClientRect().height / Math.max(1, document.getElementById("center-console-pane").getBoundingClientRect().height)`, &ratio50))
-	run(chromedp.Click(`#cycle-split-btn`, chromedp.ByQuery))
-	run(chromedp.Evaluate(`document.getElementById("center-chat-pane").getBoundingClientRect().height / Math.max(1, document.getElementById("center-console-pane").getBoundingClientRect().height)`, &ratio65))
-	if ratio65 <= ratio50+0.3 {
-		t.Fatalf("expected 65/35 split ratio (%.2f) to exceed 50/50 ratio (%.2f)", ratio65, ratio50)
-	}
+	t.Run("center_modes_and_split_ratios", func(t *testing.T) {
+		run(t, chromedp.Click(`[data-center-set="chat"]`, chromedp.ByQuery))
+		check(t, `document.querySelector('[data-center-set="chat"]').getAttribute("aria-pressed") === "true" && document.getElementById("center-console-pane").getBoundingClientRect().height === 0`)
+		run(t, chromedp.Click(`[data-center-set="console"]`, chromedp.ByQuery))
+		check(t, `document.querySelector('[data-center-set="console"]').getAttribute("aria-pressed") === "true" && document.getElementById("center-chat-pane").getBoundingClientRect().height === 0`)
+		run(t, chromedp.Click(`[data-center-set="split"]`, chromedp.ByQuery))
+		var ratio50, ratio65 float64
+		run(t, chromedp.Evaluate(`document.getElementById("center-chat-pane").getBoundingClientRect().height / Math.max(1, document.getElementById("center-console-pane").getBoundingClientRect().height)`, &ratio50))
+		run(t, chromedp.Click(`#cycle-split-btn`, chromedp.ByQuery))
+		run(t, chromedp.Evaluate(`document.getElementById("center-chat-pane").getBoundingClientRect().height / Math.max(1, document.getElementById("center-console-pane").getBoundingClientRect().height)`, &ratio65))
+		if ratio65 <= ratio50+0.3 {
+			t.Fatalf("expected 65/35 split ratio (%.2f) to exceed 50/50 ratio (%.2f)", ratio65, ratio50)
+		}
+	})
 
-	// WAI-ARIA right tablist keyboard ArrowRight -> Deliverables + verified SHA-256 artifact preview.
-	run(chromedp.Focus(`#right-tab-diff`, chromedp.ByQuery))
-	run(chromedp.KeyEvent(kb.ArrowRight))
-	wait(`document.activeElement?.id === "right-tab-artifacts" && document.getElementById("right-tab-artifacts").getAttribute("aria-selected") === "true" && !document.getElementById("right-artifacts-panel").hidden`)
-	run(chromedp.Click(`[data-preview-artifact="1"]`, chromedp.ByQuery))
-	wait(`document.getElementById("artifact-viewer")?.textContent.includes("verified desktop browser preview")`)
+	// WAI-ARIA right tablist keyboard ArrowRight -> Deliverables + verified SHA-256 artifact preview, and console tablist End -> ccctl.
+	t.Run("aria_tabs_and_verified_artifact_preview", func(t *testing.T) {
+		run(t, chromedp.Focus(`#right-tab-diff`, chromedp.ByQuery))
+		run(t, chromedp.KeyEvent(kb.ArrowRight))
+		wait(t, `document.activeElement?.id === "right-tab-artifacts" && document.getElementById("right-tab-artifacts").getAttribute("aria-selected") === "true" && !document.getElementById("right-artifacts-panel").hidden`)
+		run(t, chromedp.Click(`[data-preview-artifact="1"]`, chromedp.ByQuery))
+		wait(t, `document.getElementById("artifact-viewer")?.textContent.includes("verified desktop browser preview")`)
 
-	// WAI-ARIA console tablist keyboard End -> ccctl Terminal.
-	run(chromedp.Focus(`#console-tab-executions`, chromedp.ByQuery))
-	run(chromedp.KeyEvent(kb.End))
-	wait(`document.activeElement?.id === "console-tab-ccctl" && !document.getElementById("console-ccctl").hidden`)
+		run(t, chromedp.Focus(`#console-tab-executions`, chromedp.ByQuery))
+		run(t, chromedp.KeyEvent(kb.End))
+		wait(t, `document.activeElement?.id === "console-tab-ccctl" && !document.getElementById("console-ccctl").hidden`)
+	})
 
-	// Task modal initial focus, cyclic Tab trap, and Escape focus restoration.
-	run(chromedp.Focus(`#new-task-btn`, chromedp.ByQuery))
-	run(chromedp.Click(`#new-task-btn`, chromedp.ByQuery))
-	wait(`!document.getElementById("task-modal").hidden && document.getElementById("task-modal").contains(document.activeElement)`)
-	var focusCount int
-	run(chromedp.Evaluate(`Array.from(document.querySelectorAll('#task-modal button, #task-modal input, #task-modal select, #task-modal textarea')).filter(e => !e.disabled && !e.hidden && e.getClientRects().length > 0).length`, &focusCount))
-	if focusCount < 4 {
-		t.Fatalf("expected >= 4 focusable controls inside #task-modal, got %d", focusCount)
-	}
-	for i := 0; i < focusCount+2; i++ {
-		run(chromedp.KeyEvent(kb.Tab))
-		check(`document.getElementById("task-modal").contains(document.activeElement)`)
-	}
-	run(chromedp.KeyEvent(kb.Escape))
-	wait(`document.getElementById("task-modal").hidden && document.activeElement?.id === "new-task-btn"`)
+	// Task modal initial focus, cyclic Tab trap, Escape focus restoration, and Ctrl+K command palette.
+	t.Run("modal_focus_trap_and_escape_restore", func(t *testing.T) {
+		run(t, chromedp.Focus(`#new-task-btn`, chromedp.ByQuery))
+		run(t, chromedp.Click(`#new-task-btn`, chromedp.ByQuery))
+		wait(t, `!document.getElementById("task-modal").hidden && document.getElementById("task-modal").contains(document.activeElement)`)
+		var focusCount int
+		run(t, chromedp.Evaluate(`Array.from(document.querySelectorAll('#task-modal button, #task-modal input, #task-modal select, #task-modal textarea')).filter(e => !e.disabled && !e.hidden && e.getClientRects().length > 0).length`, &focusCount))
+		if focusCount < 4 {
+			t.Fatalf("expected >= 4 focusable controls inside #task-modal, got %d", focusCount)
+		}
+		for i := 0; i < focusCount+2; i++ {
+			run(t, chromedp.KeyEvent(kb.Tab))
+			check(t, `document.getElementById("task-modal").contains(document.activeElement)`)
+		}
+		run(t, chromedp.KeyEvent(kb.Escape))
+		wait(t, `document.getElementById("task-modal").hidden && document.activeElement?.id === "new-task-btn"`)
 
-	// Ctrl+K opens command palette focused on #cmdk-input; Escape restores focus.
-	run(dispatchCtrlKey("k", "KeyK", 75))
-	wait(`!document.getElementById("cmdk-modal").hidden && document.activeElement?.id === "cmdk-input"`)
-	run(chromedp.KeyEvent(kb.Escape))
-	wait(`document.getElementById("cmdk-modal").hidden && document.activeElement?.id === "new-task-btn"`)
+		run(t, dispatchCtrlKey("k", "KeyK", 75))
+		wait(t, `!document.getElementById("cmdk-modal").hidden && document.activeElement?.id === "cmdk-input"`)
+		run(t, chromedp.KeyEvent(kb.Escape))
+		wait(t, `document.getElementById("cmdk-modal").hidden && document.activeElement?.id === "new-task-btn"`)
+	})
 
 	// Responsive <=960px single-column vertical stacking viewport: 900x800.
-	run(chromedp.EmulateViewport(900, 800))
-	check(`document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`)
-	check(`(() => {
-		const l = document.getElementById("pane-left").getBoundingClientRect();
-		const c = document.getElementById("pane-center").getBoundingClientRect();
-		const r = document.getElementById("pane-right").getBoundingClientRect();
-		return l.bottom <= c.top + 2 && c.bottom <= r.top + 2;
-	})()`)
+	t.Run("responsive_900px_vertical_stack", func(t *testing.T) {
+		run(t, chromedp.EmulateViewport(900, 800))
+		check(t, `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`)
+		check(t, `(() => {
+			const l = document.getElementById("pane-left").getBoundingClientRect();
+			const c = document.getElementById("pane-center").getBoundingClientRect();
+			const r = document.getElementById("pane-right").getBoundingClientRect();
+			return l.bottom <= c.top + 2 && c.bottom <= r.top + 2;
+		})()`)
+	})
 
 	errMu.Lock()
 	defer errMu.Unlock()

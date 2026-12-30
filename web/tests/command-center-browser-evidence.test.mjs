@@ -387,7 +387,7 @@ test("SDK CI runs both language clients against the isolated Go loopback fixture
   assert.match(go, /^      - uses: actions\/setup-node@v4\n        with:\n          node-version: 22$/m);
   assert.match(go, /^      - uses: actions\/setup-python@v5\n        with:\n          python-version: "3\.12"$/m);
   assert.match(go, /^      - name: Verify both client SDKs against isolated loopback handlers\n        run: \|\n          go test \.\/sdk\/conformance\/runner -tags skipCi -count=1 -timeout 2m\n          go run \.\/sdk\/conformance\/runner$/m);
-  assert.match(go, /^      - name: Verify surface clients and desktop host against isolated loopback handlers\n        run: \|\n          go test \.\/clients\/conformance -tags skipCi -count=1 -timeout 2m\n          go test \.\/clients\/conformance -count=1 -timeout 2m\n          go test \.\/cmd\/cc-desktop -count=1 -timeout 2m$/m);
+  assert.match(go, /^      - name: Verify surface clients and desktop host against isolated loopback handlers\n        shell: bash\n        run: \|\n          set -euo pipefail\n          browser="\$\(command -v google-chrome \|\| command -v google-chrome-stable \|\| command -v chromium \|\| command -v chromium-browser \|\| true\)"\n          if \[\[ -z "\$browser" \|\| ! -x "\$browser" \]\]; then\n            echo '::error::Desktop rendered accessibility verification requires an installed Chromium-family browser\.'\n            exit 1\n          fi\n          "\$browser" --version\n          export CHROME_PATH="\$browser"\n          node --test web\/tests\/command-center-browser-evidence\.test\.mjs\n          go test \.\/clients\/conformance -tags skipCi -count=1 -timeout 2m\n          go test \.\/clients\/conformance -count=1 -timeout 2m\n          go test \.\/cmd\/cc-desktop -tags skipCi -count=1 -timeout 2m\n          go test -json \.\/cmd\/cc-desktop -count=1 -v -timeout 3m \| tee "\$RUNNER_TEMP\/cc-desktop-evidence\.jsonl"\n          node web\/scripts\/check-desktop-browser-evidence\.mjs "\$RUNNER_TEMP\/cc-desktop-evidence\.jsonl"$/m);
   const ts = ciJobBlock(readCIWorkflow("sdk-conformance.yml"), "typescript");
   assert.match(ts, /^      - name: Run shared, desktop and mobile surface client tests and type check\n        run: \|\n          for dir in clients\/shared clients\/desktop clients\/mobile; do\n            npm --prefix "\$dir" test\n            npx --yes --package typescript@5\.7\.2 -c "npm --prefix \$dir run typecheck"\n          done$/m);
   assert.doesNotMatch(go, /continue-on-error:|if: false/);
@@ -741,4 +741,106 @@ test("runner log projection separates both sequential linux isolation streams an
   assert.deepEqual(verify(isoProj, osuserProj).tests, [...linuxIsolationTests, ...linuxOSUserTests]);
   assert.doesNotMatch(isoProj + osuserProj, /SYNTHETIC_CREDENTIAL|"Output"/);
   assert.throws(() => project(runnerLog(linuxSuiteEvents(linuxIsolationTests)), "linux-isolation"), /runner log/i);
+});
+
+const desktopPkg = "github.com/the-open-agent/openagent/cmd/cc-desktop";
+const desktopBrowserParent = "TestDesktopWorkbenchRenderedAndAccessibilityInBrowser";
+const desktopBrowserSubtests = [
+  "three_pane_landmarks_and_accessible_names",
+  "skip_link_and_pane_toggle_shortcuts",
+  "center_modes_and_split_ratios",
+  "aria_tabs_and_verified_artifact_preview",
+  "modal_focus_trap_and_escape_restore",
+  "responsive_900px_vertical_stack",
+];
+const desktopRequiredTopLevel = [
+  "TestDesktopCompanionEndToEndAgainstCommandCenterLoopback",
+  "TestDesktopExecutionCancelArtifactPreviewRevisionAndHandoffLoopback",
+  "TestDesktopMultiProfileSwitchCredentialIsolationAndDeviceRevocation",
+  "TestCrossPlatformKeyringAdaptersAndFallback",
+  "TestDesktopSingleInstanceReuseDeepLinkAndShutdown",
+  "TestDesktopInstallUninstallAndReproducibleReleasePackaging",
+  "TestDesktopJSContextIsolationAndRaceRegression",
+];
+const desktopEvent = (Action, Test) => ({Action, Package: desktopPkg, ...(Test ? {Test} : {})});
+const loadDesktopBrowserVerifier = async () => (await import("../scripts/check-desktop-browser-evidence.mjs")).verifyDesktopBrowserEvidence;
+
+function successfulDesktopEvents() {
+  return [
+    {Action: "build-output", ImportPath: "example.invalid/dependency"},
+    desktopEvent("start"),
+    desktopEvent("run", desktopBrowserParent),
+    ...desktopBrowserSubtests.flatMap((name) => {
+      const child = `${desktopBrowserParent}/${name}`;
+      return [desktopEvent("run", child), desktopEvent("output", child), desktopEvent("pass", child)];
+    }),
+    desktopEvent("pass", desktopBrowserParent),
+    ...desktopRequiredTopLevel.flatMap((name) => [desktopEvent("run", name), desktopEvent("pass", name)]),
+    desktopEvent("run", "TestDesktopExtraHelper"),
+    desktopEvent("pass", "TestDesktopExtraHelper"),
+    desktopEvent("pass"),
+  ];
+}
+
+test("desktop browser evidence requires zero skips, all 6 browser subtests, and required desktop host tests", async () => {
+  const verify = await loadDesktopBrowserVerifier();
+  const report = verify(log(successfulDesktopEvents()));
+  assert.equal(report.package, desktopPkg);
+  assert.equal(report.test, desktopBrowserParent);
+  assert.deepEqual(report.subtests, desktopBrowserSubtests);
+  assert.equal(report.required_passed, 1 + desktopBrowserSubtests.length + desktopRequiredTopLevel.length);
+  assert.equal(report.passed, report.required_passed + 1);
+});
+
+test("desktop browser evidence fails closed on missing tests, any skip, failures, and malformed streams", async () => {
+  const verify = await loadDesktopBrowserVerifier();
+  const base = successfulDesktopEvents();
+  const missingSubtest = base.filter((e) => e.Test !== `${desktopBrowserParent}/modal_focus_trap_and_escape_restore`);
+  assert.throws(() => verify(log(missingSubtest)), /modal_focus_trap_and_escape_restore/);
+
+  const missingHost = base.filter((e) => e.Test !== "TestDesktopJSContextIsolationAndRaceRegression");
+  assert.throws(() => verify(log(missingHost)), /TestDesktopJSContextIsolationAndRaceRegression/);
+
+  const skippedParent = base.map((e) => e.Test === desktopBrowserParent && e.Action === "pass" ? {...e, Action: "skip"} : e);
+  assert.throws(() => verify(log(skippedParent)), /skip/);
+
+  const skippedSubtest = base.map((e) => e.Test === `${desktopBrowserParent}/responsive_900px_vertical_stack` && e.Action === "pass" ? {...e, Action: "skip"} : e);
+  assert.throws(() => verify(log(skippedSubtest)), /skip/);
+
+  const skippedExtra = base.map((e) => e.Test === "TestDesktopExtraHelper" && e.Action === "pass" ? {...e, Action: "skip"} : e);
+  assert.throws(() => verify(log(skippedExtra)), /skip/);
+
+  const failedHost = base.map((e) => e.Test === "TestCrossPlatformKeyringAdaptersAndFallback" && e.Action === "pass" ? {...e, Action: "fail"} : e);
+  assert.throws(() => verify(log(failedHost)), /fail/);
+
+  assert.throws(() => verify(log(base.slice(0, -1))), /package pass/);
+  assert.throws(() => verify(log(base) + "not-json\n"), /JSON/);
+  assert.throws(() => verify(log([...base, {Action: "pass", Package: "example.invalid/foreign"}])), /package/);
+  assert.throws(() => verify(log([{Action: "build-fail", ImportPath: desktopPkg}])), /build/);
+  const dup = [...base];
+  dup.splice(4, 0, desktopEvent("pass", `${desktopBrowserParent}/${desktopBrowserSubtests[0]}`));
+  assert.throws(() => verify(log(dup)), /out-of-order|duplicate/);
+});
+
+test("desktop browser evidence CLI accepts stdin/file and exits nonzero on skipped test", () => {
+  const script = fileURLToPath(new URL("../scripts/check-desktop-browser-evidence.mjs", import.meta.url));
+  const stdinOK = spawnSync(process.execPath, [script, "-"], {input: log(successfulDesktopEvents()), encoding: "utf8", timeout: 5000});
+  assert.equal(stdinOK.status, 0, stdinOK.stderr);
+  assert.match(stdinOK.stdout, /Desktop browser acceptance:/);
+
+  const skipped = successfulDesktopEvents().map((e) => e.Test === desktopBrowserParent && e.Action === "pass" ? {...e, Action: "skip"} : e);
+  const stdinBad = spawnSync(process.execPath, [script, "-"], {input: log(skipped), encoding: "utf8", timeout: 5000});
+  assert.equal(stdinBad.status, 1);
+  assert.match(stdinBad.stderr, /skip/);
+
+  const tempDir = mkdtempSync(join(tmpdir(), "cc-desktop-evidence-"));
+  try {
+    const file = join(tempDir, "desktop.jsonl");
+    writeFileSync(file, log(successfulDesktopEvents()));
+    const fileOK = spawnSync(process.execPath, [script, file], {encoding: "utf8", timeout: 5000});
+    assert.equal(fileOK.status, 0, fileOK.stderr);
+    assert.match(fileOK.stdout, /"required_passed":14/);
+  } finally {
+    rmSync(tempDir, {recursive: true, force: true});
+  }
 });

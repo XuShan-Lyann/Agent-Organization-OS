@@ -48,8 +48,12 @@ go run ./cmd/cc-desktop package -out-dir ./dist/cc-desktop -verify-only
 # The wrapper requires at least 26 passes, zero failures and zero skips.
 # A missing Node executable causes an explicit Go skip.
 # Without -tags skipCi, also runs TestDesktopWorkbenchRenderedAndAccessibilityInBrowser
-# on an installed Chrome/Chromium/Edge binary (explicit skip if unavailable).
+# (6 named subtests) on an installed Chrome/Chromium/Edge binary (explicit skip if unavailable).
 go test -v ./cmd/cc-desktop -count=1 -timeout 2m
+
+# Fail-closed zero-skip JSONL evidence gate used by sdk-conformance CI:
+go test -json ./cmd/cc-desktop -count=1 -v -timeout 3m | tee /tmp/cc-desktop-evidence.jsonl
+node web/scripts/check-desktop-browser-evidence.mjs /tmp/cc-desktop-evidence.jsonl
 
 # Direct JS run (zero npm dependencies; parses real desktop.html in a mock DOM):
 node --test cmd/cc-desktop/desktop.test.mjs
