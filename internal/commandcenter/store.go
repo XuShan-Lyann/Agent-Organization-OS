@@ -96,7 +96,7 @@ func OpenWithSecrets(path string, secrets SecretResolver) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, ErrInvalid
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := openSQLiteDB(path)
 	if err != nil {
 		return nil, err
 	}
