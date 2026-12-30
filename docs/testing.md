@@ -1456,6 +1456,28 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零改动
 - 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
 - 未验证：物理屏幕阅读器（NVDA / VoiceOver）实机朗读验收、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新；注：候选提交 `a7f4d24f` 已在 `XuShan-Lyann/Agent-Organization-OS/main` 首轮（`run_attempt: 1`）通过全部 5 条 `push` 工作流（`Build` `52677266552`、`sdk-conformance` `52677266384` 中 `go-contract` `163022527050` 日志 `ok github.com/the-open-agent/openagent/cmd/cc-desktop 12.527s`、`Command Center browser acceptance` `52677266487`、`dependency-audit` `52677266427`、`Command Center Linux isolation` `52677266360`）及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`race` `18210693636`: `42620` B / `sha256:62264e86e268d4d368c3ef2d3af54d1122ee102d1702e1cdb9debf6fe0a5d7b4` / `28/28` required / `555` PASS，`browser` `18208999742`: `1027` B / `sha256:07710ba97239b3b91fd79f5e6f31b6be64bc8bcf68808b0de8719126a4615fe3` / `[390, 768, 1280]`，`linux-isolation` `18210381233`: `1104` B / `sha256:999656a4507cc16c6ba35a04077db1dc85da5c079b8c82c8fae5e91680e68637` / 3/3 PASS）。因 `sdk-conformance.yml` 以非 `-v` 执行 `go test ./cmd/cc-desktop`，云端日志未逐项打印 `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser` 的 run/skip 行（本地无头 Edge 已实测 PASS `2.67s`）。
 
+### 3.98 共享客户端 10 场景回环、桌面浏览器无障碍零跳过门禁与 SQLite 取消竞态回归（2026-12-30）
+
+Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增依赖（`git diff -- go.mod go.sum web/package.json clients/shared/package.json clients/desktop/package.json clients/mobile/package.json` 为空）。
+
+- **第 1 项（提交 `82d024d9`）**：
+  - `npm --prefix clients/shared test` / `clients/desktop` / `clients/mobile`：**8/8**、**7/7**、**4/4 PASS**（0 fail / 0 skip）。
+  - `.\web\node_modules\.bin\tsc --noEmit -p clients/{shared,desktop,mobile}/tsconfig.json`：全部退出 `0`。
+  - `go test -v ./clients/conformance -tags skipCi -count=1 -timeout 2m`：PASS（`2.250s`）。
+  - `go test -v ./clients/conformance -count=1 -timeout 2m`：**10/10 回环场景 PASS**，`secret_leaks=0`（`6.09s` / 包耗时 `7.437s`）。
+- **第 2 项（提交 `3715ebd4`）**：
+  - `go vet ./cmd/cc-desktop`：退出 `0`。
+  - `node --test web/tests/command-center-browser-evidence.test.mjs`：**42/42 PASS**（0 fail / 0 skip；同步更新 `sdk-conformance.yml` 精确步骤校验正则）。
+  - `go test -json ./cmd/cc-desktop -count=1 -v -timeout 3m` + `node web/scripts/check-desktop-browser-evidence.mjs <log>`：退出 `0`，`required_passed: 14`、`passed: 33`（6 个浏览器命名子测试全部 PASS，0 skip）。
+  - `go test -v ./tools/ccrelease-evidence -count=1 -timeout 3m`：PASS（`9.349s`）。
+- **第 3 项（提交 `476007d8`）**：
+  - `go vet ./internal/commandcenter ./cmd/cc-desktop ./clients/conformance`：退出 `0`。
+  - `go test -v ./internal/commandcenter -run "^TestSQLiteQueryAndExecContextCancellationRace$" -count=3 -timeout 2m`：**3/3 PASS**（`14.213s`）。
+  - Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race -v ./internal/commandcenter -run "^TestSQLiteQueryAndExecContextCancellationRace$" -count=2 -timeout 3m`：**2/2 PASS**（`16.569s`，零 `DATA RACE`）。
+  - `go test ./tools/ccrace-evidence ./tools/ccrelease-evidence -count=1 -timeout 3m`：PASS（`3.094s` / `13.724s`）。
+  - `go test ./internal/commandcenter -tags skipCi -count=1 -timeout 5m`：PASS（`229.449s`）。
+- 未验证：以上 3 项提交均仅在本地 `master` 完成验证，尚未推送至 `XuShan-Lyann/Agent-Organization-OS/main` 跑新一轮同 SHA 云端五流 CI 与 3 份原始 ZIP `v3`/`v2` 归档核验；外部物理设备/屏幕阅读器、真实 macOS/Linux 密钥环守护进程、多主机生产 SSH、实模凭证与 OS 签名/公证仍属开放发布门禁。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
