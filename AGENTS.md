@@ -95,13 +95,15 @@ Local Runner | SSH Connector | Remote Connector
 - 真实 SSH 的生产使用：隔离、取消、审计能力验证通过之前，用 Mock
 - `docs/innovation-reuse-study.md` 中未获用户确认的新契约/交接/学习写面，及直接导入竞品运行时源码（尤其 Multica 附加许可 / CodexHost LGPL-3.0 代码不得进入 Apache-2.0 模块）
 
-## 8. 还没有设计的部分：不要自行发明
+## 8. 设计记录与未设计部分
 
-遇到下面这些，先停下来问我，不要自己编方案：
-- 上下文摘要、角色记忆、代码规范沉淀到代码知识库
-- 任务上下文与群消息的分离规则
-- Agent 对人的决定提出异议的消息类型和流程
-- 预算耗尽时的状态转移、断点保存和交接方式
+以下四项已于 2026-12-30 经我确认，设计见 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)（**已确认**，实现按 M1→M4 分步进行，未完成前不得标为已实现）：
+- 预算耗尽（M1）：不新增状态；派生 `budget_exhausted` + Attention 告警，代码阻断新执行/预留/修订；断点只引用 `RecoveryEvidencePoint`；仅 owner 可 `IncreaseTaskBudget` 或走 `HandoffExecution`。
+- 异议（M2）：结构化 `objection.raise`，绑定目标决定版本与客观证据，每任务上限，只告警、零状态副作用；人类显式记录采纳/驳回，采纳后仍由人类调用既有命令。
+- 任务上下文与群消息（M3）：默认硬隔离，群聊不自动进入执行器/提示词；仅 operator/owner 可把指定消息脱敏晋升为绑定 `message_id` 与版本的不可变 `cc_task_context_note`，不改权限/预算/验收器。
+- 知识库（M4）：版本化 `KnowledgeEntry`（`task_summary` / `role_playbook` / `code_convention`）；Agent 只能提交强制脱敏、绑定证据的草稿，人类 owner/reviewer 审批后发布只读版本，支持废止与脱敏撤销，严禁自动改写提示词或权限。
+
+ADR-0038 未覆盖的细节（字段命名、上限数值、API 形态以外的新行为）仍须先问我，不要自行发明。
 
 ## 9. 回答与汇报要求
 

@@ -11,6 +11,7 @@ made after that baseline. Numbers are never reused.
 | [0035](0035-model-connection-benchmark.md) | Benchmark model connections with a protocol-faithful loopback | Accepted |
 | [0036](0036-web-pwa-delivery-scope.md) | Deliver Web/PWA as the primary v1 interactive surface with shared APIs and delivery skeletons | Partially superseded (desktop) by ADR-0037 |
 | [0037](0037-desktop-client-architecture.md) | Zero-dependency native desktop client architecture (Go companion host + shared surface runtime) | Accepted |
+| [0038](0038-budget-objection-context-knowledge-governance.md) | Governance for budget exhaustion, objections, context isolation and knowledge entries | Accepted (design; M1–M4 pending) |
 
 ## Format
 

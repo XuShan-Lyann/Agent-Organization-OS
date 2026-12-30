@@ -94,6 +94,16 @@ invariants, or the open Phase 5–6 release gates:
      authenticated read-only API/Web coverage landed, while real cross-Harness
      runtime evaluation remains open (see `08-Implementation-Status.md`
      §3.42 and §3.45, `docs/testing.md` §3.33 and §3.36).
+   - **ADR-0038 governance design (Confirmed 2026-12-30, not implemented)**:
+     the four former `AGENTS.md` §8 open areas are decided in
+     [`docs/adr/0038-budget-objection-context-knowledge-governance.md`](docs/adr/0038-budget-objection-context-knowledge-governance.md):
+     task-budget exhaustion keeps the 13 states (derived `budget_exhausted`,
+     code-enforced blocking, owner-only `IncreaseTaskBudget` or existing
+     `HandoffExecution`); `objection.raise` with zero state side effects;
+     hard chat/executor isolation with human-only promotion to immutable
+     `cc_task_context_note`; human-approved versioned `KnowledgeEntry`.
+     Delivery is M1 → M4 as separate TDD milestones (see
+     `08-Implementation-Status.md` §3.107).
    - **Increment D (Read-only stats & synthetic benchmark landed 2026-12-03)**:
      `Store.ProjectCapabilityStats` (`capability_stats.go`,
      `capability_evidence.go`) reports persisted task, artifact, verifier,

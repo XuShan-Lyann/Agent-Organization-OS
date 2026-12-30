@@ -1099,6 +1099,21 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | 桌面端无头浏览器无障碍零跳过 CI 门禁（`3715ebd4`） | 完成 | `cmd/cc-desktop/browser_a11y_test.go`（拆分为 6 个命名子测试，内层 `t *testing.T` 传参）、`web/scripts/check-desktop-browser-evidence.mjs`（fail-closed 校验 6 个浏览器子测试 + 桌面核心测试 + 零 `skip`）、`web/tests/command-center-browser-evidence.test.mjs`（42/42 PASS）、`.github/workflows/sdk-conformance.yml`（保留 `openagent.release-metadata/v3` 精确步骤名，强制校验 Chromium-family 浏览器并执行 JSONL 零跳过门禁） |
 | `modernc.org/sqlite` 上下文取消 `(*Rows).awaitDone` 竞态与静默丢写修复（`476007d8`） | 完成 | `internal/commandcenter/driver_sqlite.go`、`internal/commandcenter/store.go`（根因：`modernc.org/sqlite@v1.18.1` 的 `interruptOnDone` 在竞态窗口使 `stmt.query` 返回 `(nil, nil)` 触发 `database/sql.(*Rows).close.func1` 空指针 panic，或使 `stmt.exec` 跳过 SQL 仍返回 `nil`；新增 `safeSQLiteConnector`/`safeSQLiteDriver`/`safeSQLiteConn`/`safeSQLiteStmt` 拦截取消状态与 `nil driver.Rows` 并以 `context.WithoutCancel` 消除后台 `interruptOnDone`）；`TestSQLiteQueryAndExecContextCancellationRace`（常规 3×、Windows `-race` 2×、全量 `internal/commandcenter -tags skipCi` `229.449s` 全绿） |
 
+## 3.107 ADR-0038：预算耗尽、异议、上下文隔离与知识库治理设计确认（2026-12-30）
+
+- **设计门控已确认**：用户确认 `AGENTS.md` §8 原四项未设计部分的方案，记录于 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)（文档状态：**已确认**）。不修改 `AGENTS.md` §2 任何不变量，不新增任务状态。
+- **与 §3.42 的关系**：§3.42 的“沿用 `deferred_until`/`failed_retryable`”继续适用于 Adapter/订阅配额耗尽；ADR-0038 补充**任务预算**耗尽口径——保持 13 个状态，派生 `budget_exhausted`（现由 `attention.go` 在 `Budget > 0 && Usage >= Budget` 时告警）+ 代码阻断新执行/预留/修订，断点只引用 `RecoveryEvidencePoint`，仅 owner 可新增的 `IncreaseTaskBudget` 或既有 `HandoffExecution` 续作。
+- **分步里程碑（均未开始）**：
+
+| 里程碑 | 内容 | 状态 | 证据 |
+|---|---|---|---|
+| M1 预算耗尽 | 代码阻断 + owner-only `IncreaseTaskBudget`（幂等键、乐观版本、受工作区预算约束、写预算事件） | 未开始 | — |
+| M2 异议 | `objection.raise` 结构化消息，绑定决定版本与证据，每任务上限，零状态副作用；人类显式采纳/驳回记录 | 未开始 | — |
+| M3 上下文隔离 | 群聊默认不进入执行器/提示词；operator/owner 脱敏晋升为不可变 `cc_task_context_note` | 未开始 | — |
+| M4 知识库 | 版本化 `KnowledgeEntry`（`task_summary`/`role_playbook`/`code_convention`），Agent 仅提交草稿，人类审批发布，支持废止与脱敏撤销 | 未开始 | — |
+
+- **未验证**：本节仅为设计与文档更新，无代码、schema、测试变化；字段命名、上限数值等 ADR 未覆盖细节须在对应里程碑前再确认。
+
 ## 4. 本次发现的文档冲突与处理
 
 | 文档 | 原标注 | 与事实的冲突 | 处理 |
