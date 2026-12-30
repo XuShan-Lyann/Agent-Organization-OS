@@ -1454,7 +1454,7 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零改动
 - `-tags skipCi`：`cmd/cc-desktop` PASS（`16.554s`），`clients/conformance` PASS（`0.789s`）。
 - Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race ./cmd/cc-desktop -count=1 -timeout 4m` PASS（`40.037s`，无 `DATA RACE`）。
 - 三平台交叉编译与 POSIX 静态检查（`linux/amd64` build+vet、`darwin/arm64` build+vet、`windows/amd64` build）：全部退出 `0`；`node --test web/tests/command-center-browser-evidence.test.mjs` **39/39 PASS**。
-- 未验证：物理屏幕阅读器（NVDA / VoiceOver）实机朗读验收、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新，以及 Track 4 新提交的远程五流 CI。
+- 未验证：物理屏幕阅读器（NVDA / VoiceOver）实机朗读验收、真实 macOS/Linux Keychain/Secret Service 守护进程联调、OS 代码签名/公证/自动更新；注：候选提交 `a7f4d24f` 已在 `XuShan-Lyann/Agent-Organization-OS/main` 首轮（`run_attempt: 1`）通过全部 5 条 `push` 工作流（`Build` `52677266552`、`sdk-conformance` `52677266384` 中 `go-contract` `163022527050` 日志 `ok github.com/the-open-agent/openagent/cmd/cc-desktop 12.527s`、`Command Center browser acceptance` `52677266487`、`dependency-audit` `52677266427`、`Command Center Linux isolation` `52677266360`）及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`race` `18210693636`: `42620` B / `sha256:62264e86e268d4d368c3ef2d3af54d1122ee102d1702e1cdb9debf6fe0a5d7b4` / `28/28` required / `555` PASS，`browser` `18208999742`: `1027` B / `sha256:07710ba97239b3b91fd79f5e6f31b6be64bc8bcf68808b0de8719126a4615fe3` / `[390, 768, 1280]`，`linux-isolation` `18210381233`: `1104` B / `sha256:999656a4507cc16c6ba35a04077db1dc85da5c079b8c82c8fae5e91680e68637` / 3/3 PASS）。因 `sdk-conformance.yml` 以非 `-v` 执行 `go test ./cmd/cc-desktop`，云端日志未逐项打印 `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser` 的 run/skip 行（本地无头 Edge 已实测 PASS `2.67s`）。
 
 ## 4. 仍属集成层的测试
 

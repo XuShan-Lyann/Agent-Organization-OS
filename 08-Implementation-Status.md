@@ -1082,7 +1082,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 ## 3.105 原生桌面端无障碍加固与真实 Chromium/Edge 渲染验收套件（2026-12-29）
 
-仅变更 `cmd/cc-desktop`（零改动 `internal/commandcenter/*`、`web/` 与 `go.mod`/`go.sum`），严格遵守 CSP、`AGENTS.md` §2 不变量及零新增依赖约束。实测命令与结果见 [测试指南](docs/testing.md) §3.97。
+仅变更 `cmd/cc-desktop`（零改动 `internal/commandcenter/*`、`web/` 与 `go.mod`/`go.sum`），严格遵守 CSP、`AGENTS.md` §2 不变量及零新增依赖约束。实测命令与结果见 [测试指南](docs/testing.md) §3.97。候选提交 `a7f4d24f`（`a7f4d24fb7950c115e7f9c653e13ee8a45eb0fed924bf2947de0a0d84217495a`）已在 `XuShan-Lyann/Agent-Organization-OS/main` 首轮（`run_attempt: 1`）通过全部 5 条 `push` 工作流（`Build` `52677266552`、`sdk-conformance` `52677266384`、`Command Center browser acceptance` `52677266487`、`dependency-audit` `52677266427`、`Command Center Linux isolation` `52677266360`）及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`race` `18210693636`：`42620` B / `28/28` required / `555` PASS；`browser` `18208999742`：`1027` B / `[390, 768, 1280]`；`linux-isolation` `18210381233`：`1104` B / 3/3 PASS）。
 
 | 能力 | 状态 | 证据 |
 |---|---|---|

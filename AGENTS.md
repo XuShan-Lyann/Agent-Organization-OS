@@ -79,7 +79,7 @@ Local Runner | SSH Connector | Remote Connector
 
 当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（Command Center schema v38，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
 
-本阶段要做：已达成最新候选 `7246ca13`（含 schema v38、`ADR-0037` 原生桌面端、P0-1..P0-4、P1-1..P1-5、验收器 `A+1` 占位与 SHA-256 Git 版本读取）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（详见 `08-Implementation-Status.md` §3.96–§3.101 与 `docs/testing.md` §3.87–§3.93）；后续聚焦外部硬件与生产发布门禁。
+本阶段要做：已达成最新候选 `a7f4d24f`（含 schema v38、`ADR-0037` 原生桌面端四条主线、P0-1..P0-4、P1-1..P1-5、验收器 `A+1` 占位与 SHA-256 Git 版本读取）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（详见 `08-Implementation-Status.md` §3.96–§3.105 与 `docs/testing.md` §3.87–§3.97）；后续聚焦外部硬件与生产发布门禁。
 
 核心边界：
 - 真实 CLI 登录态与多主机生产 SSH 暂不开放，直至低权限 OS/容器隔离、人工登录恢复、锁定版本兼容性与受控主机验收完成；不修改第 2 节不变量。
