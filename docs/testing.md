@@ -1476,7 +1476,8 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增
   - Windows `-race`（`CGO_ENABLED=1`、`C:\msys64\ucrt64\bin`）：`go test -race -v ./internal/commandcenter -run "^TestSQLiteQueryAndExecContextCancellationRace$" -count=2 -timeout 3m`：**2/2 PASS**（`16.569s`，零 `DATA RACE`）。
   - `go test ./tools/ccrace-evidence ./tools/ccrelease-evidence -count=1 -timeout 3m`：PASS（`3.094s` / `13.724s`）。
   - `go test ./internal/commandcenter -tags skipCi -count=1 -timeout 5m`：PASS（`229.449s`）。
-- 未验证：以上 3 项提交均仅在本地 `master` 完成验证，尚未推送至 `XuShan-Lyann/Agent-Organization-OS/main` 跑新一轮同 SHA 云端五流 CI 与 3 份原始 ZIP `v3`/`v2` 归档核验；外部物理设备/屏幕阅读器、真实 macOS/Linux 密钥环守护进程、多主机生产 SSH、实模凭证与 OS 签名/公证仍属开放发布门禁。
+- 云端同 SHA 核验：候选提交 `853e8517`（`853e8517c4fcf0942bede567649a6099783f5c7c73d80d7c8295674da714ef2f`）已在 `XuShan-Lyann/Agent-Organization-OS/main` 首轮（`run_attempt: 1`）通过全部 5 条 `push` 工作流（`Build` `52733385760`：`Running Go tests` `163208287230`、`Windows smoke` `163208286958`、`Front-end` `163213382577`、`Back-end` `163213382451`、`Go-Linter` `163213382419`；`sdk-conformance` `52733385574`：`go-contract` `163208286701` 日志实证 `Google Chrome 159.0.8154.58` 零跳过门禁输出 `Desktop browser acceptance: required_passed: 14, passed: 33`、`clients/conformance` 10 项回环 `2.657s`、`# pass 42`；`Command Center browser acceptance` `52733385570`；`dependency-audit` `52733385878`；`Command Center Linux isolation` `52733385616`）及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 本地核验（`command-center-race-evidence` `18233744751`: `43152` B / `sha256:7d814401b63790d89b76c01d53da4c890efd60769b6b2f647013b1abbf7e0f66` / `28/28` required / **`560` PASS**；`command-center-browser-evidence` `18233796325`: `992` B / `sha256:72931dd58d1f5d64f305267dbb88c0caddeff1a9fd7f6581637c4c393f040b66` / `[390, 768, 1280]`；`command-center-linux-isolation-evidence` `18233084859`: `1117` B / `sha256:9a78c488543df9e3af4255a098ebf05f63bbc4b0cff36d5d5c4c215e27a7c7d0` / 3/3 PASS）。
+- 未验证：`v2` 报告保持 `input_authenticity_verified: false`（未做外部签名/溯源校验）；外部物理设备与屏幕阅读器（NVDA/VoiceOver）、真实 macOS/Linux 密钥环守护进程、多主机生产 SSH、实模凭证与 OS 代码签名/公证/自动更新仍属开放发布门禁。
 
 ## 4. 仍属集成层的测试
 
@@ -1486,7 +1487,7 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增
 |---|---|---|
 | `tools/ccrelease-evidence`（跨进程合成夹具） | 本机 Node、Go | `TestReleaseEvidenceCLIReusesActualMetadataRaceAndBrowserParsers` 由 `internal/testenv` 报告缺失工具原因；`-tags skipCi` 仍覆盖纯 Go 归档/绑定逻辑 |
 | `internal/commandcenter/isolationtest` | Linux `docker` 守护进程与 `/usr/sbin/sshd` | 构建标签 `//go:build linux && !skipCi`，非 Linux 或缺少 `docker`/`sshd` 时跳过或按集成层排除；独立 CI 工作流 `Command Center Linux isolation` 禁止跳过并强制校验两项真机隔离通过 |
-| `cmd/cc-desktop`（无头渲染无障碍用例） | Chrome/Chromium/Edge | `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser`（`//go:build !skipCi`）由 `testenv.RequireChromium` 缺失时显式 skip；找到浏览器后断言失败即 FAIL |
+| `cmd/cc-desktop`（无头渲染无障碍用例） | Chrome/Chromium/Edge | `TestDesktopWorkbenchRenderedAndAccessibilityInBrowser`（`//go:build !skipCi`）由 `testenv.RequireChromium` 缺失时显式 skip；找到浏览器后断言失败即 FAIL；`sdk-conformance` CI 通过 `web/scripts/check-desktop-browser-evidence.mjs` 禁止任何跳过并强制校验全部 6 个浏览器子测试 |
 | `internal/commandcenter/browsertest` | Chromium/Chrome/Edge、Node、Vite | `TestCommandCenterResponsivePanelsInBrowser` 显式按缺失依赖 skip；已找到依赖但启动失败仍是 FAIL |
 | `internal/commandcenter/gitdiagnostics`（真实夹具） | Git | `TestCompareRealGitWorktreeFixtures` 缺失 Git 时显式 skip；8 项离线纯函数不依赖 Git |
 | `audio` | `ffmpeg` 在 `PATH` | `TestGetAudioFromVideo` 跳过 |

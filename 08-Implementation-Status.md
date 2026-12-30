@@ -1091,7 +1091,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 ## 3.106 共享客户端对齐、桌面无障碍零跳过 CI 门禁与 SQLite 上下文取消竞态修复（2026-12-30）
 
-按 1→2→3 依次完成三个独立本地提交（零改动 `go.mod`/`go.sum`/`package.json`，未执行 `git push`）。实测命令与结果见 [测试指南](docs/testing.md) §3.98。
+按 1→2→3 依次完成三个独立提交（`82d024d9`、`3715ebd4`、`476007d8`，随文档提交 `853e8517` 零新增依赖推送）。候选提交 `853e8517`（`853e8517c4fcf0942bede567649a6099783f5c7c73d80d7c8295674da714ef2f`）已在 `XuShan-Lyann/Agent-Organization-OS/main` 首轮（`run_attempt: 1`）通过全部 5 条 `push` 工作流（`Build` `52733385760`、`sdk-conformance` `52733385574`、`Command Center browser acceptance` `52733385570`、`dependency-audit` `52733385878`、`Command Center Linux isolation` `52733385616`；其中 `go-contract` `163208286701` 日志实证 `Google Chrome 159.0.8154.58` 输出 `Desktop browser acceptance: required_passed: 14, passed: 33`）及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`race` `18233744751`：`43152` B / `28/28` required / `560` PASS；`browser` `18233796325`：`992` B / `[390, 768, 1280]`；`linux-isolation` `18233084859`：`1117` B / 3/3 PASS）。实测命令与结果见 [测试指南](docs/testing.md) §3.98。
 
 | 能力 | 状态 | 证据 |
 |---|---|---|
