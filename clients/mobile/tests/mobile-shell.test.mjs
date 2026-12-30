@@ -141,3 +141,92 @@ test("MobileShell inspects delivery pointers live and delegates governed triage 
     await server.close();
   }
 });
+
+test("MobileShell adds revision, reassign, handoff, task chat, and termination summary without execution-plane or artifact-body methods", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, idempotency: req.headers["idempotency-key"], body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/v1/projects/proj-1/tasks/task-9/facts") {
+      res.end(JSON.stringify({
+        project_id: "proj-1",
+        task_id: "task-9",
+        task_state: "running",
+        task_version: 7,
+        generated_at: 20,
+        side_effects: false,
+        agent_claims: { trust: "untrusted_agent_claim", artifact_claims: [], message_claims: [] },
+        harness_events: {
+          trust: "platform_harness_event",
+          events: [],
+          executions: [
+            { id: "ex-m-1", adapter_id: "adp-1", state: "cancelled", termination_unconfirmed: true, exit_code: -1, duration_ms: 10, requested_by: "m1", trust: "platform_harness_event", created_at: 1, started_at: 1 },
+          ],
+        },
+        objective_evidence: { trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: [] },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({ id: "task-9", project_id: "proj-1", state: "ready", version: 7, artifact_version: 1, attempt_no: 1, max_attempts: 2 }));
+  });
+
+  try {
+    const shell = new MobileShell({
+      baseUrl: server.baseUrl,
+      token: "mob-parity-tok",
+      workspaceId: "ws-1",
+      deviceId: "mob-parity",
+      deviceLabel: "Mobile Parity",
+    });
+
+    // Strict mobile boundary: no artifact-body download or execution-plane methods.
+    assert.equal("cancelTaskExecution" in shell, false);
+    assert.equal("listTaskExecutions" in shell, false);
+    assert.equal("getArtifactContent" in shell, false);
+
+    const inspected = await shell.inspectDeliveryPointer({ project_id: "proj-1", task_id: "task-9" });
+    assert.deepEqual(inspected.termination, {
+      hasUnconfirmedTermination: true,
+      unconfirmedExecutionIds: ["ex-m-1"],
+      activeExecutionIds: [],
+      isExecutionBlocking: true,
+    });
+
+    await shell.listWorkspaceAgents();
+    await shell.forceTaskCancel("proj-1", "task-9", 7, "m-fc");
+    await shell.reassignTask("proj-1", "task-9", { version: 8, target_actor: "mock-2", reason: "reroute" }, "m-ra");
+    await shell.requestTaskRevision("proj-1", "task-9", { version: 9, reason: "fix output" }, "m-rev");
+    await shell.handoffTaskHarness(
+      "proj-1",
+      "task-9",
+      { version: 10, target_actor: "mock-2", target_adapter_id: "adp-2", reason: "switch" },
+      "m-hoff",
+    );
+    await shell.listTaskHarnessHandoffs("proj-1", "task-9");
+    await shell.listMessages("proj-1", { taskId: "task-9" });
+    await shell.sendMessage("proj-1", { task_id: "task-9", text: "mobile ping" }, "m-msg");
+    await shell.getMessageReadState("proj-1", "task-9");
+    await shell.markMessagesRead("proj-1", { task_id: "task-9", cursor: 3, version: 0 }, "m-rs");
+
+    assert.deepEqual(
+      calls.slice(2).map((c) => [c.method, c.url, c.idempotency ?? null]),
+      [
+        ["GET", "/v1/workspaces/ws-1/agents", null],
+        ["POST", "/v1/projects/proj-1/tasks/task-9/cancel", "m-fc"],
+        ["POST", "/v1/projects/proj-1/tasks/task-9/reassign", "m-ra"],
+        ["POST", "/v1/projects/proj-1/tasks/task-9/revision", "m-rev"],
+        ["POST", "/v1/projects/proj-1/tasks/task-9/harness-handoff", "m-hoff"],
+        ["GET", "/v1/projects/proj-1/tasks/task-9/harness-handoffs", null],
+        ["GET", "/v1/projects/proj-1/messages?task=task-9", null],
+        ["POST", "/v1/projects/proj-1/messages", "m-msg"],
+        ["GET", "/v1/projects/proj-1/messages/read-state?task=task-9", null],
+        ["POST", "/v1/projects/proj-1/messages/read-state", "m-rs"],
+      ],
+    );
+  } finally {
+    await server.close();
+  }
+});

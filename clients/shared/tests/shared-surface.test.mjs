@@ -17,6 +17,7 @@ import {
   parseStreamFrame,
   requireSecretRef,
   streamRetryDelayMs,
+  summarizeTerminationFacts,
 } from "../src/surface-client.ts";
 
 function startMockServer(handler) {
@@ -379,5 +380,146 @@ test("connectProjectEventStream halts permanently on protocol violation (4002) a
     assert.ok(reconnects.length >= 1);
     assert.ok(sockets.length >= 2);
     sub.close();
+  }
+});
+
+test("summarizeTerminationFacts distinguishes unconfirmed, running, and idle executions", () => {
+  const baseFacts = {
+    project_id: "p1",
+    task_id: "t1",
+    task_state: "running",
+    task_version: 3,
+    generated_at: 100,
+    side_effects: false,
+    agent_claims: { trust: "untrusted_agent_claim", artifact_claims: [], message_claims: [] },
+    harness_events: { trust: "platform_harness_event", events: [], executions: [] },
+    objective_evidence: { trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: [] },
+  };
+  assert.deepEqual(summarizeTerminationFacts(baseFacts), {
+    hasUnconfirmedTermination: false,
+    unconfirmedExecutionIds: [],
+    activeExecutionIds: [],
+    isExecutionBlocking: false,
+  });
+
+  const busyFacts = {
+    ...baseFacts,
+    harness_events: {
+      ...baseFacts.harness_events,
+      executions: [
+        { id: "ex-run", adapter_id: "a1", state: "running", exit_code: 0, duration_ms: 10, requested_by: "m1", trust: "platform_harness_event", created_at: 1, started_at: 1 },
+        { id: "ex-unconf", adapter_id: "a1", state: "cancelled", termination_unconfirmed: true, exit_code: -1, duration_ms: 20, requested_by: "m1", trust: "platform_harness_event", created_at: 2, started_at: 2 },
+        { id: "ex-done", adapter_id: "a1", state: "cancelled", termination_unconfirmed: false, exit_code: 0, duration_ms: 30, requested_by: "m1", trust: "platform_harness_event", created_at: 3, started_at: 3 },
+      ],
+    },
+  };
+  assert.deepEqual(summarizeTerminationFacts(busyFacts), {
+    hasUnconfirmedTermination: true,
+    unconfirmedExecutionIds: ["ex-unconf"],
+    activeExecutionIds: ["ex-run"],
+    isExecutionBlocking: true,
+  });
+});
+
+test("SurfaceClient supports revision, objective harness-handoff, chat, read-state, agents, and executions with strict validation", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, idempotency: req.headers["idempotency-key"], body });
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  try {
+    const client = new SurfaceClient({
+      baseUrl: server.baseUrl,
+      token: "tok-parity",
+      workspaceId: "ws-1",
+      deviceId: "desk-1",
+      platform: "desktop",
+    });
+
+    // Reject untrusted context fields on harness-handoff before sending.
+    assert.throws(
+      () =>
+        client.handoffTaskExecution(
+          "p1",
+          "t1",
+          { version: 2, target_actor: "m2", target_adapter_id: "adp-2", reason: "switch", context_text: "bad" },
+          "idem-bad-1",
+        ),
+      /rejects context_text/,
+    );
+    assert.throws(
+      () =>
+        client.handoffTaskExecution(
+          "p1",
+          "t1",
+          { version: 2, target_actor: "m2", target_adapter_id: "adp-2", reason: "switch", file_snapshot: ["a.go"] },
+          "idem-bad-2",
+        ),
+      /rejects context_text/,
+    );
+    assert.throws(
+      () =>
+        client.handoffTaskExecution(
+          "p1",
+          "t1",
+          { version: 2, target_actor: "m2", target_adapter_id: "adp-2", reason: "switch", agent_claim_in_objective: true },
+          "idem-bad-3",
+        ),
+      /rejects context_text/,
+    );
+    assert.throws(() => client.requestRevision("p1", "t1", { version: 2, reason: "   " }, "idem-bad-rev"), /reason is required/);
+    assert.throws(() => client.sendMessage("p1", { message_type: "message.send", text: "hi", payload: { a: 1 } }, "idem-m-bad1"), /no payload/);
+    assert.throws(() => client.sendMessage("p1", { message_type: "request.help", text: "bad", payload: { question: "q" } }, "idem-m-bad2"), /empty text/);
+    assert.throws(() => client.sendMessage("p1", { message_type: "request.help", payload: [] }, "idem-m-bad3"), /object payload/);
+    assert.throws(() => client.sendMessage("p1", { message_type: "unknown.type", text: "x" }, "idem-m-bad4"), /unsupported message_type/);
+    assert.throws(() => client.markMessagesRead("p1", { cursor: 0, version: 0 }, "idem-rs-bad"), /positive safe integer/);
+    assert.equal(calls.length, 0);
+
+    await client.listWorkspaceAgents();
+    await client.requestRevision("p1", "t1", { version: 2, reason: "needs fix" }, "idem-rev");
+    await client.handoffTaskExecution(
+      "p1",
+      "t1",
+      { version: 3, target_actor: "m2", target_adapter_id: "adp-2", reason: "switch runtime", control_lease_id: "cl-1" },
+      "idem-hoff",
+    );
+    await client.listHarnessHandoffs("p1", "t1");
+    await client.listMessages("p1", { taskId: "t1", after: 1, limit: 20 });
+    await client.sendMessage("p1", { task_id: "t1", text: "hello room" }, "idem-msg-1");
+    await client.sendMessage(
+      "p1",
+      { message_type: "request.help", task_id: "t1", payload: { question: "scope?", blocking: false } },
+      "idem-msg-2",
+    );
+    await client.getMessageReadState("p1", "t1");
+    await client.getMessageReadState("p1");
+    await client.markMessagesRead("p1", { task_id: "t1", cursor: 5, version: 0 }, "idem-read-1");
+    await client.listTaskExecutions("p1", "t1", { after: "ex-1", limit: 10 });
+    await client.cancelTaskExecution("p1", "t1", "ex-2", "idem-ex-cancel");
+
+    assert.deepEqual(
+      calls.map((c) => [c.method, c.url, c.idempotency ?? null, c.body ?? null]),
+      [
+        ["GET", "/v1/workspaces/ws-1/agents", null, null],
+        ["POST", "/v1/projects/p1/tasks/t1/revision", "idem-rev", { version: 2, reason: "needs fix" }],
+        ["POST", "/v1/projects/p1/tasks/t1/harness-handoff", "idem-hoff", { version: 3, target_actor: "m2", target_adapter_id: "adp-2", reason: "switch runtime", control_lease_id: "cl-1" }],
+        ["GET", "/v1/projects/p1/tasks/t1/harness-handoffs", null, null],
+        ["GET", "/v1/projects/p1/messages?task=t1&after=1&limit=20", null, null],
+        ["POST", "/v1/projects/p1/messages", "idem-msg-1", { message_type: "message.send", task_id: "t1", text: "hello room" }],
+        ["POST", "/v1/projects/p1/messages", "idem-msg-2", { message_type: "request.help", task_id: "t1", payload: { question: "scope?", blocking: false } }],
+        ["GET", "/v1/projects/p1/messages/read-state?task=t1", null, null],
+        ["GET", "/v1/projects/p1/messages/read-state", null, null],
+        ["POST", "/v1/projects/p1/messages/read-state", "idem-read-1", { cursor: 5, version: 0, task_id: "t1" }],
+        ["GET", "/v1/projects/p1/tasks/t1/executions?after=ex-1&limit=10", null, null],
+        ["POST", "/v1/projects/p1/tasks/t1/executions/ex-2/cancel", "idem-ex-cancel", {}],
+      ],
+    );
+  } finally {
+    await server.close();
   }
 });

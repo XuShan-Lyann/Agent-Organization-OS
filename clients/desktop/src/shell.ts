@@ -4,7 +4,11 @@
 import {
   SurfaceClient,
   requireNonEmptyId,
+  summarizeTerminationFacts,
+  type AgentIdentity,
   type Attention,
+  type CollaborationMessage,
+  type CollaborationMessageType,
   type ConnectEventStreamOptions,
   type Deliverables,
   type Delivery,
@@ -13,16 +17,26 @@ import {
   type DeviceDeliveries,
   type EventStreamHandlers,
   type EventStreamSubscription,
+  type Execution,
+  type ExecutionPage,
+  type HarnessExecutionFact,
+  type HarnessHandoffInput,
+  type HarnessHandoffRecord,
   type IDEArtifactRef,
   type IDEWorkspaceView,
+  type MarkMessagesReadInput,
+  type MessageReadState,
   type ReassignTaskInput,
   type ReleaseControlInput,
+  type RequestRevisionInput,
   type ReviewTaskInput,
   type SecretStorageBridge,
+  type SendMessageInput,
   type SurfaceClientConfig,
   type TakeControlInput,
   type Task,
   type TaskFactModel,
+  type TerminationFactsSummary,
   type VerificationRecord,
   type VerifyTaskInput,
 } from "../../shared/src/surface-client.ts";
@@ -45,7 +59,24 @@ export {
   validateLocalWorkspacePath,
   type CcctlCommandSpec,
 } from "./workspace-companion.ts";
-export type { IDEArtifactRef, IDEWorkspaceView };
+export { summarizeTerminationFacts };
+export type {
+  AgentIdentity,
+  CollaborationMessage,
+  CollaborationMessageType,
+  Execution,
+  ExecutionPage,
+  HarnessExecutionFact,
+  HarnessHandoffInput,
+  HarnessHandoffRecord,
+  IDEArtifactRef,
+  IDEWorkspaceView,
+  MarkMessagesReadInput,
+  MessageReadState,
+  RequestRevisionInput,
+  SendMessageInput,
+  TerminationFactsSummary,
+};
 
 export type DesktopStreamState = "connecting" | "ready" | "reconnecting" | "revoked" | "closed";
 
@@ -416,5 +447,83 @@ export class DesktopShell {
     idempotencyKey: string,
   ): Promise<Task> {
     return this.client.reassignTask(projectId, taskId, input, idempotencyKey);
+  }
+
+  listWorkspaceAgents(workspaceId?: string): Promise<AgentIdentity[]> {
+    return this.client.listWorkspaceAgents(workspaceId);
+  }
+
+  requestTaskRevision(
+    projectId: string,
+    taskId: string,
+    input: RequestRevisionInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.requestRevision(projectId, taskId, input, idempotencyKey);
+  }
+
+  handoffTaskHarness(
+    projectId: string,
+    taskId: string,
+    input: HarnessHandoffInput,
+    idempotencyKey: string,
+  ): Promise<HarnessHandoffRecord> {
+    return this.client.handoffTaskExecution(projectId, taskId, input, idempotencyKey);
+  }
+
+  listTaskHarnessHandoffs(projectId: string, taskId: string): Promise<HarnessHandoffRecord[]> {
+    return this.client.listHarnessHandoffs(projectId, taskId);
+  }
+
+  listMessages(
+    projectId: string,
+    options?: { taskId?: string; after?: number; limit?: number },
+  ): Promise<CollaborationMessage[]> {
+    return this.client.listMessages(projectId, options);
+  }
+
+  sendMessage(
+    projectId: string,
+    input: SendMessageInput,
+    idempotencyKey: string,
+  ): Promise<CollaborationMessage> {
+    return this.client.sendMessage(projectId, input, idempotencyKey);
+  }
+
+  getMessageReadState(projectId: string, taskId?: string): Promise<MessageReadState> {
+    return this.client.getMessageReadState(projectId, taskId);
+  }
+
+  markMessagesRead(
+    projectId: string,
+    input: MarkMessagesReadInput,
+    idempotencyKey: string,
+  ): Promise<MessageReadState> {
+    return this.client.markMessagesRead(projectId, input, idempotencyKey);
+  }
+
+  listTaskExecutions(
+    projectId: string,
+    taskId: string,
+    options?: { after?: string; limit?: number },
+  ): Promise<ExecutionPage> {
+    return this.client.listTaskExecutions(projectId, taskId, options);
+  }
+
+  cancelTaskExecution(
+    projectId: string,
+    taskId: string,
+    executionId: string,
+    idempotencyKey: string,
+  ): Promise<Execution> {
+    return this.client.cancelTaskExecution(projectId, taskId, executionId, idempotencyKey);
+  }
+
+  async inspectTaskTerminationFacts(
+    projectId: string,
+    taskId: string,
+  ): Promise<{ facts: TaskFactModel; termination: TerminationFactsSummary }> {
+    const facts = await this.client.getTaskFacts(projectId, taskId);
+    return { facts, termination: summarizeTerminationFacts(facts) };
   }
 }

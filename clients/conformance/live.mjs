@@ -26,8 +26,13 @@ const verifyTaskId = env.CC_VERIFY_TASK_ID;
 const verifyArtifactHash = env.CC_VERIFY_ARTIFACT_HASH;
 const controlTaskId = env.CC_CONTROL_TASK_ID;
 const retryTaskId = env.CC_RETRY_TASK_ID;
+const revisionTaskId = env.CC_REVISION_TASK_ID;
+const revisionArtifactHash = env.CC_REVISION_ARTIFACT_HASH;
+const handoffTaskId = env.CC_HANDOFF_TASK_ID;
+const mock2Id = env.CC_MOCK2_ID;
+const targetAdapterId = env.CC_TARGET_ADAPTER_ID;
 
-assert.ok(bearerBaseUrl && bearerToken && bearerTokenRotated && hostBaseUrl && hostOrigin && hostCookie && hostOrg && controlUrl);
+assert.ok(bearerBaseUrl && bearerToken && bearerTokenRotated && hostBaseUrl && hostOrigin && hostCookie && hostOrg && controlUrl && revisionTaskId && revisionArtifactHash && handoffTaskId && mock2Id && targetAdapterId);
 
 async function controlPost(path, body = {}) {
   const res = await fetch(`${controlUrl}${path}`, {
@@ -444,6 +449,204 @@ const mobile = new MobileShell({
     name: "desktop-profile-ide-workspace-and-live-attention",
     status: "pass",
     detail: { ide_side_effects: ide.side_effects, navigated_count: navigated.length, notified_count: notified.length },
+  });
+}
+
+// Scenario 8: Reject -> RequestRevision -> Reassign loop via mobile/desktop shared parity.
+{
+  const agents = await mobile.listWorkspaceAgents();
+  assert.ok(agents.some((a) => a.id === "mock-1"));
+  assert.ok(agents.some((a) => a.id === mock2Id));
+
+  const before = await mobile.getTask(projectId, revisionTaskId);
+  assert.equal(before.state, "awaiting_review");
+
+  const rejected = await mobile.reviewTask(
+    projectId,
+    revisionTaskId,
+    {
+      version: before.version,
+      artifact_version: before.artifact_version,
+      artifact_hash: revisionArtifactHash,
+      approve: false,
+      reason: "needs revision pass",
+    },
+    "mob-rev-reject-1",
+  );
+  assert.equal(rejected.state, "rejected");
+
+  const revised = await mobile.requestTaskRevision(
+    projectId,
+    revisionTaskId,
+    { version: rejected.version, reason: "address review feedback" },
+    "mob-rev-request-1",
+  );
+  assert.equal(revised.state, "ready");
+  assert.equal(revised.artifact_hash ?? "", "");
+
+  const deliverables = await desktop.getTaskDeliverables(projectId, revisionTaskId);
+  assert.equal(deliverables.revisions.length, 1);
+
+  const reassigned = await mobile.reassignTask(
+    projectId,
+    revisionTaskId,
+    { version: revised.version, target_actor: mock2Id, reason: "rebalance to mock-2" },
+    "mob-reassign-1",
+  );
+  assert.equal(reassigned.assigned_claimant, mock2Id);
+
+  results.push({
+    name: "task-revision-and-reassign-loop",
+    status: "pass",
+    detail: { revision_count: deliverables.revisions.length, assigned_claimant: reassigned.assigned_claimant },
+  });
+}
+
+// Scenario 9: Isolated task group chat room vs project lobby and private read cursors.
+{
+  const taskBefore = await mobile.getTask(projectId, controlTaskId);
+  const lobbyBefore = await mobile.getMessageReadState(projectId);
+
+  await desktop.sendMessage(
+    projectId,
+    { text: "project lobby message for isolation check" },
+    "desk-lobby-msg-1",
+  );
+  const m1 = await desktop.sendMessage(
+    projectId,
+    { task_id: controlTaskId, text: "task room message from desktop" },
+    "desk-task-msg-1",
+  );
+  const m2 = await mobile.sendMessage(
+    projectId,
+    {
+      message_type: "request.help",
+      task_id: controlTaskId,
+      causation_id: m1.message_id,
+      payload: { question: "Need scope check", blocking: false },
+    },
+    "mob-task-help-1",
+  );
+  assert.equal(m2.message_type, "request.help");
+
+  const roomMessages = await mobile.listMessages(projectId, { taskId: controlTaskId });
+  assert.equal(roomMessages.length, 2);
+  assert.ok(roomMessages.every((m) => m.task_id === controlTaskId));
+
+  const taskAfter = await mobile.getTask(projectId, controlTaskId);
+  assert.equal(taskAfter.version, taskBefore.version);
+  assert.equal(taskAfter.state, taskBefore.state);
+
+  const roomUnread = await mobile.getMessageReadState(projectId, controlTaskId);
+  assert.equal(roomUnread.unread_count, 2);
+
+  const roomRead = await mobile.markMessagesRead(
+    projectId,
+    { task_id: controlTaskId, cursor: roomUnread.latest_sequence, version: roomUnread.version },
+    "mob-task-read-1",
+  );
+  assert.equal(roomRead.unread_count, 0);
+
+  const lobbyAfter = await mobile.getMessageReadState(projectId);
+  assert.equal(lobbyAfter.unread_count >= lobbyBefore.unread_count + 1, true);
+
+  results.push({
+    name: "isolated-task-group-chat-and-read-state",
+    status: "pass",
+    detail: { room_messages: roomMessages.length, lobby_unread: lobbyAfter.unread_count },
+  });
+}
+
+// Scenario 10: Unconfirmed termination facts fence, execution cancel confirmation, and objective-only harness handoff.
+{
+  const started = await controlPost("/start-blocking-execution");
+  const execId = started.execution_id;
+  assert.ok(execId);
+
+  const mobInspect = await mobile.inspectDeliveryPointer({ project_id: projectId, task_id: handoffTaskId });
+  assert.equal(mobInspect.termination.hasUnconfirmedTermination, true);
+  assert.equal(mobInspect.termination.isExecutionBlocking, true);
+  assert.ok(mobInspect.termination.unconfirmedExecutionIds.includes(execId));
+
+  const deskTerm = await desktop.inspectTaskTerminationFacts(projectId, handoffTaskId);
+  assert.equal(deskTerm.termination.hasUnconfirmedTermination, true);
+  assert.ok(deskTerm.termination.unconfirmedExecutionIds.includes(execId));
+
+  const taken = await desktop.takeTaskControl(
+    projectId,
+    handoffTaskId,
+    { version: mobInspect.task.version, reason: "prepare cross-harness handoff" },
+    "desk-ht-take-1",
+  );
+  assert.equal(taken.state, "handoff");
+  assert.ok(taken.control_lease_id);
+
+  // Client-side guard blocks untrusted context fields before hitting the network.
+  assert.throws(
+    () =>
+      desktop.handoffTaskHarness(
+        projectId,
+        handoffTaskId,
+        {
+          version: taken.version,
+          target_actor: mock2Id,
+          target_adapter_id: targetAdapterId,
+          control_lease_id: taken.control_lease_id,
+          reason: "must reject",
+          context_text: "forbidden",
+        },
+        "desk-ht-bad-ctx",
+      ),
+    /rejects context_text/,
+  );
+
+  // Server-side termination fence blocks handoff with 409 execution_busy while unconfirmed.
+  await assert.rejects(
+    () =>
+      desktop.handoffTaskHarness(
+        projectId,
+        handoffTaskId,
+        {
+          version: taken.version,
+          target_actor: mock2Id,
+          target_adapter_id: targetAdapterId,
+          control_lease_id: taken.control_lease_id,
+          reason: "blocked while unconfirmed",
+        },
+        "desk-ht-blocked-1",
+      ),
+    (err) => err instanceof SurfaceClientError && err.status === 409 && err.code === "execution_busy",
+  );
+
+  // Stop & confirm termination via Bearer /v1/ execution cancel endpoint.
+  const cancelled = await desktop.cancelTaskExecution(projectId, handoffTaskId, execId, "desk-ht-cancel-1");
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(Boolean(cancelled.termination_unconfirmed), false);
+
+  const handoff = await desktop.handoffTaskHarness(
+    projectId,
+    handoffTaskId,
+    {
+      version: taken.version,
+      target_actor: mock2Id,
+      target_adapter_id: targetAdapterId,
+      control_lease_id: taken.control_lease_id,
+      reason: "switch to mock-2 adapter-2",
+    },
+    "desk-ht-handoff-1",
+  );
+  assert.equal(handoff.control_lease_cleared, true);
+  assert.equal(handoff.to_actor, mock2Id);
+  assert.equal(handoff.to_adapter_id, targetAdapterId);
+
+  const handoffs = await mobile.listTaskHarnessHandoffs(projectId, handoffTaskId);
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0].id, handoff.id);
+
+  results.push({
+    name: "termination-fence-facts-and-objective-harness-handoff",
+    status: "pass",
+    detail: { handoff_id: handoff.id, to_actor: handoff.to_actor, to_adapter_id: handoff.to_adapter_id },
   });
 }
 

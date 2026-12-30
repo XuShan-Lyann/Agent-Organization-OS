@@ -19,6 +19,9 @@ var requiredScenarios = []string{
 	"bearer-ws-stream-reconnect-and-dedup",
 	"host-session-routes-and-ws-revocation",
 	"desktop-profile-ide-workspace-and-live-attention",
+	"task-revision-and-reassign-loop",
+	"isolated-task-group-chat-and-read-state",
+	"termination-fence-facts-and-objective-harness-handoff",
 }
 
 type ScenarioResult struct {

@@ -392,3 +392,88 @@ test("DesktopShell.fromProfile supports IDEWorkspace, openDeliveryPointer, and l
     await server.close();
   }
 });
+
+test("DesktopShell delegates revision, harness handoff, group chat, executions, and termination facts", async () => {
+  const calls = [];
+  const server = await startMockServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    calls.push({ method: req.method, url: req.url, idempotency: req.headers["idempotency-key"], body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/v1/projects/proj-1/tasks/t-1/facts") {
+      res.end(JSON.stringify({
+        project_id: "proj-1",
+        task_id: "t-1",
+        task_state: "running",
+        task_version: 4,
+        generated_at: 100,
+        side_effects: false,
+        agent_claims: { trust: "untrusted_agent_claim", artifact_claims: [], message_claims: [] },
+        harness_events: {
+          trust: "platform_harness_event",
+          events: [],
+          executions: [
+            { id: "ex-9", adapter_id: "adp-1", state: "cancelled", termination_unconfirmed: true, exit_code: -1, duration_ms: 5, requested_by: "m1", trust: "platform_harness_event", created_at: 1, started_at: 1 },
+          ],
+        },
+        objective_evidence: { trust: "verified_objective_evidence", verified_artifacts: [], verifications: [], reviews: [] },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  try {
+    const shell = new DesktopShell({
+      baseUrl: server.baseUrl,
+      token: "desk-parity-tok",
+      workspaceId: "ws-1",
+      deviceId: "desk-parity",
+      deviceLabel: "Parity Desktop",
+    });
+
+    const term = await shell.inspectTaskTerminationFacts("proj-1", "t-1");
+    assert.deepEqual(term.termination, {
+      hasUnconfirmedTermination: true,
+      unconfirmedExecutionIds: ["ex-9"],
+      activeExecutionIds: [],
+      isExecutionBlocking: true,
+    });
+
+    await shell.listWorkspaceAgents();
+    await shell.requestTaskRevision("proj-1", "t-1", { version: 4, reason: "redo" }, "d-rev");
+    await shell.handoffTaskHarness(
+      "proj-1",
+      "t-1",
+      { version: 5, target_actor: "mock-2", target_adapter_id: "adp-2", reason: "handoff", control_lease_id: "cl-2" },
+      "d-hoff",
+    );
+    await shell.listTaskHarnessHandoffs("proj-1", "t-1");
+    await shell.listMessages("proj-1", { taskId: "t-1", after: 0, limit: 15 });
+    await shell.sendMessage("proj-1", { task_id: "t-1", text: "desktop note" }, "d-msg");
+    await shell.getMessageReadState("proj-1", "t-1");
+    await shell.markMessagesRead("proj-1", { task_id: "t-1", cursor: 2, version: 0 }, "d-rs");
+    await shell.listTaskExecutions("proj-1", "t-1", { limit: 5 });
+    await shell.cancelTaskExecution("proj-1", "t-1", "ex-9", "d-ex-cancel");
+
+    assert.deepEqual(
+      calls.map((c) => [c.method, c.url, c.idempotency ?? null]),
+      [
+        ["GET", "/v1/projects/proj-1/tasks/t-1/facts", null],
+        ["GET", "/v1/workspaces/ws-1/agents", null],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/revision", "d-rev"],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/harness-handoff", "d-hoff"],
+        ["GET", "/v1/projects/proj-1/tasks/t-1/harness-handoffs", null],
+        ["GET", "/v1/projects/proj-1/messages?task=t-1&after=0&limit=15", null],
+        ["POST", "/v1/projects/proj-1/messages", "d-msg"],
+        ["GET", "/v1/projects/proj-1/messages/read-state?task=t-1", null],
+        ["POST", "/v1/projects/proj-1/messages/read-state", "d-rs"],
+        ["GET", "/v1/projects/proj-1/tasks/t-1/executions?limit=5", null],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/executions/ex-9/cancel", "d-ex-cancel"],
+      ],
+    );
+  } finally {
+    await server.close();
+  }
+});

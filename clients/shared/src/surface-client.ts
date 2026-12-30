@@ -283,6 +283,134 @@ export interface Deliverables {
   verifications: VerificationRecord[];
 }
 
+export interface HarnessExecutionFact {
+  id: string;
+  adapter_id: string;
+  state: string;
+  termination_unconfirmed?: boolean;
+  exit_code: number;
+  output?: string;
+  output_truncated?: boolean;
+  duration_ms: number;
+  error?: string;
+  requested_by: string;
+  trust: string;
+  created_at: number;
+  started_at: number;
+  finished_at?: number;
+}
+
+export interface TerminationFactsSummary {
+  hasUnconfirmedTermination: boolean;
+  unconfirmedExecutionIds: string[];
+  activeExecutionIds: string[];
+  isExecutionBlocking: boolean;
+}
+
+export interface Execution {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  task_id: string;
+  adapter_id: string;
+  state: string;
+  termination_unconfirmed?: boolean;
+  exit_code: number;
+  output: string;
+  output_truncated: boolean;
+  duration_ms: number;
+  error?: string;
+  error_class?: string;
+  retry_after?: number;
+  usage?: Record<string, unknown>;
+  requested_by: string;
+  created_at: number;
+  started_at: number;
+  finished_at?: number;
+}
+
+export interface ExecutionPage {
+  executions: Execution[];
+  next_after?: string;
+  truncated?: boolean;
+}
+
+export interface AgentIdentity {
+  id: string;
+  workspace_id: string;
+  name: string;
+  active: boolean;
+  created_at: number;
+  active_adapter_id?: string;
+  allowed_adapters?: string[];
+  runtime_version?: number;
+  runtime_updated_at?: number;
+  role_id?: string;
+  role_version?: number;
+}
+
+export const COLLABORATION_MESSAGE_TYPES = [
+  "message.send",
+  "request.help",
+  "request.tool",
+  "proposal.replan",
+  "observation",
+  "evidence.submit",
+  "approval.request",
+] as const;
+
+export type CollaborationMessageType = (typeof COLLABORATION_MESSAGE_TYPES)[number];
+
+const COLLABORATION_MESSAGE_TYPE_SET = new Set<string>(COLLABORATION_MESSAGE_TYPES);
+
+export interface MessageActor {
+  type: string;
+  id: string;
+}
+
+export interface CollaborationMessage {
+  sequence: number;
+  message_id: string;
+  project_id: string;
+  task_id?: string;
+  message_type: CollaborationMessageType;
+  protocol_version: string;
+  trace_id: string;
+  causation_id?: string;
+  actor: MessageActor;
+  text?: string;
+  payload?: Record<string, unknown>;
+  created_at: number;
+  redacted_at?: number;
+  redacted_by?: string;
+  redaction_reason?: string;
+}
+
+export interface SendMessageInput {
+  message_type?: CollaborationMessageType;
+  task_id?: string;
+  trace_id?: string;
+  causation_id?: string;
+  text?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface MessageReadState {
+  project_id: string;
+  task_id?: string;
+  cursor: number;
+  version: number;
+  updated_at: number;
+  latest_sequence: number;
+  unread_count: number;
+}
+
+export interface MarkMessagesReadInput {
+  task_id?: string;
+  cursor: number;
+  version: number;
+}
+
 export interface TaskFactModel {
   project_id: string;
   task_id: string;
@@ -300,7 +428,7 @@ export interface TaskFactModel {
   harness_events: {
     trust: "platform_harness_event";
     events: ProjectEvent[];
-    executions: Array<Record<string, unknown>>;
+    executions: HarnessExecutionFact[];
     truncated?: boolean;
   };
   objective_evidence: {
@@ -309,6 +437,30 @@ export interface TaskFactModel {
     verifications: VerificationRecord[];
     reviews: ReviewRecord[];
     truncated?: boolean;
+  };
+}
+
+/** Summarizes running and unconfirmed-termination executions from a task's platform-event fact tier. */
+export function summarizeTerminationFacts(facts: TaskFactModel): TerminationFactsSummary {
+  const executions = Array.isArray(facts?.harness_events?.executions)
+    ? facts.harness_events.executions
+    : [];
+  const unconfirmedExecutionIds: string[] = [];
+  const activeExecutionIds: string[] = [];
+  for (const ex of executions) {
+    if (Boolean(ex?.termination_unconfirmed)) {
+      unconfirmedExecutionIds.push(ex.id);
+    }
+    if (ex?.state === "running") {
+      activeExecutionIds.push(ex.id);
+    }
+  }
+  const hasUnconfirmedTermination = unconfirmedExecutionIds.length > 0;
+  return {
+    hasUnconfirmedTermination,
+    unconfirmedExecutionIds,
+    activeExecutionIds,
+    isExecutionBlocking: hasUnconfirmedTermination || activeExecutionIds.length > 0,
   };
 }
 
@@ -364,6 +516,38 @@ export interface ReassignTaskInput {
   version: number;
   target_actor: string;
   reason: string;
+}
+
+export interface RequestRevisionInput {
+  version: number;
+  reason: string;
+}
+
+export interface HarnessHandoffInput {
+  version: number;
+  target_actor: string;
+  target_adapter_id: string;
+  reason: string;
+  control_lease_id?: string;
+}
+
+export interface HarnessHandoffRecord {
+  tenant_id: string;
+  project_id: string;
+  task_id: string;
+  id: string;
+  from_actor?: string;
+  from_adapter_id?: string;
+  to_actor: string;
+  to_adapter_id: string;
+  prior_state: string;
+  reason: string;
+  control_lease_cleared: boolean;
+  checkpoint: Record<string, unknown>;
+  task?: Task;
+  task_version: number;
+  created_by: string;
+  created_at: number;
 }
 
 export interface SurfaceClientConfig {
@@ -631,6 +815,14 @@ export class SurfaceClient {
     return this.#request<Project[]>("GET", "/v1/projects");
   }
 
+  listWorkspaceAgents(workspaceId = this.workspaceId): Promise<AgentIdentity[]> {
+    const wid = requireNonEmptyId(workspaceId, "workspaceId");
+    return this.#request<AgentIdentity[]>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(wid)}/agents`,
+    );
+  }
+
   listNotifications(options?: { after?: string; limit?: number }): Promise<WorkspaceNotifications> {
     const params = new URLSearchParams();
     if (options?.after !== undefined) {
@@ -835,6 +1027,149 @@ export class SurfaceClient {
     return this.#request<ProjectEvent[]>("GET", `/v1/projects/${encodeURIComponent(pid)}/events${query}`);
   }
 
+  // --- Isolated collaboration messages & private read cursors ---
+
+  listMessages(
+    projectId: string,
+    options?: { taskId?: string; after?: number; limit?: number },
+  ): Promise<CollaborationMessage[]> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const params = new URLSearchParams();
+    if (options?.taskId !== undefined) {
+      params.set("task", requireNonEmptyId(options.taskId, "taskId"));
+    }
+    if (options?.after !== undefined) {
+      params.set("after", String(requireNonNegativeVersion(options.after, "after")));
+    }
+    if (options?.limit !== undefined) {
+      params.set("limit", String(options.limit));
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return this.#request<CollaborationMessage[]>(
+      "GET",
+      `/v1/projects/${encodeURIComponent(pid)}/messages${query}`,
+    );
+  }
+
+  sendMessage(
+    projectId: string,
+    input: SendMessageInput,
+    idempotencyKey: string,
+  ): Promise<CollaborationMessage> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    const messageType = input.message_type ?? "message.send";
+    if (!COLLABORATION_MESSAGE_TYPE_SET.has(messageType)) {
+      throw new Error(`unsupported message_type: ${String(messageType)}`);
+    }
+    const body: Record<string, unknown> = { message_type: messageType };
+    if (input.task_id !== undefined) {
+      body.task_id = requireNonEmptyId(input.task_id, "task_id");
+    }
+    if (input.trace_id !== undefined) {
+      body.trace_id = requireNonEmptyId(input.trace_id, "trace_id");
+    }
+    if (input.causation_id !== undefined) {
+      body.causation_id = requireNonEmptyId(input.causation_id, "causation_id");
+    }
+    if (messageType === "message.send") {
+      if (input.payload !== undefined || typeof input.text !== "string" || !input.text.trim()) {
+        throw new Error("message.send requires non-empty text and no payload");
+      }
+      body.text = input.text;
+    } else {
+      if (input.text !== undefined && input.text.trim() !== "") {
+        throw new Error("structured message requires empty text and an object payload");
+      }
+      if (input.payload === null || typeof input.payload !== "object" || Array.isArray(input.payload)) {
+        throw new Error("structured message requires a JSON object payload");
+      }
+      body.payload = input.payload;
+    }
+    return this.#request<CollaborationMessage>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/messages`,
+      body,
+      { "Idempotency-Key": key },
+    );
+  }
+
+  getMessageReadState(projectId: string, taskId?: string): Promise<MessageReadState> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const params = new URLSearchParams();
+    if (taskId !== undefined) {
+      params.set("task", requireNonEmptyId(taskId, "taskId"));
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return this.#request<MessageReadState>(
+      "GET",
+      `/v1/projects/${encodeURIComponent(pid)}/messages/read-state${query}`,
+    );
+  }
+
+  markMessagesRead(
+    projectId: string,
+    input: MarkMessagesReadInput,
+    idempotencyKey: string,
+  ): Promise<MessageReadState> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    const body: Record<string, unknown> = {
+      cursor: requirePositiveVersion(input.cursor, "cursor"),
+      version: requireNonNegativeVersion(input.version, "version"),
+    };
+    if (input.task_id !== undefined) {
+      body.task_id = requireNonEmptyId(input.task_id, "task_id");
+    }
+    return this.#request<MessageReadState>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/messages/read-state`,
+      body,
+      { "Idempotency-Key": key },
+    );
+  }
+
+  // --- Execution inspection & cancellation (Bearer /v1/ surface only; excluded from HostRoutes) ---
+
+  listTaskExecutions(
+    projectId: string,
+    taskId: string,
+    options?: { after?: string; limit?: number },
+  ): Promise<ExecutionPage> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    const params = new URLSearchParams();
+    if (options?.after !== undefined) {
+      params.set("after", requireNonEmptyId(options.after, "after"));
+    }
+    if (options?.limit !== undefined) {
+      params.set("limit", String(options.limit));
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return this.#request<ExecutionPage>(
+      "GET",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/executions${query}`,
+    );
+  }
+
+  cancelTaskExecution(
+    projectId: string,
+    taskId: string,
+    executionId: string,
+    idempotencyKey: string,
+  ): Promise<Execution> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    const eid = requireNonEmptyId(executionId, "executionId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    return this.#request<Execution>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/executions/${encodeURIComponent(eid)}/cancel`,
+      {},
+      { "Idempotency-Key": key },
+    );
+  }
+
   // --- Governed 1-to-1 human commands (no local orchestration or shortcuts) ---
 
   verifyTask(
@@ -996,6 +1331,75 @@ export class SurfaceClient {
         reason: input.reason,
       },
       { "Idempotency-Key": key },
+    );
+  }
+
+  requestRevision(
+    projectId: string,
+    taskId: string,
+    input: RequestRevisionInput,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    if (typeof input.reason !== "string" || !input.reason.trim()) {
+      throw new Error("reason is required");
+    }
+    return this.#request<Task>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/revision`,
+      {
+        version: requirePositiveVersion(input.version),
+        reason: input.reason,
+      },
+      { "Idempotency-Key": key },
+    );
+  }
+
+  handoffTaskExecution(
+    projectId: string,
+    taskId: string,
+    input: HarnessHandoffInput,
+    idempotencyKey: string,
+  ): Promise<HarnessHandoffRecord> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    const raw = input as unknown as Record<string, unknown>;
+    if (
+      (raw.context_text !== undefined && raw.context_text !== "") ||
+      (Array.isArray(raw.file_snapshot) && raw.file_snapshot.length > 0) ||
+      Boolean(raw.agent_claim_in_objective)
+    ) {
+      throw new Error("harness-handoff rejects context_text, file_snapshot, and agent_claim_in_objective");
+    }
+    if (typeof input.reason !== "string" || !input.reason.trim()) {
+      throw new Error("reason is required");
+    }
+    const body: Record<string, unknown> = {
+      version: requirePositiveVersion(input.version),
+      target_actor: requireNonEmptyId(input.target_actor, "target_actor"),
+      target_adapter_id: requireNonEmptyId(input.target_adapter_id, "target_adapter_id"),
+      reason: input.reason,
+    };
+    if (input.control_lease_id !== undefined && input.control_lease_id !== "") {
+      body.control_lease_id = requireNonEmptyId(input.control_lease_id, "control_lease_id");
+    }
+    return this.#request<HarnessHandoffRecord>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/harness-handoff`,
+      body,
+      { "Idempotency-Key": key },
+    );
+  }
+
+  listHarnessHandoffs(projectId: string, taskId: string): Promise<HarnessHandoffRecord[]> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    return this.#request<HarnessHandoffRecord[]>(
+      "GET",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/harness-handoffs`,
     );
   }
 
