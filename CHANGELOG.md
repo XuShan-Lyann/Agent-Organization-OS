@@ -7,6 +7,10 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ## Unreleased — 2026-12-31
 
+### Fixed
+
+- Knowledge revocation now scrubs historical mutation receipts in the same transaction, scoped by tenant, workspace and entry ID, retaining idempotency keys, fingerprints and historical metadata. Schema v43 is a data-only backfill for entries previously revoked under v42.
+
 ### Added
 
 - ADR-0038 governance milestones M1–M4 (local schema v39 → v42; `08-Implementation-Status.md` §3.108–§3.109, `docs/testing.md` §3.99–§3.100):

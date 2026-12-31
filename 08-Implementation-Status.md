@@ -1,6 +1,6 @@
 # 实现状态表
 
-> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。本地 schema 为 v42，归档预留修复与 ADR-0038 M1–M4 见 §3.108–§3.109。早期核验时间、提交与测试数量均属于各自的历史快照。
+> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。本地 schema 为 v43，归档预留修复与 ADR-0038 M1–M4 见 §3.108–§3.109，知识撤销回执修复见 §3.110。早期核验时间、提交与测试数量均属于各自的历史快照。
 
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
@@ -1142,6 +1142,12 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | 发布知识条目不改变角色、策略、预算或任务上下文（不自动注入提示词）；REST/Host、MCP `knowledge.list`、`ccctl knowledge` 与 Web 知识库面板齐备；v41→v42 迁移建表。 | 完成 | `TestKnowledgeHTTPHostAndMCPReadSurface`、`TestMigrationV42CreatesKnowledgeTables`、`knowledge entries enforce draft, publication, deprecation, revocation, and version contracts` |
 
 本节记录本地实现。定向 Go 测试、整包 `internal/commandcenter`/`routers`、`go vet`、Web 测试与 `tsc --noEmit` 结果见 [测试说明](docs/testing.md) §3.100。桌面/移动端聊天输入未新增 `objection.raise` 表单；远端 CI、`-race`、真实浏览器与原生客户端未在本轮验证。本地 schema 为 v42。
+
+## 3.110 知识条目脱敏撤销与历史幂等回执（2026-12-31，schema v43）
+
+- 问题：v42 撤销条目时清除了条目及版本快照，但 `cc_command.response` 中草稿/审批/废止的历史回执仍保有原始字段，重复请求可读到已撤销数据。
+- 修复：撤销事务按租户、工作区、条目 ID 与知识回执形态清除标题、正文、证据引用；不删除命令、不改命令指纹与历史版本/状态，不影响同名跨域条目。v43 为仅数据迁移，清除已撤销条目的历史回执，不新增表或字段。
+- 证据：`TestKnowledgeRevocationScrubsHistoricalReceipts`、`TestMigrationV43ScrubsPreviouslyRevokedKnowledgeReceipts` 在原代码上失败，修复后通过；同一批 26 项已有专项回归通过；`TestKnowledgeRevocationRollsBackOnReceiptFailure` 注入回执更新故障后验证整事务回滚及同键重试。使用正常 Windows 临时目录复跑核心包 437 项全通过、零跳过。详见 `docs/testing.md` §3.101。仅临时合成数据，未运行生产数据库迁移。
 
 ## 4. 本次发现的文档冲突与处理
 

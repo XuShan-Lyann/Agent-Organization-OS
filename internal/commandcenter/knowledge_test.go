@@ -243,8 +243,8 @@ func TestMigrationV42CreatesKnowledgeTables(t *testing.T) {
 	reopened := okVal[*Store](t)(Open(path))
 	defer reopened.Close()
 	var version, tables int
-	if err := reopened.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != currentSchemaVersion || currentSchemaVersion != 42 {
-		t.Fatalf("schema version=%d err=%v want 42", version, err)
+	if err := reopened.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != currentSchemaVersion {
+		t.Fatalf("schema version=%d err=%v want %d", version, err, currentSchemaVersion)
 	}
 	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('cc_knowledge_entry','cc_knowledge_entry_version')`).Scan(&tables); err != nil || tables != 2 {
 		t.Fatalf("knowledge tables=%d err=%v", tables, err)

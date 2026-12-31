@@ -589,6 +589,11 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 43 {
+		if err := migrateKnowledgeReceiptsV43(tx); err != nil {
+			return err
+		}
+	}
 	var violations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
 		return err

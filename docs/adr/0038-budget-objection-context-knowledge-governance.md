@@ -111,7 +111,7 @@ Rejection by itself leaves downstream gates pending.
   owner or reviewer decides at `POST /v1/workspaces/{workspace}/knowledge/{entry}/decide`
   (`approve` stores the read-only `version+1` snapshot), deprecates a published entry
   (`.../deprecate`) or redaction-revokes one (`.../revoke` clears title, content and evidence refs
-  in the entry and all snapshots). `GET /v1/workspaces/{workspace}/knowledge`,
+  in the entry and all snapshots). The v43 receipt-redaction correction also clears the same fields from historical mutation receipts scoped by tenant, workspace and entry ID in the revoke transaction. A data-only migration scrubs those receipts for previously revoked entries; idempotency keys, fingerprints and historical decision metadata remain intact. `GET /v1/workspaces/{workspace}/knowledge`,
   `.../versions`, MCP `knowledge.list` and `ccctl knowledge` are read-only; nothing is injected
   into prompts and no role, policy, budget or task state changes.
 

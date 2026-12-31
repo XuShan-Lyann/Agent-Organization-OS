@@ -77,7 +77,7 @@ Local Runner | SSH Connector | Remote Connector
 
 ## 7. 当前阶段与范围
 
-当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（本地 Command Center schema v42，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
+当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（本地 Command Center schema v43，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
 
 本阶段要做：已达成最新候选 `853e8517`（含 schema v38、`ADR-0037` 原生桌面端、共享客户端 10 场景回环对齐、桌面浏览器零跳过 JSONL 门禁、SQLite 上下文取消竞态修复、P0/P1、验收器 `A+1` 占位与 SHA-256 Git 版本读取）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`08-Implementation-Status.md` §3.96–§3.106、`docs/testing.md` §3.87–§3.98）；后续聚焦外部硬件与生产发布门禁。
 
@@ -139,7 +139,7 @@ ADR-0038 未覆盖的细节（字段命名、上限数值、API 形态以外的�
 | 审计 / trace | 完成 | `TestObservabilityHTTPContract`、`TestTracesExportRecordedExecutions`、`TestObservabilityForwarderDeliversReadOnlyExports`、`TestAuditRetentionArchivesOldCallsAndPrunesTokens`、`TestMessageRedactionPreservesAuditAndSanitizesReplay`、`TestOutOfProcessOTLPCollectorInterop`（外部生产 OTLP 部署属发布门禁） |
 | 异议机制（ADR-0038 M2） | 完成 | `TestObjectionBindsDecisionWithoutSideEffectsAndCap`、`TestObjectionDispositionRequiresHumanAndIsFinal`、`TestObjectionAttentionAlertAndRedaction`、`TestObjectionHTTPHostAndMCPReadSurface`、`TestMigrationV40WidensMessageTypesAndPreservesMessages` |
 | 上下文隔离（ADR-0038 M3） | 完成 | `TestTaskChatIsolationAndContextNotePromotion`、`TestContextNoteHTTPHostAndMCPReadSurface`、`TestMigrationV41CreatesContextNoteTable` |
-| 知识库（ADR-0038 M4） | 完成 | `TestKnowledgeDraftRedactionAndPublicationLifecycle`、`TestKnowledgeSubmissionAndRejectionBoundaries`、`TestKnowledgeHTTPHostAndMCPReadSurface`、`TestMigrationV42CreatesKnowledgeTables` |
+| 知识库（ADR-0038 M4） | 完成 | `TestKnowledgeDraftRedactionAndPublicationLifecycle`、`TestKnowledgeSubmissionAndRejectionBoundaries`、`TestKnowledgeHTTPHostAndMCPReadSurface`、`TestMigrationV42CreatesKnowledgeTables`；撤销后同步清除旧幂等回执（`TestKnowledgeRevocationScrubsHistoricalReceipts`、`TestMigrationV43ScrubsPreviouslyRevokedKnowledgeReceipts`、`TestKnowledgeRevocationRollsBackOnReceiptFailure`） |
 | 预算 | 完成 | `TestIncreaseTaskBudgetRequiresOwnerAndPolicyAndResumesOnce`、`TestIncreaseTaskBudgetHTTPAndHost`、`TestIncreaseTaskBudgetConcurrentVersionAndReceipt`、`TestIncreaseTaskBudgetSettlementAndRevision`、`TestExhaustedBudgetBlocksRetryReassignAndAutoRecovery`、`TestExhaustedBudgetBlocksLegacyClaimStartAndExecution`、`TestExhaustedBudgetFencesVerifierProgramButAllowsRuleChecks`、`TestExhaustedHandoffRequiresOwnerAndCannotFundClaim`、`TestArchiveReleasesOnlyUnspentReservationsAndPreservesTasks`、`TestMigrationV39ReleasesLegacyArchiveReservationsOnce`、`TestWorkspaceBudgetReservationAndRelease`、`TestBudgetSettlementAndCancellationDoNotRefundSpentUnits`、`TestBudgetManagementRequiresOwner`、`TestRevisionCannotResetExhaustedTaskBudget`、`TestTenantPolicyEngineEnforcesBudgetAdapterKindAndRate`、`TestTenantPolicyArtifactPublishDenyBudgetAndRateLimit` |
 | MockHarness（十类场景） | 完成 | `TestMockHarnessFailureFixtures` 十个子场景全 PASS（2026-12-01，7.57s） |
 | Local Runner | 完成 | `TestLocalExecutionSucceedsAndReplays`、`TestLocalExecutionFailureAndTruncation`、`TestLocalExecutionTimeout`、`TestLocalExecutionCancelTerminatesDescendants`、`TestLocalExecutionCompletionTerminatesDescendants`、`TestLocalAdapterQuotaDeclarations` |

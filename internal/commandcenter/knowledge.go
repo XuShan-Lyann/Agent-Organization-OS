@@ -154,6 +154,48 @@ func migrateKnowledgeV42(tx *sql.Tx) error {
 	return nil
 }
 
+// Knowledge mutation receipts are historical snapshots. Revoking an entry
+// must remove its sensitive fields from those snapshots without deleting the
+// idempotency key, altering the fingerprint or rewriting historical metadata.
+// Identify the response shape as well as the tenant, workspace and entry ID:
+// unrelated command responses may reuse the same ID.
+const scrubKnowledgeReceiptSQL = `UPDATE cc_command SET response=json_set(response,'$.title','','$.content','','$.evidence_refs',json('[]'))
+ WHERE json_valid(response)
+ AND json_type(response,'$.proposed_by_kind')='text'
+ AND json_extract(response,'$.kind') IN ('task_summary','role_playbook','code_convention')
+ AND json_type(response,'$.title')='text'
+ AND json_type(response,'$.content')='text'
+ AND json_type(response,'$.evidence_refs')='array'
+ AND (json_extract(response,'$.title')<>'' OR json_extract(response,'$.content')<>'' OR json_array_length(response,'$.evidence_refs')<>0)`
+
+func redactKnowledgeReceipts(ctx context.Context, tx *sql.Tx, tenant, workspace, id string) error {
+	_, err := tx.ExecContext(ctx, scrubKnowledgeReceiptSQL+`
+ AND tenant_id=? AND json_extract(response,'$.workspace_id')=? AND json_extract(response,'$.id')=?`, tenant, workspace, id)
+	return err
+}
+
+// V43 is a data-only migration for entries already revoked under v42. The
+// entry table is the authority; never scrub an active entry in another scope.
+// Historical partial migration fixtures may not contain these tables.
+func migrateKnowledgeReceiptsV43(tx *sql.Tx) error {
+	for _, table := range []string{"cc_knowledge_entry", "cc_command"} {
+		present, err := tableExists(tx, table)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return nil
+		}
+	}
+	_, err := tx.Exec(scrubKnowledgeReceiptSQL + `
+ AND EXISTS (SELECT 1 FROM cc_knowledge_entry e
+ WHERE e.tenant_id=cc_command.tenant_id
+ AND e.workspace_id=json_extract(cc_command.response,'$.workspace_id')
+ AND e.id=json_extract(cc_command.response,'$.id')
+ AND e.status='revoked')`)
+	return err
+}
+
 const knowledgeColumns = `workspace_id,id,kind,project_id,title,content,content_truncated,evidence_refs_json,status,version,proposed_by,proposed_kind,proposed_at,decided_by,decision_reason,decided_at,updated_at`
 
 func scanKnowledgeEntry(row rowScanner) (KnowledgeEntry, error) {
@@ -381,6 +423,11 @@ func (s *Store) transitionKnowledgeEntry(ctx context.Context, p Principal, key, 
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return KnowledgeEntry{}, ErrConflict
+		}
+		if status == KnowledgeStatusRevoked {
+			if err := redactKnowledgeReceipts(ctx, tx, p.TenantID, workspace, id); err != nil {
+				return KnowledgeEntry{}, err
+			}
 		}
 		updated, err := readKnowledgeEntryTx(ctx, tx, p.TenantID, workspace, id)
 		if err != nil {

@@ -1502,6 +1502,14 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增
 - Web：`npx tsc --noEmit` 退出码 0；`node --experimental-strip-types --test tests/command-center.test.mjs` 70/70 PASS（含新增 `objections and context notes bind task scope, decision version, and redacted content`、`knowledge entries enforce draft, publication, deprecation, revocation, and version contracts`）；`tests/command-center-a11y.test.mjs tests/command-center-app.test.mjs tests/command-center-browser-evidence.test.mjs` 98/98 PASS（62.8s）。
 - 未验证：`-race`、远端 GitHub Actions、真实容器/浏览器渲染新面板与实机无障碍；桌面 `cmd/cc-desktop`、共享与移动客户端未新增 `objection.raise` / 知识库 / 上下文注记表单（其消息类型列表保持原有七类）；未验证真实提示词注入面（本仓库无提示词子系统，发布条目只写入只读表）。
 
+### 3.101 ADR-0038 知识撤销回执修复（2026-12-31，schema v43）
+
+- Windows / Go 1.27.4：`TestKnowledgeRevocationScrubsHistoricalReceipts` 与 `TestMigrationV43ScrubsPreviouslyRevokedKnowledgeReceipts` 在原 v42 代码上复现旧回执原文（退出码 1），修复后与原有 M1–M4、v39–42 迁移、验证器及执行生命周期专项测试合计 28 项 PASS（27.283s，`-tags skipCi -count=1`，退出码 0）。
+- 覆盖：草稿/批准/废止旧回执，数据库内容清理、跨租户与工作区同名条目隔离、同键异参仍冲突、v42 已撤销数据升级和重复打开。
+- 事务失败注入：`TestKnowledgeRevocationRollsBackOnReceiptFailure` 验证回执更新失败后条目、版本快照与旧回执均不变，同键重试成功。
+- 整包首次运行（436 PASS，1 FAIL）仅 `TestResolveSQLiteLifetimeDirAndExecutionCancelCLI` 的未转义 file URI 遇到沙箱临时目录名中的 `#`，被解释为片段；切换到不含 `#` 的独立临时目录，单项复跑 PASS，随后同一代码整包 `go test -tags skipCi ./internal/commandcenter -count=1 -timeout 12m -v` 437 项顶层测试 PASS、零 SKIP（230.746s，退出码 0），未修改或跳过任何原测试。
+- 所有测试使用临时 SQLite 与合成内容。未运行用户的实际数据库迁移，未获修复提交的远端 CI 证据。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：
