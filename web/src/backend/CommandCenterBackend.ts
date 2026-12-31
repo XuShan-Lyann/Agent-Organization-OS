@@ -1918,12 +1918,20 @@ export async function promoteContextNote(organization: string, project: string, 
 const knowledgeKinds = new Set(["task_summary", "role_playbook", "code_convention"]);
 const knowledgeStatuses = new Set(["draft", "published", "rejected", "deprecated", "revoked"]);
 
+function validKnowledgePrivacy(value: KnowledgeEntry | KnowledgeEntryVersion): boolean {
+  if (value.redacted_at === undefined) {return value.redacted_by === undefined && value.redaction_reason === undefined;}
+  return Number.isSafeInteger(value.redacted_at) && value.redacted_at > 0 &&
+    typeof value.redacted_by === "string" && Boolean(value.redacted_by) &&
+    (value.redaction_reason === "privacy" || value.redaction_reason === "confidential") &&
+    value.title === "" && value.content === "" && Array.isArray(value.evidence_refs) && value.evidence_refs.length === 0;
+}
+
 function checkedKnowledgeEntry(value: KnowledgeEntry, workspace: string, expectedID?: string): KnowledgeEntry {
   if (!value || value.workspace_id !== workspace || typeof value.id !== "string" || !value.id ||
     (expectedID !== undefined && value.id !== expectedID) || !knowledgeKinds.has(value.kind) || !knowledgeStatuses.has(value.status) ||
     typeof value.title !== "string" || typeof value.content !== "string" || !Array.isArray(value.evidence_refs) ||
     !Number.isSafeInteger(value.version) || value.version < 1 || !Number.isSafeInteger(value.proposed_at) || value.proposed_at <= 0 ||
-    !Number.isSafeInteger(value.updated_at) || value.updated_at <= 0) {
+    !Number.isSafeInteger(value.updated_at) || value.updated_at <= 0 || !validKnowledgePrivacy(value)) {
     throw new CommandCenterError(200, "invalid_response");
   }
   return value;
@@ -1984,12 +1992,24 @@ export async function revokeKnowledgeEntry(organization: string, workspace: stri
   return entry;
 }
 
+export async function redactKnowledgeEntry(organization: string, workspace: string, entryID: string, version: number, reason: "privacy" | "confidential", idempotencyKey: string): Promise<KnowledgeEntry> {
+  if (!Number.isSafeInteger(version) || version < 1 || (reason !== "privacy" && reason !== "confidential") || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<KnowledgeEntry>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/redact`, organization, undefined, {version, reason}, idempotencyKey);
+  const entry = checkedKnowledgeEntry(result, workspace, entryID);
+  if (!entry.redacted_at || entry.version <= version || entry.redaction_reason !== reason) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return entry;
+}
+
 export async function knowledgeEntryVersions(organization: string, workspace: string, entryID: string, signal?: AbortSignal): Promise<KnowledgeEntryVersion[]> {
   const result = await request<KnowledgeEntryVersion[]>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/versions`, organization, signal);
   return checkedArray(result).map((version) => {
     if (!version || version.workspace_id !== workspace || version.entry_id !== entryID || !knowledgeKinds.has(version.kind) ||
       !Number.isSafeInteger(version.version) || version.version < 1 || typeof version.title !== "string" || typeof version.content !== "string" ||
-      !Array.isArray(version.evidence_refs) || typeof version.published_by !== "string" || !Number.isSafeInteger(version.published_at) || version.published_at <= 0) {
+      !Array.isArray(version.evidence_refs) || typeof version.published_by !== "string" || !Number.isSafeInteger(version.published_at) || version.published_at <= 0 || !validKnowledgePrivacy(version)) {
       throw new CommandCenterError(200, "invalid_response");
     }
     return version;

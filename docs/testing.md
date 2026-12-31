@@ -1510,6 +1510,14 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增
 - 整包首次运行（436 PASS，1 FAIL）仅 `TestResolveSQLiteLifetimeDirAndExecutionCancelCLI` 的未转义 file URI 遇到沙箱临时目录名中的 `#`，被解释为片段；切换到不含 `#` 的独立临时目录，单项复跑 PASS，随后同一代码整包 `go test -tags skipCi ./internal/commandcenter -count=1 -timeout 12m -v` 437 项顶层测试 PASS、零 SKIP（230.746s，退出码 0），未修改或跳过任何原测试。
 - 所有测试使用临时 SQLite 与合成内容。未运行用户的实际数据库迁移，未获修复提交的远端 CI 证据。
 
+### 3.102 ADR-0038 独立知识隐私脱敏（2026-12-31，schema v44）
+
+- `TestKnowledgePrivacyRedactionPreservesStatusAcrossLifecycle`：旧实现七种组合失败（没有独立接口），新增实现七种组合均 PASS；原有知识生命周期、v42/v43 迁移与回执回归同批通过（4.144s，退出码 0）。
+- Web：`tsc --noEmit` 通过，`node --experimental-strip-types --test tests/command-center.test.mjs` 72/72 PASS；独立 API 契约校验脱敏状态及空正文、证据引用，拒绝泄漏正文的响应。
+- `TestKnowledgePrivacyRedactionScopeAndAtomicity`：不同工作区/租户同名条目隔离，回执更新故障注入导致整事务回滚，同键异参/二次独立脱敏冲突，HostRoutes 暴露专用 POST 路由。 `TestMigrationV44PreservesExistingKnowledgeAndSnapshots`：v43 数据升级及重复打开保留已发布条目和原始版本快照。
+- 正常 Windows 临时目录下，`go test -tags skipCi ./internal/commandcenter ./routers -count=1 -timeout 12m -v` 退出 0，两包合计 447 项顶层 PASS、零 SKIP；核心包 332.438s、routers 12.256s。修改的 Go 文件通过 `gofumpt -l` 与 `git diff --check`。
+- 仅本地合成数据与临时 SQLite；未进行真实运行数据库迁移、远端 CI 或实机浏览器验证。
+
 ## 4. 仍属集成层的测试
 
 以下包在去掉 `skipCi` 后尝试访问真实环境；缺少依赖时会显式 `t.Skip`，有依赖时仍执行原断言：

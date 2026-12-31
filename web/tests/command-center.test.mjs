@@ -2203,3 +2203,23 @@ test("knowledge entries enforce draft, publication, deprecation, revocation, and
   reply = {...revoked, content: "leaked"};
   await assert.rejects(Backend.revokeKnowledgeEntry("org", workspace, "kb-1", 3, "privacy", "kb-bad-revoke"), (err) => err.code === "invalid_response");
 });
+
+test("knowledge privacy redaction preserves historical status and rejects uncleared content", async (t) => {
+  const original = {workspace_id: "default", id: "kb-private", kind: "task_summary", project_id: "demo", title: "Synthetic title", content: "Synthetic content", evidence_refs: ["synthetic"], status: "rejected", version: 2, proposed_by: "mock", proposed_by_kind: "mock_harness", proposed_at: 10, updated_at: 10, decided_by: "reviewer", decision_reason: "rejected", decided_at: 11};
+  const cleared = {...original, version: 3, title: "", content: "", evidence_refs: [], redacted_at: 12, redacted_by: "owner", redaction_reason: "privacy"};
+  const calls = [];
+  let reply = cleared;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    calls.push([path, options.method, options.headers["Idempotency-Key"], options.body ? JSON.parse(options.body) : undefined]);
+    return json(reply);
+  });
+  const result = await Backend.redactKnowledgeEntry("org", "default", "kb-private", 2, "privacy", "kb-redact");
+  assert.equal(result.status, "rejected");
+  assert.equal(result.decision_reason, "rejected");
+  assert.deepEqual(calls[0], ["/api/command-center/v1/workspaces/default/knowledge/kb-private/redact", "POST", "kb-redact", {version: 2, reason: "privacy"}]);
+  await assert.rejects(Backend.redactKnowledgeEntry("org", "default", "kb-private", 2, "other", "kb-bad"));
+  reply = {...cleared, content: "synthetic leaked content"};
+  await assert.rejects(Backend.redactKnowledgeEntry("org", "default", "kb-private", 2, "privacy", "kb-bad-response"), (err) => err.code === "invalid_response");
+  reply = [cleared];
+  assert.equal((await Backend.listKnowledge("org", "default"))[0].redacted_by, "owner");
+});

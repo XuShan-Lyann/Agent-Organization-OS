@@ -10,6 +10,7 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 ### Fixed
 
 - Knowledge revocation now scrubs historical mutation receipts in the same transaction, scoped by tenant, workspace and entry ID, retaining idempotency keys, fingerprints and historical metadata. Schema v43 is a data-only backfill for entries previously revoked under v42.
+- Added owner-only independent knowledge privacy redaction (schema v44): clear content, versions and command receipts even in paused or terminal workspaces, preserve business status and original decisions, and fence future transitions.
 
 ### Added
 

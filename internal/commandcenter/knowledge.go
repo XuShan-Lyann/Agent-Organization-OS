@@ -58,38 +58,44 @@ type KnowledgeTransitionInput struct {
 }
 
 type KnowledgeEntry struct {
-	WorkspaceID      string    `json:"workspace_id"`
-	ID               string    `json:"id"`
-	Kind             string    `json:"kind"`
-	ProjectID        string    `json:"project_id"`
-	Title            string    `json:"title"`
-	Content          string    `json:"content"`
-	Truncated        bool      `json:"truncated,omitempty"`
-	EvidenceRefs     []string  `json:"evidence_refs"`
-	Status           string    `json:"status"`
-	Version          int64     `json:"version"`
-	PublishedVersion int64     `json:"published_version,omitempty"`
-	ProposedBy       string    `json:"proposed_by"`
-	ProposedByKind   ActorKind `json:"proposed_by_kind"`
-	ProposedAt       int64     `json:"proposed_at"`
-	DecidedBy        string    `json:"decided_by,omitempty"`
-	DecisionReason   string    `json:"decision_reason,omitempty"`
-	DecidedAt        int64     `json:"decided_at,omitempty"`
-	UpdatedAt        int64     `json:"updated_at"`
+	WorkspaceID      string          `json:"workspace_id"`
+	ID               string          `json:"id"`
+	Kind             string          `json:"kind"`
+	ProjectID        string          `json:"project_id"`
+	Title            string          `json:"title"`
+	Content          string          `json:"content"`
+	Truncated        bool            `json:"truncated,omitempty"`
+	EvidenceRefs     []string        `json:"evidence_refs"`
+	Status           string          `json:"status"`
+	Version          int64           `json:"version"`
+	PublishedVersion int64           `json:"published_version,omitempty"`
+	ProposedBy       string          `json:"proposed_by"`
+	ProposedByKind   ActorKind       `json:"proposed_by_kind"`
+	ProposedAt       int64           `json:"proposed_at"`
+	DecidedBy        string          `json:"decided_by,omitempty"`
+	DecisionReason   string          `json:"decision_reason,omitempty"`
+	DecidedAt        int64           `json:"decided_at,omitempty"`
+	UpdatedAt        int64           `json:"updated_at"`
+	RedactedAt       int64           `json:"redacted_at,omitempty"`
+	RedactedBy       string          `json:"redacted_by,omitempty"`
+	RedactionReason  RedactionReason `json:"redaction_reason,omitempty"`
 }
 
 type KnowledgeEntryVersion struct {
-	WorkspaceID  string   `json:"workspace_id"`
-	EntryID      string   `json:"entry_id"`
-	Version      int64    `json:"version"`
-	Kind         string   `json:"kind"`
-	Title        string   `json:"title"`
-	Content      string   `json:"content"`
-	EvidenceRefs []string `json:"evidence_refs"`
-	PublishedBy  string   `json:"published_by"`
-	PublishedAt  int64    `json:"published_at"`
-	RevokedAt    int64    `json:"revoked_at,omitempty"`
-	RevokeReason string   `json:"revoke_reason,omitempty"`
+	WorkspaceID     string          `json:"workspace_id"`
+	EntryID         string          `json:"entry_id"`
+	Version         int64           `json:"version"`
+	Kind            string          `json:"kind"`
+	Title           string          `json:"title"`
+	Content         string          `json:"content"`
+	EvidenceRefs    []string        `json:"evidence_refs"`
+	PublishedBy     string          `json:"published_by"`
+	PublishedAt     int64           `json:"published_at"`
+	RevokedAt       int64           `json:"revoked_at,omitempty"`
+	RevokeReason    string          `json:"revoke_reason,omitempty"`
+	RedactedAt      int64           `json:"redacted_at,omitempty"`
+	RedactedBy      string          `json:"redacted_by,omitempty"`
+	RedactionReason RedactionReason `json:"redaction_reason,omitempty"`
 }
 
 const knowledgeSchema = `
@@ -159,13 +165,14 @@ func migrateKnowledgeV42(tx *sql.Tx) error {
 // idempotency key, altering the fingerprint or rewriting historical metadata.
 // Identify the response shape as well as the tenant, workspace and entry ID:
 // unrelated command responses may reuse the same ID.
-const scrubKnowledgeReceiptSQL = `UPDATE cc_command SET response=json_set(response,'$.title','','$.content','','$.evidence_refs',json('[]'))
- WHERE json_valid(response)
+const knowledgeReceiptShapeSQL = ` WHERE json_valid(response)
  AND json_type(response,'$.proposed_by_kind')='text'
  AND json_extract(response,'$.kind') IN ('task_summary','role_playbook','code_convention')
  AND json_type(response,'$.title')='text'
  AND json_type(response,'$.content')='text'
- AND json_type(response,'$.evidence_refs')='array'
+ AND json_type(response,'$.evidence_refs')='array'`
+
+const scrubKnowledgeReceiptSQL = `UPDATE cc_command SET response=json_set(response,'$.title','','$.content','','$.evidence_refs',json('[]'))` + knowledgeReceiptShapeSQL + `
  AND (json_extract(response,'$.title')<>'' OR json_extract(response,'$.content')<>'' OR json_array_length(response,'$.evidence_refs')<>0)`
 
 func redactKnowledgeReceipts(ctx context.Context, tx *sql.Tx, tenant, workspace, id string) error {
@@ -207,7 +214,7 @@ func scanKnowledgeEntry(row rowScanner) (KnowledgeEntry, error) {
 	)
 	err := row.Scan(&entry.WorkspaceID, &entry.ID, &entry.Kind, &entry.ProjectID, &entry.Title, &entry.Content, &truncated,
 		&refsJSON, &entry.Status, &entry.Version, &entry.ProposedBy, &entry.ProposedByKind, &entry.ProposedAt,
-		&entry.DecidedBy, &entry.DecisionReason, &entry.DecidedAt, &entry.UpdatedAt, &published)
+		&entry.DecidedBy, &entry.DecisionReason, &entry.DecidedAt, &entry.UpdatedAt, &entry.RedactedAt, &entry.RedactedBy, &entry.RedactionReason, &published)
 	if errors.Is(err, sql.ErrNoRows) {
 		return KnowledgeEntry{}, ErrNotFound
 	}
@@ -227,7 +234,7 @@ func scanKnowledgeEntry(row rowScanner) (KnowledgeEntry, error) {
 	return entry, nil
 }
 
-const knowledgeEntrySelect = `SELECT e.workspace_id,e.id,e.kind,e.project_id,e.title,e.content,e.content_truncated,e.evidence_refs_json,e.status,e.version,e.proposed_by,e.proposed_kind,e.proposed_at,e.decided_by,e.decision_reason,e.decided_at,e.updated_at,(SELECT v.version FROM cc_knowledge_entry_version v WHERE v.tenant_id=e.tenant_id AND v.workspace_id=e.workspace_id AND v.entry_id=e.id ORDER BY v.version DESC LIMIT 1) FROM cc_knowledge_entry e`
+const knowledgeEntrySelect = `SELECT e.workspace_id,e.id,e.kind,e.project_id,e.title,e.content,e.content_truncated,e.evidence_refs_json,e.status,e.version,e.proposed_by,e.proposed_kind,e.proposed_at,e.decided_by,e.decision_reason,e.decided_at,e.updated_at,e.redacted_at,e.redacted_by,e.redaction_reason,(SELECT v.version FROM cc_knowledge_entry_version v WHERE v.tenant_id=e.tenant_id AND v.workspace_id=e.workspace_id AND v.entry_id=e.id ORDER BY v.version DESC LIMIT 1) FROM cc_knowledge_entry e`
 
 func readKnowledgeEntryTx(ctx context.Context, tx *sql.Tx, tenantID, workspace, id string) (KnowledgeEntry, error) {
 	return scanKnowledgeEntry(tx.QueryRowContext(ctx, knowledgeEntrySelect+` WHERE e.tenant_id=? AND e.workspace_id=? AND e.id=?`, tenantID, workspace, id))
@@ -338,7 +345,7 @@ func (s *Store) DecideKnowledgeEntry(ctx context.Context, p Principal, key, work
 		if err != nil {
 			return KnowledgeEntry{}, err
 		}
-		if entry.Status != KnowledgeStatusDraft || entry.Version != in.Version {
+		if entry.RedactedAt != 0 || entry.Status != KnowledgeStatusDraft || entry.Version != in.Version {
 			return KnowledgeEntry{}, ErrConflict
 		}
 		now := s.now().Unix()
@@ -388,7 +395,7 @@ func (s *Store) transitionKnowledgeEntry(ctx context.Context, p Principal, key, 
 		if err != nil {
 			return KnowledgeEntry{}, err
 		}
-		if entry.Version != in.Version {
+		if entry.RedactedAt != 0 || entry.Version != in.Version {
 			return KnowledgeEntry{}, ErrConflict
 		}
 		switch status {
@@ -500,7 +507,7 @@ func (s *Store) KnowledgeEntryVersions(ctx context.Context, p Principal, workspa
 	if _, err := readKnowledgeEntryTx(ctx, tx, p.TenantID, workspace, id); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT workspace_id,entry_id,version,kind,title,content,evidence_refs_json,published_by,published_at,revoked_at,revoke_reason FROM cc_knowledge_entry_version WHERE tenant_id=? AND workspace_id=? AND entry_id=? ORDER BY version`, p.TenantID, workspace, id)
+	rows, err := tx.QueryContext(ctx, `SELECT workspace_id,entry_id,version,kind,title,content,evidence_refs_json,published_by,published_at,revoked_at,revoke_reason,redacted_at,redacted_by,redaction_reason FROM cc_knowledge_entry_version WHERE tenant_id=? AND workspace_id=? AND entry_id=? ORDER BY version`, p.TenantID, workspace, id)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +518,7 @@ func (s *Store) KnowledgeEntryVersions(ctx context.Context, p Principal, workspa
 			v        KnowledgeEntryVersion
 			refsJSON string
 		)
-		if err := rows.Scan(&v.WorkspaceID, &v.EntryID, &v.Version, &v.Kind, &v.Title, &v.Content, &refsJSON, &v.PublishedBy, &v.PublishedAt, &v.RevokedAt, &v.RevokeReason); err != nil {
+		if err := rows.Scan(&v.WorkspaceID, &v.EntryID, &v.Version, &v.Kind, &v.Title, &v.Content, &refsJSON, &v.PublishedBy, &v.PublishedAt, &v.RevokedAt, &v.RevokeReason, &v.RedactedAt, &v.RedactedBy, &v.RedactionReason); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(refsJSON), &v.EvidenceRefs); err != nil {

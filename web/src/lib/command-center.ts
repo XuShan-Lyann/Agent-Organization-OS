@@ -1385,7 +1385,12 @@ export interface KnowledgeEntry {
   decision_reason?: string;
   decided_at?: number;
   updated_at: number;
+  redacted_at?: number;
+  redacted_by?: string;
+  redaction_reason?: KnowledgePrivacyReason;
 }
+
+export type KnowledgePrivacyReason = "privacy" | "confidential";
 
 export interface KnowledgeEntryVersion {
   workspace_id: string;
@@ -1399,6 +1404,9 @@ export interface KnowledgeEntryVersion {
   published_at: number;
   revoked_at?: number;
   revoke_reason?: string;
+  redacted_at?: number;
+  redacted_by?: string;
+  redaction_reason?: KnowledgePrivacyReason;
 }
 
 export interface HarnessHandoffRecord {

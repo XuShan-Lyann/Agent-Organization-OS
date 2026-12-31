@@ -114,6 +114,7 @@ func HostRoutes() []HostRoute {
 		{"/v1/workspaces/{workspace}/knowledge/{entry}/decide", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/knowledge/{entry}/deprecate", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/knowledge/{entry}/revoke", []string{http.MethodPost}},
+		{"/v1/workspaces/{workspace}/knowledge/{entry}/redact", []string{http.MethodPost}},
 		{"/v1/workspaces/{workspace}/knowledge/{entry}/versions", []string{http.MethodGet}},
 		{"/v1/workspaces/{workspace}/team-matrix", []string{http.MethodGet}},
 		{"/v1/workspaces/{workspace}/teams", []string{http.MethodPost}},

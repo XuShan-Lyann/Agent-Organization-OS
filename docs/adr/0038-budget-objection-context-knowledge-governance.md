@@ -115,6 +115,10 @@ Rejection by itself leaves downstream gates pending.
   `.../versions`, MCP `knowledge.list` and `ccctl knowledge` are read-only; nothing is injected
   into prompts and no role, policy, budget or task state changes.
 
+#### Independent privacy redaction (v44, owner confirmed 2026-12-31)
+
+Owner-only `POST /v1/workspaces/{workspace}/knowledge/{entry}/redact` with an idempotency key, optimistic entry version and bounded `privacy|confidential` reason code may clear a draft, rejected, published or deprecated entry even inside a paused, archived or cancelled workspace. This exception does not enable other writes. Add an independent, immutable privacy fact (`redacted_at`, `redacted_by`, `redaction_reason`) to the entry and snapshots, clear their title/content/evidence refs and mark matching historical command receipts in the same transaction. Business status and original decisions remain unchanged; the optimistic entry version increments, all ordinary subsequent knowledge transitions conflict and old receipts cannot restore content. Already revoked entries are already cleared. All task, workspace, role, budget and policy state stays unchanged. This is logical privacy redaction, not erasure of backups or existing client copies.
+
 ### D2. Objections to human decisions (milestone M2)
 
 - New structured message type `objection.raise`. It must bind the target

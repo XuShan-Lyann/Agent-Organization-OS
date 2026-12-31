@@ -1,6 +1,6 @@
 # 实现状态表
 
-> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。本地 schema 为 v43，归档预留修复与 ADR-0038 M1–M4 见 §3.108–§3.109，知识撤销回执修复见 §3.110。早期核验时间、提交与测试数量均属于各自的历史快照。
+> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。本地 schema 为 v44，归档预留修复与 ADR-0038 M1–M4 见 §3.108–§3.109，知识撤销回执修复见 §3.110，独立隐私脱敏见 §3.111。早期核验时间、提交与测试数量均属于各自的历史快照。
 
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
@@ -1148,6 +1148,12 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 - 问题：v42 撤销条目时清除了条目及版本快照，但 `cc_command.response` 中草稿/审批/废止的历史回执仍保有原始字段，重复请求可读到已撤销数据。
 - 修复：撤销事务按租户、工作区、条目 ID 与知识回执形态清除标题、正文、证据引用；不删除命令、不改命令指纹与历史版本/状态，不影响同名跨域条目。v43 为仅数据迁移，清除已撤销条目的历史回执，不新增表或字段。
 - 证据：`TestKnowledgeRevocationScrubsHistoricalReceipts`、`TestMigrationV43ScrubsPreviouslyRevokedKnowledgeReceipts` 在原代码上失败，修复后通过；同一批 26 项已有专项回归通过；`TestKnowledgeRevocationRollsBackOnReceiptFailure` 注入回执更新故障后验证整事务回滚及同键重试。使用正常 Windows 临时目录复跑核心包 437 项全通过、零跳过。详见 `docs/testing.md` §3.101。仅临时合成数据，未运行生产数据库迁移。
+
+## 3.111 知识条目独立隐私脱敏（2026-12-31，schema v44）
+
+- 所有者明确选择独立脱敏标志，新增 `POST /v1/workspaces/{workspace}/knowledge/{entry}/redact`（版本、幂等键、`privacy|confidential` 原因码）。人类组织 owner 专属；暂停、归档、取消工作区仍可执行这个隐私例外，正常生命周期准入规则不放宽。
+- 事务清理标题、内容、证据引用及全部历史版本/幂等回执，记录 `redacted_at/by/reason`，保留知识状态、原审批原因与时间、版本快照编号。不修改任务、权限、预算或工作区状态。条目乐观版本加一；已脱敏条目不再进入发布、驳回、废止或业务撤销。
+- REST/Host、Web owner 隐私脱敏按钮（显式确认）与只读投影共用同一后端规则。v44 仅增加隐私事实列，不改既有条目和版本快照。测试 `TestKnowledgePrivacyRedactionPreservesStatusAcrossLifecycle` 七种组合先失败后通过；Web 契约测试 72/72、TypeScript 检查通过；`TestKnowledgePrivacyRedactionScopeAndAtomicity`、`TestMigrationV44PreservesExistingKnowledgeAndSnapshots` 通过；核心与宿主路由整包 447 项顶层 PASS、零 SKIP，两个包均退出 0。本轮不处理证据引用验证、分页、异议过期策略。
 
 ## 4. 本次发现的文档冲突与处理
 

@@ -388,6 +388,13 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		}
 		return store.RevokeKnowledgeEntry(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("entry"), in)
 	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/knowledge/{entry}/redact", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in KnowledgePrivacyRedaction
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.RedactKnowledgeEntry(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("entry"), in)
+	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/knowledge/{entry}/versions", a.route(func(r *http.Request, p Principal) (any, error) {
 		return store.KnowledgeEntryVersions(r.Context(), p, r.PathValue("workspace"), r.PathValue("entry"))
 	}))

@@ -349,6 +349,9 @@ const knowledgeStatusLabels: Record<KnowledgeEntry["status"], [string, string]> 
 // ADR-0038 M4: versioned workspace knowledge. Only a human owner/reviewer can
 // publish, deprecate or redact-revoke; nothing here edits prompts or policy.
 export function KnowledgePanel({organization, workspace, canReview, l}: {organization: string; workspace: Workspace; canReview: boolean; l: Labels}) {
+  const canDecide = canReview && (workspace.state ?? "active") === "active";
+  const canRedact = workspace.role === "owner";
+  const privacyAttempt = React.useRef<{fingerprint: string; key: string} | null>(null);
   const [entries, setEntries] = React.useState<KnowledgeEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<unknown>(null);
@@ -362,7 +365,7 @@ export function KnowledgePanel({organization, workspace, canReview, l}: {organiz
   }, [organization, workspace.id]);
   React.useEffect(() => {const controller = new AbortController(); void load(controller.signal); return () => controller.abort();}, [load]);
   const act = async (entry: KnowledgeEntry, action: "approve" | "reject" | "deprecate" | "revoke") => {
-    if (busy || !canReview) {return;}
+    if (busy || !canDecide || entry.redacted_at) {return;}
     const reason = (reasons[entry.id] ?? "").trim() || `Human ${action} knowledge entry`;
     setBusy(true); setError(null);
     try {
@@ -373,22 +376,35 @@ export function KnowledgePanel({organization, workspace, canReview, l}: {organiz
       await load();
     } catch (failure) {setError(failure);} finally {setBusy(false);}
   };
+  const redact = async (entry: KnowledgeEntry) => {
+    if (busy || !canRedact || entry.redacted_at || entry.status === "revoked") {return;}
+    if (!window.confirm(l("Permanently clear this entry and all copies in its stored versions and command receipts? The original decision status will be kept.", "永久清除此条目、历史版本及命令回执中的内容？原审批状态仍会保留。"))) {return;}
+    setBusy(true); setError(null);
+    try {
+      const fingerprint = JSON.stringify([organization, workspace.id, entry.id, entry.version, "privacy"]);
+      privacyAttempt.current = idempotencyAttempt("workbench-knowledge-redact", workspace.id, fingerprint, privacyAttempt.current);
+      await Backend.redactKnowledgeEntry(organization, workspace.id, entry.id, entry.version, "privacy", privacyAttempt.current.key);
+      privacyAttempt.current = null;
+      await load();
+    } catch (failure) {setError(failure);} finally {setBusy(false);}
+  };
   return <div className="min-w-0 space-y-2">
     <h4 className="text-xs font-medium">{l("Knowledge entries", "知识库条目")}</h4>
     <p className="text-[11px] text-muted-foreground">{l("Agents may only submit redacted draft proposals with objective evidence. A human owner or reviewer publishes a read-only version; published entries are never injected into prompts automatically.", "Agent 只能提交脱敏并绑定客观证据的草稿；由人工所有者或评审发布只读版本，已发布条目绝不会自动写入提示词。")}</p>
     {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => void load()} />}
     {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading knowledge entries…", "正在加载知识库条目…")}</p> : entries.length === 0 ? <p className="text-xs text-muted-foreground">{l("No knowledge entries in this workspace.", "当前工作区尚无知识库条目。")}</p> : <div className="min-w-0 space-y-2">{entries.map((entry) => <div key={entry.id} className="min-w-0 space-y-1 rounded-md border p-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-2"><span className="break-all font-mono font-medium">{entry.id}</span><Badge variant="outline">{entry.kind}</Badge><Badge variant={entry.status === "published" ? "default" : entry.status === "rejected" || entry.status === "revoked" ? "destructive" : "secondary"}>{l(...knowledgeStatusLabels[entry.status])}</Badge><span className="text-[10px] text-muted-foreground">v{entry.version}{entry.published_version ? ` · ${l("published", "发布版")} v${entry.published_version}` : ""}</span></div>
-      {entry.title ? <p className="break-words font-medium">{entry.title}</p> : <p className="text-muted-foreground">{l("Content revoked and cleared.", "内容已撤销并清除。")}</p>}
+      {entry.redacted_at ? <p className="text-muted-foreground"><Badge variant="outline">{l("Privacy redacted", "隐私脱敏")}</Badge> {l("Content cleared; original status retained.", "内容已清除，保留原状态。")}</p> : entry.title ? <p className="break-words font-medium">{entry.title}</p> : <p className="text-muted-foreground">{l("Content revoked and cleared.", "内容已撤销并清除。")}</p>}
       {entry.content && <p className="whitespace-pre-wrap break-words text-[11px]">{entry.content}</p>}
       {entry.evidence_refs.length > 0 && <p className="break-all text-[10px] text-muted-foreground">{l("Evidence", "证据")}: {entry.evidence_refs.join(", ")} · {entry.proposed_by}</p>}
       {entry.status !== "draft" && entry.decided_by && <p className="text-[10px] text-muted-foreground">{entry.decided_by}: {entry.decision_reason}</p>}
-      {canReview && (entry.status === "draft" || entry.status === "published" || entry.status === "deprecated") && <div className="flex min-w-0 flex-wrap items-center gap-1 pt-1">
+      {canDecide && !entry.redacted_at && (entry.status === "draft" || entry.status === "published" || entry.status === "deprecated") && <div className="flex min-w-0 flex-wrap items-center gap-1 pt-1">
         <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " min-w-0 flex-1"} value={reasons[entry.id] ?? ""} maxLength={300} disabled={busy} onChange={(event) => setReasons((prev) => ({...prev, [entry.id]: event.target.value}))} placeholder={l("Decision rationale", "审批或处置理由")} />
         {entry.status === "draft" && <><Button size="sm" type="button" disabled={busy} onClick={() => void act(entry, "approve")}>{l("Publish", "批准发布")}</Button><Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void act(entry, "reject")}>{l("Reject", "驳回")}</Button></>}
         {entry.status === "published" && <><Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void act(entry, "deprecate")}>{l("Deprecate", "废止")}</Button><Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(entry, "revoke")}>{l("Revoke", "撤销并清除")}</Button></>}
         {entry.status === "deprecated" && <Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(entry, "revoke")}>{l("Revoke", "撤销并清除")}</Button>}
       </div>}
+      {canRedact && !entry.redacted_at && entry.status !== "revoked" && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void redact(entry)}>{l("Privacy redact", "隐私脱敏（保留原状态）")}</Button>}
     </div>)}</div>}
   </div>;
 }
