@@ -619,11 +619,12 @@ func TestMigrationReconcilesHistoricalBlockedTasks(t *testing.T) {
 	if gotUnlock.State != Ready {
 		t.Fatalf("unlockChild state = %s, want ready", gotUnlock.State)
 	}
-	// Reserved budget should exclude child1 (15) + child2 (20), leaving done-root (5) + unlock (5) + archived-p (10) = 20.
+	// V39 releases archived-p (10), independently of the v26 child reconciliation.
+	// Only done-root (5) and unlock (5) retain their allocations.
 	budget, err := reopened.WorkspaceBudget(ctx, operator, DefaultWorkspace)
 	budget = must(t, budget, err)
-	if budget.Reserved != 20 {
-		t.Fatalf("budget.Reserved = %d, want 20", budget.Reserved)
+	if budget.Reserved != 10 {
+		t.Fatalf("budget.Reserved = %d, want 10", budget.Reserved)
 	}
 	events := mustEvents(t)(reopened.Events(ctx, operator, p.ID, 0, 100))
 	var c1Cancel, c2Cancel, unlockReady bool

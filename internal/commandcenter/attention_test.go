@@ -89,7 +89,7 @@ func TestAttentionApprovalLifecycle(t *testing.T) {
 	}
 	item := attentionItem(t, out, "approval:"+task.ID)
 	if item.Kind != AttentionApproval || item.Reason != ReasonAwaitingReview || item.State != AwaitingReview ||
-		item.Version != review.Version || item.Title != task.Title || !equalActions(item.Actions, ActionReview, ActionRevision) {
+		item.Version != review.Version || item.Title != task.Title || !equalActions(item.Actions, ActionReview) {
 		t.Fatalf("item=%+v", item)
 	}
 	if item.UpdatedAt <= 0 {
@@ -319,7 +319,7 @@ func TestAttentionHTTPContract(t *testing.T) {
 	if len(out.Items) != 1 || out.Items[0].TaskID != task.ID || out.SideEffects || out.Counts.Approval != 1 {
 		t.Fatalf("attention=%+v", out)
 	}
-	if !strings.Contains(body.Body.String(), `"side_effects":false`) || !strings.Contains(body.Body.String(), `"actions":["review","revision"]`) {
+	if !strings.Contains(body.Body.String(), `"side_effects":false`) || !strings.Contains(body.Body.String(), `"actions":["review"]`) {
 		t.Fatalf("attention body=%s", body.Body.String())
 	}
 }
@@ -412,4 +412,62 @@ func a2aGet(t *testing.T, url, secret string) (*http.Response, []byte) {
 		t.Fatal(err)
 	}
 	return response, data
+}
+
+func TestAttentionReflectsRoleBudgetAndCancellationBoundaries(t *testing.T) {
+	s := setup(t)
+	viewer := secondHuman(t, s, "viewer", RoleViewer)
+	writer := secondHuman(t, s, "writer", RoleOperator)
+	reviewer := secondHuman(t, s, "reviewer", RoleReviewer)
+	feed := func(p Principal) Attention { return mustAttention(t)(s.Attention(ctx, p, "demo", AttentionRequest{})) }
+	check := func(p Principal, id string, want ...string) {
+		t.Helper()
+		item := attentionItem(t, feed(p), "approval:"+id)
+		if item.Actions == nil || !equalActions(item.Actions, want...) {
+			t.Fatalf("%s %s got %v want %v", p.ActorID, id, item.Actions, want)
+		}
+	}
+	r := start(t, s, create(t, s, "result"))
+	sub := mustTask(t)(s.SubmitResult(ctx, mock, "submit", "demo", r.ID, MockResult(r, "fixture", 4)))
+	check(viewer, r.ID)
+	check(writer, r.ID)
+	check(reviewer, r.ID, ActionReview)
+	rej := mustTask(t)(s.Review(ctx, reviewer, "reject", "demo", r.ID, Review{sub.Version, sub.ArtifactVersion, sub.ArtifactHash, false, "revise"}))
+	check(reviewer, r.ID)
+	check(writer, r.ID, ActionRevision, ActionCancel)
+	setLimit(t, s, 9)
+	check(writer, r.ID, ActionCancel)
+	alertID := "alert:" + r.ID + ":budget_exhausted"
+	if !hasAttentionItem(feed(operator), alertID) {
+		t.Fatal("missing workspace shortfall")
+	}
+	_, err := s.RequestRevision(ctx, writer, "cannot-afford", "demo", r.ID, Revision{rej.Version, "change"})
+	requireError(t, err, ErrQuota)
+	okVal[WorkspaceBudget](t)(s.SetWorkspaceBudget(ctx, operator, "limit-10", DefaultWorkspace, BudgetLimit{Version: budgetSnapshot(t, s).Version, Limit: 10}))
+	if hasAttentionItem(feed(operator), alertID) {
+		t.Fatal("stale workspace shortfall")
+	}
+	check(writer, r.ID, ActionRevision, ActionCancel)
+	okVal[WorkspaceBudget](t)(s.SetWorkspaceBudget(ctx, operator, "limit-100", DefaultWorkspace, BudgetLimit{Version: budgetSnapshot(t, s).Version, Limit: 100}))
+	failed := exhaustedFailure(t, s, "failed")
+	check(operator, failed.ID, ActionCancel)
+	check(viewer, failed.ID)
+	extra := mustTask(t)(s.IncreaseTaskBudget(ctx, operator, "extra", "demo", failed.ID, TaskBudgetIncrease{failed.Version, 2}))
+	check(operator, extra.ID, ActionRetry, ActionReassign, ActionCancel)
+	running := start(t, s, create(t, s, "stop"))
+	mustTask(t)(s.RequestCancel(ctx, operator, "request", "demo", running.ID, Versioned{running.Version}))
+	check(operator, running.ID, ActionCancel)
+	check(viewer, running.ID)
+}
+
+func TestAttentionHasNoActionsOnArchivedRejection(t *testing.T) {
+	s := setup(t)
+	r := start(t, s, create(t, s, "result"))
+	sub := mustTask(t)(s.SubmitResult(ctx, mock, "submit", "demo", r.ID, MockResult(r, "fixture", 1)))
+	mustTask(t)(s.Review(ctx, operator, "reject", "demo", r.ID, Review{sub.Version, sub.ArtifactVersion, sub.ArtifactHash, false, "revise"}))
+	okVal[Project](t)(s.ArchiveProject(ctx, operator, "archive", "demo", LifecycleCommand{Version: 1}))
+	feed := mustAttention(t)(s.Attention(ctx, operator, "demo", AttentionRequest{}))
+	if item := attentionItem(t, feed, "approval:"+r.ID); len(item.Actions) != 0 {
+		t.Fatal(item)
+	}
 }

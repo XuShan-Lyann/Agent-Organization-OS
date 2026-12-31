@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"time"
 )
 
 // Backfill only bound projects. Existing liabilities are retained even when
@@ -232,14 +233,14 @@ func (s *Store) reserveRevision(ctx context.Context, tx *sql.Tx, p Principal, t 
 	if err != nil {
 		return err
 	}
-	if a.Reserved != 0 {
-		return ErrConflict
+	if t.budgetExhausted() {
+		return ErrTaskBudgetExhausted
 	}
 	remaining := t.Budget - t.Usage
-	if remaining <= 0 {
-		return ErrQuota
+	if remaining == a.Reserved {
+		return nil
 	}
-	if err := s.changeBudget(ctx, tx, p, a.Workspace, t.ProjectID, t.ID, "revision_reserved", remaining, 0); err != nil {
+	if err := s.changeBudget(ctx, tx, p, a.Workspace, t.ProjectID, t.ID, "revision_reserved", remaining-a.Reserved, 0); err != nil {
 		return err
 	}
 	return updateAllocation(ctx, tx, p, t, a, remaining, a.Spent)
@@ -323,4 +324,71 @@ func (s *Store) BudgetEvents(ctx context.Context, p Principal, workspace string,
 		result = append(result, e)
 	}
 	return result, rows.Err()
+}
+
+// Closed projects cannot start or cancel work. Keep the tasks, historical
+// spending and review records intact and release only outstanding reservations.
+func (s *Store) releaseProjectReservations(ctx context.Context, tx *sql.Tx, p Principal, project string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT task_id FROM cc_task_allocation
+ WHERE tenant_id=? AND project_id=? AND reserved_units>0 ORDER BY task_id`, p.TenantID, project)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		task, err := readTask(ctx, tx, p, project, id)
+		if err != nil {
+			return err
+		}
+		if err := s.releaseTaskBudget(ctx, tx, p, task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// V39 is a data-only migration. The schema stamp, allocation updates, workspace
+// balances and per-task release events are committed together.
+func migrateArchivedBudgetV39(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT tenant_id,id FROM cc_project WHERE state=? ORDER BY tenant_id,id`, LifecycleArchived)
+	if err != nil {
+		return err
+	}
+	type entry struct{ tenant, project string }
+	var projects []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.tenant, &e.project); err != nil {
+			rows.Close()
+			return err
+		}
+		projects = append(projects, e)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s := Store{now: time.Now}
+	for _, e := range projects {
+		if err := s.releaseProjectReservations(context.Background(), tx, platformPrincipal(e.tenant), e.project); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -639,6 +639,24 @@ func TestCommandCenterHostSessionIntegration(t *testing.T) {
 	assert(serve("POST", base+"/projects", ownerCookie, organization.ID, "cross-origin", `{"id":"denied","name":"Denied"}`, "https://unrelated.example"), 403)
 	assert(serve("POST", base+"/projects", ownerCookie, organization.ID, "oversized", `{"id":"denied","name":"Denied"}`+strings.Repeat(" ", int(commandcenter.MaxHostBodyBytes)), origin), 413)
 	assert(serve("POST", base+"/projects/sample/tasks/notes/claim", ownerCookie, organization.ID, "no-execution", `{}`, origin), 404)
+	// The owner's versioned budget command must survive host routing and
+	// receipt replay. Neither a revoked viewer nor another origin may use it.
+	budgetPath := base + "/projects/sample/tasks/notes/increase-budget"
+	const increment = `{"version":1,"delta":2}`
+	assert(serve("POST", budgetPath, viewerCookie, organization.ID, "notes-grant", increment, origin), 403)
+	assert(serve("POST", budgetPath, ownerCookie, organization.ID, "notes-grant", increment, "https://unrelated.example"), 403)
+	// "grant" already authorized a membership change. Reusing it for a
+	// different command must conflict even though both are owner actions.
+	assert(serve("POST", budgetPath, ownerCookie, organization.ID, "grant", increment, origin), 409)
+	for range 2 {
+		granted := serve("POST", budgetPath, ownerCookie, organization.ID, "notes-grant", increment, origin)
+		assert(granted, 200)
+		var task commandcenter.Task
+		if err := json.Unmarshal(granted.Body.Bytes(), &task); err != nil || task.ID != "notes" || task.Version != 2 || task.Budget != 7 || task.State != commandcenter.Ready {
+			t.Fatalf("budget receipt=%s err=%v", granted.Body.String(), err)
+		}
+	}
+	assert(serve("POST", budgetPath, ownerCookie, organization.ID, "other-grant", increment, origin), 409)
 	// Lifecycle commands must be reachable through the real Beego router and
 	// session authorization, not only the in-process host handler. Cancelling
 	// the fixture project also proves that every non-terminal task is cascaded
@@ -649,6 +667,7 @@ func TestCommandCenterHostSessionIntegration(t *testing.T) {
 	if err := json.Unmarshal(projectCancelled.Body.Bytes(), &cancelledProject); err != nil || cancelledProject.State != commandcenter.LifecycleCancelled || cancelledProject.Version != 2 {
 		t.Fatalf("cancelled project=%s err=%v", projectCancelled.Body.String(), err)
 	}
+	assert(serve("POST", budgetPath, ownerCookie, organization.ID, "notes-grant", increment, origin), 409)
 	assert(serve("POST", base+"/projects/sample/messages", ownerCookie, organization.ID, "cancelled-message", `{"message_type":"message.send","text":"closed"}`, origin), 409)
 	assert(serve("POST", base+"/projects/sample/resume", ownerCookie, organization.ID, "resume-cancelled", `{"version":2}`, origin), 409)
 	graphResponse = serve("GET", base+"/projects/sample/graph", ownerCookie, organization.ID, "", "", "")

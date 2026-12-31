@@ -21,6 +21,8 @@
     facts: null,
     deliverables: null,
     projectMessages: null,
+    projectThrough: 0,
+    taskThrough: 0,
     workspaceAgents: [],
     projectReadState: null,
     taskReadState: null,
@@ -153,6 +155,8 @@
     state.budget = null;
     state.attention = null;
     state.projectMessages = null;
+    state.projectThrough = 0;
+    state.taskThrough = 0;
     state.workspaceAgents = [];
     state.projectReadState = null;
     state.taskReadState = null;
@@ -225,6 +229,26 @@
     if (state.chatScope === "all") return all;
     if (!task) return [];
     return all.filter((m) => m.task_id === task.id);
+  }
+
+  // Only a loaded page can acknowledge messages. The IDE transcript is a
+  // separate preview, and the lobby shares its cursor with all project rooms.
+  function visibleReadCursor(rs) {
+    if (!hasLoadedProject() || !Array.isArray(state.projectMessages) || !rs || !(rs.unread_count > 0)) return 0;
+    const task = state.chatScope === "task" ? state.loadedTaskId : "";
+    if ((state.chatScope === "task" && !task) || rs.project_id !== state.loadedProjectId || (rs.task_id ?? "") !== task) return 0;
+    const through = task ? state.taskThrough : state.projectThrough;
+    if (![through, rs.cursor, rs.version, rs.latest_sequence].every((n) => Number.isSafeInteger(n) && n >= 0)) return 0;
+    let cursor = rs.cursor;
+    for (const msg of state.projectMessages) {
+      if (msg.project_id !== rs.project_id || !Number.isSafeInteger(msg.sequence)) return 0;
+      if (msg.sequence <= rs.cursor || (task && msg.task_id !== task)) continue;
+      if (msg.sequence > through || msg.sequence > rs.latest_sequence) break;
+      if (state.chatScope === "lobby" && msg.task_id) break;
+      if (msg.sequence <= cursor) return 0;
+      cursor = msg.sequence;
+    }
+    return cursor > rs.cursor ? cursor : 0;
   }
 
   function updateComposerFields() {
@@ -621,7 +645,11 @@
     }
     const markReadBtn = el("chat-mark-read-btn");
     if (markReadBtn) {
-      markReadBtn.disabled = !hasLoadedProject() || !rs || (rs.latest_sequence ?? 0) <= 0 || (rs.unread_count ?? 0) <= 0 || Boolean(state.chatReadAttempt?.pending);
+      const cursor = visibleReadCursor(rs);
+      markReadBtn.disabled = !cursor || Boolean(state.chatReadAttempt?.pending);
+      markReadBtn.textContent = cursor && cursor < rs.latest_sequence ? "标记此页已读" : "标为已读";
+      markReadBtn.title = !cursor && state.chatScope === "lobby" && rs?.unread_count > 0
+        ? "切换到「全部动态」查看其余未读消息" : "";
     }
 
     const participantsEl = el("chat-participants");
@@ -1099,6 +1127,8 @@
       state.facts = effectiveTaskId ? (data.task_facts || null) : null;
       state.deliverables = effectiveTaskId ? (data.deliverables || null) : null;
       state.projectMessages = Array.isArray(data.project_messages) ? data.project_messages : null;
+      state.projectThrough = data.project_messages_through ?? data.project_read_state?.latest_sequence;
+      state.taskThrough = data.task_messages_through ?? data.task_read_state?.latest_sequence;
       state.workspaceAgents = Array.isArray(data.workspace_agents) ? data.workspace_agents : [];
       state.projectReadState = data.project_read_state || null;
       state.taskReadState = effectiveTaskId ? (data.task_read_state || null) : null;
@@ -1962,10 +1992,11 @@
     const task = activeTaskObject();
     const targetTask = (state.chatScope === "task" && task) ? state.loadedTaskId : "";
     const rs = targetTask ? state.taskReadState : state.projectReadState;
-    if (!rs || (rs.latest_sequence ?? 0) <= 0 || (rs.unread_count ?? 0) <= 0) return;
+    const cursor = visibleReadCursor(rs);
+    if (!cursor) return;
     const epoch = state.contextEpoch;
     const targetProject = state.projectId;
-    const signature = JSON.stringify([targetProject, targetTask, rs.latest_sequence, rs.version]);
+    const signature = JSON.stringify([targetProject, targetTask, cursor, rs.version]);
     if (state.chatReadAttempt?.signature !== signature) {
       state.chatReadAttempt = { signature, key: makeIdemKey("desk-read"), pending: false };
     }
@@ -1976,16 +2007,21 @@
       const updated = await apiPost("/api/chat/read", {
         project_id: targetProject,
         task_id: targetTask,
-        cursor: rs.latest_sequence,
+        cursor,
         version: rs.version,
         idempotency_key: attempt.key,
       });
       if (epoch !== state.contextEpoch) return;
+      if (updated.project_id !== targetProject || (updated.task_id ?? "") !== targetTask ||
+          updated.cursor !== cursor || updated.version !== rs.version + 1) {
+        throw new Error("消息已读回执与当前页面不匹配，请刷新。");
+      }
       state.chatReadAttempt = null;
       if (targetTask) state.taskReadState = updated;
       else state.projectReadState = updated;
-      setStatus(`已标记 ${targetTask ? "# " + targetTask : "# 项目大厅"} 读到 #${updated.cursor}`);
+      setStatus(`已标记 ${targetTask ? "# " + targetTask : "项目消息"} 读到 #${updated.cursor}`);
       renderCenter();
+      if (updated.unread_count > 0) await refreshADE();
     } catch (err) {
       if (epoch !== state.contextEpoch) return;
       attempt.pending = false;

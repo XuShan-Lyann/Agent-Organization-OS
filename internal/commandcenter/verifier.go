@@ -33,6 +33,37 @@ import (
 
 const maxVerifierTerms = 16
 
+// Only a committed check can decide the gate. Receipt replay never changes
+// sequence, and the same bytes in a later revision require a fresh check.
+func latestPassingVerification(ctx context.Context, tx *sql.Tx, tenant string, task Task) (*RecoveryVerificationRef, error) {
+	var id string
+	var passed bool
+	err := tx.QueryRowContext(ctx, `SELECT id,passed FROM cc_verification_record
+ WHERE tenant_id=? AND project_id=? AND task_id=? AND artifact_version=? AND artifact_hash=?
+ ORDER BY sequence DESC LIMIT 1`, tenant, task.ProjectID, task.ID, task.ArtifactVersion, task.ArtifactHash).Scan(&id, &passed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !passed {
+		return nil, nil
+	}
+	return &RecoveryVerificationRef{VerificationID: id, ArtifactVersion: task.ArtifactVersion, ArtifactHash: task.ArtifactHash, Passed: true}, nil
+}
+
+func verifierExitMatches(outcome executionOutcome, expected int) bool {
+	if outcome.TerminationUnknown || outcome.ExitCode != expected {
+		return false
+	}
+	if outcome.State == ExecutionSucceeded {
+		return true
+	}
+	// A transport failure must never impersonate an expected process exit.
+	return outcome.State == ExecutionFailed && expected > 0 && outcome.processExited
+}
+
 func normalizeVerifierSpec(in VerifierSpec) (VerifierSpec, string, error) {
 	out := VerifierSpec{
 		RequireArtifactContent: in.RequireArtifactContent,
@@ -338,7 +369,7 @@ func (s *Store) verifierAdapterCheckTarget(ctx context.Context, p Principal, pro
 	if err != nil {
 		return "", "", err
 	}
-	if spec == nil || spec.AdapterCheck == nil {
+	if spec == nil || spec.AdapterCheck == nil || t.budgetExhausted() {
 		return "", "", nil
 	}
 	return workspace, spec.AdapterCheck.AdapterID, nil
@@ -481,6 +512,11 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 			rulesPassed: rulesPassed,
 		}
 		if spec.AdapterCheck != nil && rulesPassed {
+			// Pure checks may still examine completed work. Do not reserve a
+			// subscription or run a new external program without task funds.
+			if t.budgetExhausted() {
+				return precheck{}, ErrTaskBudgetExhausted
+			}
 			if err := s.stageLocalTerminations(ctx, tx, &phase1Locks, p.TenantID, project, id); err != nil {
 				return precheck{}, err
 			}
@@ -616,7 +652,7 @@ func (s *Store) VerifyTask(ctx context.Context, p Principal, key, project, id st
 				return VerificationRecord{}, err
 			}
 		}
-		adapterOK := outcome.State == ExecutionSucceeded && outcome.ExitCode == prep.spec.AdapterCheck.ExpectedExitCode
+		adapterOK := verifierExitMatches(outcome, prep.spec.AdapterCheck.ExpectedExitCode)
 		detail := fmt.Sprintf("state=%s exit_code=%d expected=%d", outcome.State, outcome.ExitCode, prep.spec.AdapterCheck.ExpectedExitCode)
 		if outcome.Error != "" {
 			detail += " (" + outcome.Error + ")"

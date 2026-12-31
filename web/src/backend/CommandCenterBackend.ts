@@ -4,7 +4,7 @@
 import type {AccessToken, AccessTokenRotationBody, AccessTokenScope, AgentIdentity, AgentRole, AgentRoleBinding, AgentRuntimeBinding, ArtifactContent, Attention, AttentionKind, Budget, CreatedAccessToken, CreatedWebhook, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, DeviceList, DeliveryAck, EventBatch, Graph, HostCapabilities, HostIdentity, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageRetentionPolicy, NewAgentRole, NewProjectMessage, NewWebhook, NotificationMode, NotificationPreference, Organization, Project, ProjectEvent, ProjectMessage, ProjectSnapshot, RedactionReason, RegisterDevice, Replay, ReplayRequest, RetentionCandidates, RoleIOContract, Subscription, Task, TaskFactModel, TaskState, UpdateAgentRole, VerificationRecord, VerifierSpec, Webhook, WebhookAction, WebhookAuthMode, TraceExport, MetricExport, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
 
 // This fixed same-origin host prefix cannot be changed to an external host by
-import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, IDEWorkspaceView, NewOrgProposal, NewTeam, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, SetTeamAssignmentInput, TaskEvidenceDiagnosticRequest, Team, TeamAssignment, TeamMatrix, TenantPolicy, UpdateTeam} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, EvidenceDiagnosticReport, HarnessHandoffInput, HarnessHandoffRecord, IDEWorkspaceView, KnowledgeEntry, KnowledgeEntryVersion, NewKnowledgeDraft, NewOrgProposal, NewTeam, NewTenantPolicy, Objection, OrgProposal, ProjectCapabilityReport, ProjectConflictDiagnosticRequest, RecoveryCompareRequest, RecoveryEvidencePoint, RecoveryEvidenceReport, RoleTemplateBundle, RoleTemplateImportResult, SetTeamAssignmentInput, TaskContextNote, TaskEvidenceDiagnosticRequest, Team, TeamAssignment, TeamMatrix, TenantPolicy, UpdateTeam} from "@/lib/command-center";
 // a project, task, or API response. The host feature is opt-in.
 const prefix = "/api/command-center/v1";
 
@@ -519,6 +519,22 @@ export async function verifyTask(organization: string, project: string, task: st
   return record;
 }
 
+export async function increaseTaskBudget(organization: string, project: string, task: Task, delta: number, key: string) {
+  pathPart(task.id);
+  if (task.project_id !== project || !Number.isSafeInteger(delta) || delta <= 0 ||
+      !Number.isSafeInteger(task.budget) || task.budget <= 0 || !Number.isSafeInteger(task.budget + delta) ||
+      !Number.isSafeInteger(task.version + 1)) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const value = {version: commandVersion(task.version), delta};
+  const result = checkedTaskResult(await request<Task>(`${taskPath(project, task.id)}/increase-budget`, organization, undefined, value, key), project, task.id);
+  if (result.version !== task.version + 1 || result.budget !== task.budget + delta ||
+      result.usage !== task.usage || result.state !== task.state) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return result;
+}
+
 export async function retryTask(organization: string, project: string, task: string, version: number, key: string) {
   pathPart(task);
   return checkedTaskResult(await request<Task>(`${taskPath(project, task)}/retry`, organization, undefined, {version: commandVersion(version)}, key), project, task);
@@ -837,7 +853,7 @@ export async function acknowledgeDeliveries(organization: string, workspace: str
   return result;
 }
 
-const messageTypes = new Set(["message.send", "request.help", "request.tool", "proposal.replan", "observation", "evidence.submit", "approval.request"]);
+const messageTypes = new Set(["message.send", "request.help", "request.tool", "proposal.replan", "observation", "evidence.submit", "approval.request", "objection.raise"]);
 const redactionReasons = new Set<RedactionReason>(["privacy", "confidential", "inappropriate", "retention"]);
 
 function checkedMessages(value: ProjectMessage[], project: string): ProjectMessage[] {
@@ -1807,4 +1823,175 @@ export async function setTeamAssignment(organization: string, workspace: string,
     throw new CommandCenterError(200, "invalid_response");
   }
   return validated;
+}
+
+// ADR-0038 M2: objections against recorded human decisions.
+const objectionKinds = new Set(["review_reject", "request_revision", "reassignment", "cancel_request"]);
+const objectionStatuses = new Set(["pending", "accepted", "rejected"]);
+
+function checkedObjection(value: Objection, project: string, task: string): Objection {
+  if (!value || value.project_id !== project || value.task_id !== task || typeof value.message_id !== "string" || !value.message_id ||
+    !Number.isSafeInteger(value.message_sequence) || value.message_sequence <= 0 || !objectionStatuses.has(value.status) ||
+    !Array.isArray(value.evidence_refs) || !Number.isSafeInteger(value.disposition_version) || value.disposition_version < 0 ||
+    !Number.isSafeInteger(value.created_at) || value.created_at <= 0 || typeof value.raised_by !== "string" || !value.raised_by) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  // Redacting the source message clears its payload, so a redacted objection
+  // no longer carries decision_kind or decision_version. Only live objections
+  // must bind a known decision kind and a positive decision version.
+  if (!value.redacted && (!objectionKinds.has(value.decision_kind) || !Number.isSafeInteger(value.decision_version) || value.decision_version <= 0)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (value.status === "pending" && value.disposition_version !== 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (value.status !== "pending" && (value.disposition_version !== 1 || !value.decided_by || !value.decided_at)) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return value;
+}
+
+export async function listObjections(organization: string, project: string, task: string, signal?: AbortSignal): Promise<Objection[]> {
+  pathPart(task);
+  const result = await request<Objection[]>(`${taskPath(project, task)}/objections?after=0&limit=100`, organization, signal);
+  const items = checkedArray(result);
+  let previous = 0;
+  return items.map((item) => {
+    const objection = checkedObjection(item, project, task);
+    if (objection.message_sequence <= previous) {throw new CommandCenterError(200, "invalid_response");}
+    previous = objection.message_sequence;
+    return objection;
+  });
+}
+
+export async function disposeObjection(organization: string, project: string, task: string, messageID: string, version: number, status: "accepted" | "rejected", reason: string, idempotencyKey: string): Promise<Objection> {
+  pathPart(task);
+  pathPart(messageID);
+  if (!Number.isSafeInteger(version) || version < 0 || (status !== "accepted" && status !== "rejected") || !reason.trim() || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<Objection>(`${taskPath(project, task)}/objections/${pathPart(messageID)}/disposition`, organization, undefined, {version, status, reason}, idempotencyKey);
+  const objection = checkedObjection(result, project, task);
+  if (objection.message_id !== messageID || objection.status !== status || objection.disposition_version !== version + 1) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return objection;
+}
+
+// ADR-0038 M3: immutable task context notes promoted from task chat.
+function checkedContextNote(value: TaskContextNote, project: string, task: string): TaskContextNote {
+  if (!value || value.project_id !== project || value.task_id !== task || typeof value.id !== "string" || !value.id ||
+    typeof value.message_id !== "string" || !value.message_id || !Number.isSafeInteger(value.message_version) || value.message_version <= 0 ||
+    typeof value.content !== "string" || typeof value.promoted_by !== "string" || !value.promoted_by ||
+    !Number.isSafeInteger(value.created_at) || value.created_at <= 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  if (value.redacted_at !== undefined && (value.redacted_at <= 0 || value.content !== "")) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return value;
+}
+
+export async function listContextNotes(organization: string, project: string, task: string, signal?: AbortSignal): Promise<TaskContextNote[]> {
+  pathPart(task);
+  const result = await request<TaskContextNote[]>(`${taskPath(project, task)}/context-notes`, organization, signal);
+  const items = checkedArray(result);
+  if (items.length > 200) {throw new CommandCenterError(200, "invalid_response");}
+  return items.map((item) => checkedContextNote(item, project, task));
+}
+
+export async function promoteContextNote(organization: string, project: string, task: string, messageID: string, messageVersion: number, idempotencyKey: string): Promise<TaskContextNote> {
+  pathPart(task);
+  pathPart(messageID);
+  if (!Number.isSafeInteger(messageVersion) || messageVersion <= 0 || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<TaskContextNote>(`${taskPath(project, task)}/context-notes`, organization, undefined, {message_id: messageID, message_version: messageVersion}, idempotencyKey);
+  const note = checkedContextNote(result, project, task);
+  if (note.message_id !== messageID || note.message_version !== messageVersion) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return note;
+}
+
+// ADR-0038 M4: versioned, human-reviewed knowledge entries.
+const knowledgeKinds = new Set(["task_summary", "role_playbook", "code_convention"]);
+const knowledgeStatuses = new Set(["draft", "published", "rejected", "deprecated", "revoked"]);
+
+function checkedKnowledgeEntry(value: KnowledgeEntry, workspace: string, expectedID?: string): KnowledgeEntry {
+  if (!value || value.workspace_id !== workspace || typeof value.id !== "string" || !value.id ||
+    (expectedID !== undefined && value.id !== expectedID) || !knowledgeKinds.has(value.kind) || !knowledgeStatuses.has(value.status) ||
+    typeof value.title !== "string" || typeof value.content !== "string" || !Array.isArray(value.evidence_refs) ||
+    !Number.isSafeInteger(value.version) || value.version < 1 || !Number.isSafeInteger(value.proposed_at) || value.proposed_at <= 0 ||
+    !Number.isSafeInteger(value.updated_at) || value.updated_at <= 0) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return value;
+}
+
+export async function listKnowledge(organization: string, workspace: string, signal?: AbortSignal): Promise<KnowledgeEntry[]> {
+  const result = await request<KnowledgeEntry[]>(`${workspacePath(workspace)}/knowledge`, organization, signal);
+  return checkedArray(result).map((entry) => checkedKnowledgeEntry(entry, workspace));
+}
+
+export async function submitKnowledgeDraft(organization: string, project: string, draft: NewKnowledgeDraft, idempotencyKey: string): Promise<KnowledgeEntry> {
+  if (!draft || !draft.id || !knowledgeKinds.has(draft.kind) || !draft.title.trim() || !draft.content.trim() ||
+    !Array.isArray(draft.evidence_refs) || draft.evidence_refs.length === 0 || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  pathPart(draft.id);
+  const result = await request<KnowledgeEntry>(`${projectPath(project)}/knowledge`, organization, undefined, draft, idempotencyKey);
+  if (!result) {throw new CommandCenterError(200, "invalid_response");}
+  const entry = checkedKnowledgeEntry(result, result.workspace_id, draft.id);
+  if (entry.project_id !== project || entry.status !== "draft") {throw new CommandCenterError(200, "invalid_response");}
+  return entry;
+}
+
+export async function decideKnowledgeEntry(organization: string, workspace: string, entryID: string, version: number, approve: boolean, reason: string, idempotencyKey: string): Promise<KnowledgeEntry> {
+  if (!Number.isSafeInteger(version) || version < 1 || !reason.trim() || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<KnowledgeEntry>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/decide`, organization, undefined, {version, approve, reason}, idempotencyKey);
+  const entry = checkedKnowledgeEntry(result, workspace, entryID);
+  const expected = approve ? "published" : "rejected";
+  if (entry.status !== expected || entry.version <= version) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return entry;
+}
+
+export async function deprecateKnowledgeEntry(organization: string, workspace: string, entryID: string, version: number, reason: string, idempotencyKey: string): Promise<KnowledgeEntry> {
+  if (!Number.isSafeInteger(version) || version < 1 || !reason.trim() || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<KnowledgeEntry>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/deprecate`, organization, undefined, {version, reason}, idempotencyKey);
+  const entry = checkedKnowledgeEntry(result, workspace, entryID);
+  if (entry.status !== "deprecated" || entry.version <= version) {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return entry;
+}
+
+export async function revokeKnowledgeEntry(organization: string, workspace: string, entryID: string, version: number, reason: string, idempotencyKey: string): Promise<KnowledgeEntry> {
+  if (!Number.isSafeInteger(version) || version < 1 || !reason.trim() || !idempotencyKey) {
+    throw new CommandCenterError(400, "validation");
+  }
+  const result = await request<KnowledgeEntry>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/revoke`, organization, undefined, {version, reason}, idempotencyKey);
+  const entry = checkedKnowledgeEntry(result, workspace, entryID);
+  if (entry.status !== "revoked" || entry.version <= version || entry.content !== "" || entry.title !== "") {
+    throw new CommandCenterError(200, "invalid_response");
+  }
+  return entry;
+}
+
+export async function knowledgeEntryVersions(organization: string, workspace: string, entryID: string, signal?: AbortSignal): Promise<KnowledgeEntryVersion[]> {
+  const result = await request<KnowledgeEntryVersion[]>(`${workspacePath(workspace)}/knowledge/${pathPart(entryID)}/versions`, organization, signal);
+  return checkedArray(result).map((version) => {
+    if (!version || version.workspace_id !== workspace || version.entry_id !== entryID || !knowledgeKinds.has(version.kind) ||
+      !Number.isSafeInteger(version.version) || version.version < 1 || typeof version.title !== "string" || typeof version.content !== "string" ||
+      !Array.isArray(version.evidence_refs) || typeof version.published_by !== "string" || !Number.isSafeInteger(version.published_at) || version.published_at <= 0) {
+      throw new CommandCenterError(200, "invalid_response");
+    }
+    return version;
+  });
 }

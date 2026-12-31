@@ -1295,6 +1295,24 @@ export class SurfaceClient {
     );
   }
 
+  increaseTaskBudget(
+    projectId: string,
+    taskId: string,
+    version: number,
+    delta: number,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    const pid = requireNonEmptyId(projectId, "projectId");
+    const tid = requireNonEmptyId(taskId, "taskId");
+    const key = requireIdempotencyKey(idempotencyKey);
+    return this.#request<Task>(
+      "POST",
+      `/v1/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(tid)}/increase-budget`,
+      { version: requirePositiveVersion(version), delta: requirePositiveVersion(delta, "delta") },
+      { "Idempotency-Key": key },
+    );
+  }
+
   retryTask(
     projectId: string,
     taskId: string,

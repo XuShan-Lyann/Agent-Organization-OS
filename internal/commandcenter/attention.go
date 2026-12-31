@@ -20,6 +20,7 @@ package commandcenter
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -65,6 +66,7 @@ const (
 	ReasonAdapterQuotaExhausted = "adapter_quota_exhausted"
 	ReasonAdapterAuthRequired   = "adapter_auth_required"
 	ReasonBudgetExhausted       = "budget_exhausted"
+	ReasonObjectionRaised       = "objection_raised"
 )
 
 // Attention action names are the REST verbs (as exposed under
@@ -94,20 +96,22 @@ type AttentionCounts struct {
 // present (possibly empty) so a renderer can decide between buttons and a plain
 // "view" affordance without guessing.
 type AttentionItem struct {
-	ID           string        `json:"id"`
-	Kind         AttentionKind `json:"kind"`
-	Reason       string        `json:"reason"`
-	TaskID       string        `json:"task_id"`
-	Title        string        `json:"title"`
-	State        State         `json:"state"`
-	Version      int64         `json:"version"`
-	Actions      []string      `json:"actions"`
-	Claimant     string        `json:"claimant,omitempty"`
-	LeaseExpires int64         `json:"lease_expires,omitempty"`
-	TaskBudget   int64         `json:"task_budget,omitempty"`
-	TaskUsage    int64         `json:"task_usage,omitempty"`
-	ExecutionID  string        `json:"execution_id,omitempty"`
-	UpdatedAt    int64         `json:"updated_at"`
+	ID             string        `json:"id"`
+	Kind           AttentionKind `json:"kind"`
+	Reason         string        `json:"reason"`
+	TaskID         string        `json:"task_id"`
+	Title          string        `json:"title"`
+	State          State         `json:"state"`
+	Version        int64         `json:"version"`
+	Actions        []string      `json:"actions"`
+	Claimant       string        `json:"claimant,omitempty"`
+	LeaseExpires   int64         `json:"lease_expires,omitempty"`
+	TaskBudget     int64         `json:"task_budget,omitempty"`
+	TaskUsage      int64         `json:"task_usage,omitempty"`
+	ExecutionID    string        `json:"execution_id,omitempty"`
+	MessageID      string        `json:"message_id,omitempty"`
+	ObjectionCount int           `json:"objection_count,omitempty"`
+	UpdatedAt      int64         `json:"updated_at"`
 }
 
 // Attention is a read-only projection. SideEffects is always false and is
@@ -133,6 +137,8 @@ type attentionTask struct {
 	execState  ExecutionState
 	execAt     int64
 	hasFailure bool
+	exhausted  bool
+	objections []pendingObjection
 }
 
 // Attention answers one question: which tasks need a human right now. It is a
@@ -159,13 +165,30 @@ func (s *Store) Attention(ctx context.Context, p Principal, project string, in A
 	if err := requireProject(ctx, tx, p, project, readPermission); err != nil {
 		return Attention{}, err
 	}
+	workspace, err := projectWorkspace(ctx, tx, p, project)
+	if err != nil {
+		return Attention{}, err
+	}
+	role, err := workspaceRole(ctx, tx, p, workspace)
+	if err != nil {
+		return Attention{}, err
+	}
+	if err := requireProjectOpen(ctx, tx, p, project); errors.Is(err, ErrLifecycle) {
+		role = RoleNone
+	} else if err != nil {
+		return Attention{}, err
+	}
+	budget, err := readBudget(ctx, tx, p.TenantID, workspace)
+	if err != nil {
+		return Attention{}, err
+	}
 	now := s.now().Unix()
-	tasks, err := attentionTasks(ctx, tx, p, project, now)
+	tasks, err := attentionTasks(ctx, tx, p, project, now, budget.Available)
 	if err != nil {
 		return Attention{}, err
 	}
 	var out Attention
-	out.Items, out.Counts = deriveAttention(tasks, now, in.Limit)
+	out.Items, out.Counts = deriveAttention(tasks, now, in.Limit, role, p.ActorID)
 	out.ProjectID = project
 	out.ProtocolVersion = ProtocolVersion
 	out.GeneratedAt = now
@@ -181,14 +204,15 @@ func (s *Store) Attention(ctx context.Context, p Principal, project string, in A
 // and its newest recent execution in one bounded pass each. Finished tasks are
 // excluded because neither a stale failure nor an exhausted budget on a
 // completed or cancelled task can still need a human.
-func attentionTasks(ctx context.Context, tx *sql.Tx, p Principal, project string, now int64) ([]attentionTask, error) {
+func attentionTasks(ctx context.Context, tx *sql.Tx, p Principal, project string, now, available int64) ([]attentionTask, error) {
 	rows, err := tx.QueryContext(ctx, `WITH latest_event AS (
 	SELECT task_id,created_at,ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY sequence DESC) AS rn
 	FROM cc_event WHERE tenant_id=? AND project_id=? AND task_id<>''
 )
 SELECT t.id,t.title,t.state,t.version,t.claimant,t.lease_expires,t.budget,t.usage,t.control_owner,
-	COALESCE(e.created_at,0)
+	t.artifact_version, t.idempotent, t.attempt_no, t.max_attempts, COALESCE(a.reserved_units,0), COALESCE(e.created_at,0)
 FROM cc_task t
+LEFT JOIN cc_task_allocation a ON a.tenant_id=t.tenant_id AND a.project_id=t.project_id AND a.task_id=t.id
 LEFT JOIN latest_event e ON e.task_id=t.id AND e.rn=1
 WHERE t.tenant_id=? AND t.project_id=? AND t.state NOT IN ('completed','cancelled','failed_terminal')
 ORDER BY t.id`, p.TenantID, project, p.TenantID, project)
@@ -200,12 +224,13 @@ ORDER BY t.id`, p.TenantID, project, p.TenantID, project)
 	order := make([]string, 0)
 	for rows.Next() {
 		var item attentionTask
-		var controlOwner string
-		if err := rows.Scan(&item.task.ID, &item.task.Title, &item.task.State, &item.task.Version, &item.task.Claimant, &item.task.LeaseExpires, &item.task.Budget, &item.task.Usage, &controlOwner, &item.updatedAt); err != nil {
+		var reserved int64
+		if err := rows.Scan(&item.task.ID, &item.task.Title, &item.task.State, &item.task.Version, &item.task.Claimant, &item.task.LeaseExpires, &item.task.Budget, &item.task.Usage, &item.task.ControlOwner, &item.task.ArtifactVersion, &item.task.Idempotent, &item.task.AttemptNo, &item.task.MaxAttempts, &reserved, &item.updatedAt); err != nil {
 			return nil, err
 		}
 		item.task.ProjectID = project
-		item.task.ControlOwner = controlOwner
+		item.exhausted = item.task.budgetExhausted() || (item.task.State == Rejected &&
+			item.task.Budget-item.task.Usage-reserved > available)
 		byID[item.task.ID] = &item
 		order = append(order, item.task.ID)
 	}
@@ -241,6 +266,15 @@ ORDER BY t.id`, p.TenantID, project, p.TenantID, project)
 	if err := execRows.Err(); err != nil {
 		return nil, err
 	}
+	pending, err := attentionObjectionIDs(ctx, tx, p, project)
+	if err != nil {
+		return nil, err
+	}
+	for id, items := range pending {
+		if item, ok := byID[id]; ok {
+			item.objections = items
+		}
+	}
 	out := make([]attentionTask, 0, len(order))
 	for _, id := range order {
 		out = append(out, *byID[id])
@@ -251,20 +285,33 @@ ORDER BY t.id`, p.TenantID, project, p.TenantID, project)
 // attentionActions is the single place that knows which human verbs a state
 // permits. It mirrors the guards on the corresponding store methods; the store
 // re-checks them on every call, so this list is a convenience, not a grant.
-func attentionActions(state State, leaseExpires, now int64) []string {
-	switch state {
-	case AwaitingReview:
-		return []string{ActionReview, ActionRevision}
+func attentionActions(row attentionTask, now int64, role WorkspaceRole, actor string) []string {
+	t := row.task
+	if t.State == AwaitingReview && roleAllows(role, reviewPermission) {
+		return []string{ActionReview}
+	}
+	if !roleAllows(role, writePermission) {
+		return []string{}
+	}
+	switch t.State {
 	case Rejected:
-		return []string{ActionRevision, ActionCancel}
+		if !row.exhausted && t.ArtifactVersion > 0 && t.ArtifactVersion < MaxArtifactVersions {
+			return []string{ActionRevision, ActionCancel}
+		}
+		return []string{ActionCancel}
 	case FailedRetryable:
-		return []string{ActionRetry, ActionReassign, ActionCancel}
+		if !row.exhausted && t.Idempotent && t.AttemptNo < t.MaxAttempts {
+			return []string{ActionRetry, ActionReassign, ActionCancel}
+		}
+		return []string{ActionCancel}
 	case CancelRequested:
-		return []string{ActionAcknowledgeCancellation, ActionCancel}
+		return []string{ActionCancel}
 	case Handoff:
-		return []string{ActionReleaseControl}
+		if t.ControlOwner == actor {
+			return []string{ActionReleaseControl}
+		}
 	case Running:
-		if leaseExpires > 0 && leaseExpires <= now {
+		if t.LeaseExpires > 0 && t.LeaseExpires <= now {
 			return []string{ActionRecover}
 		}
 		return []string{ActionTakeControl}
@@ -285,7 +332,7 @@ func attentionPriority(kind AttentionKind) int {
 // deriveAttention turns loaded rows into a stable, ordered feed. Ordering is
 // severity first, then the task's newest event, then identifiers, so two polls
 // that see the same state return the same order.
-func deriveAttention(tasks []attentionTask, now int64, limit int) ([]AttentionItem, AttentionCounts) {
+func deriveAttention(tasks []attentionTask, now int64, limit int, role WorkspaceRole, actor string) ([]AttentionItem, AttentionCounts) {
 	items := make([]AttentionItem, 0, len(tasks))
 	for _, row := range tasks {
 		base := AttentionItem{
@@ -298,7 +345,7 @@ func deriveAttention(tasks []attentionTask, now int64, limit int) ([]AttentionIt
 			TaskBudget:   row.task.Budget,
 			TaskUsage:    row.task.Usage,
 			UpdatedAt:    row.updatedAt,
-			Actions:      attentionActions(row.task.State, row.task.LeaseExpires, now),
+			Actions:      attentionActions(row, now, role, actor),
 		}
 		switch row.task.State {
 		case AwaitingReview, Rejected, FailedRetryable, CancelRequested:
@@ -335,12 +382,24 @@ func deriveAttention(tasks []attentionTask, now int64, limit int) ([]AttentionIt
 			alert.ID = fmt.Sprintf("%s:%s:%s:%s", AttentionAlert, row.task.ID, row.execution, row.execState)
 			items = append(items, alert)
 		}
-		if row.task.Budget > 0 && row.task.Usage >= row.task.Budget {
+		if row.exhausted {
 			alert := base
 			alert.Kind = AttentionAlert
 			alert.Reason = ReasonBudgetExhausted
 			alert.Actions = []string{}
 			alert.ID = fmt.Sprintf("%s:%s:%s", AttentionAlert, row.task.ID, ReasonBudgetExhausted)
+			items = append(items, alert)
+		}
+		if len(row.objections) > 0 {
+			latest := row.objections[len(row.objections)-1]
+			alert := base
+			alert.Kind = AttentionAlert
+			alert.Reason = ReasonObjectionRaised
+			alert.Actions = []string{}
+			alert.MessageID = latest.MessageID
+			alert.ObjectionCount = len(row.objections)
+			alert.UpdatedAt = latest.CreatedAt
+			alert.ID = fmt.Sprintf("%s:%s:%s", AttentionAlert, row.task.ID, ReasonObjectionRaised)
 			items = append(items, alert)
 		}
 	}

@@ -170,6 +170,8 @@ test("DesktopShell supports SecretStorageBridge, task workbench URLs, and 1-to-1
     await shell.requestTaskCancel("proj-1", "t-1", 5, "idem-cr");
     await shell.forceTaskCancel("proj-1", "t-1", 6, "idem-fc");
     await shell.retryTask("proj-1", "t-1", 7, "idem-rt");
+    assert.throws(() => shell.increaseTaskBudget("proj-1", "t-1", 9, 0, "idem-budget"), /delta/);
+    await shell.increaseTaskBudget("proj-1", "t-1", 9, 3, "idem-budget");
     await shell.reassignTask("proj-1", "t-1", { version: 8, target_actor: "mock-2", reason: "reroute" }, "idem-ra");
 
     assert.deepEqual(
@@ -182,6 +184,7 @@ test("DesktopShell supports SecretStorageBridge, task workbench URLs, and 1-to-1
         ["POST", "/v1/projects/proj-1/tasks/t-1/cancel-request", "idem-cr", { version: 5 }],
         ["POST", "/v1/projects/proj-1/tasks/t-1/cancel", "idem-fc", { version: 6 }],
         ["POST", "/v1/projects/proj-1/tasks/t-1/retry", "idem-rt", { version: 7 }],
+        ["POST", "/v1/projects/proj-1/tasks/t-1/increase-budget", "idem-budget", { version: 9, delta: 3 }],
         ["POST", "/v1/projects/proj-1/tasks/t-1/reassign", "idem-ra", { version: 8, target_actor: "mock-2", reason: "reroute" }],
       ],
     );

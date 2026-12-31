@@ -5,6 +5,17 @@ Keep a Changelog; versions are not yet tagged, so changes accumulate under
 Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 `f2338321f65ad7dd65d0749ad0bd95efa7c2c881`.
 
+## Unreleased — 2026-12-31
+
+### Added
+
+- ADR-0038 governance milestones M1–M4 (local schema v39 → v42; `08-Implementation-Status.md` §3.108–§3.109, `docs/testing.md` §3.99–§3.100):
+  - **M1 budget exhaustion (v39):** derived `budget_exhausted` blocks retry, reassign, claim, start, execution and adapter-backed verification in code; owner-only `IncreaseTaskBudget` (`POST /v1/projects/{project}/tasks/{task}/increase-budget`); archived reservations release only unspent funds (`TestExhaustedBudgetBlocksRetryReassignAndAutoRecovery`, `TestIncreaseTaskBudgetHTTPAndHost`, `TestArchiveReleasesOnlyUnspentReservationsAndPreservesTasks`).
+  - **M2 objections (v40):** eighth message type `objection.raise` bound to a decision kind/target/version with required evidence refs, cap 5 per task, zero task side effects, `objection_raised` Attention alert, one final human disposition (`accepted`/`rejected`), `GET .../objections`, MCP `objections.list`, `ccctl objections` (`TestObjectionBindsDecisionWithoutSideEffectsAndCap`, `TestObjectionDispositionRequiresHumanAndIsFinal`, `TestObjectionAttentionAlertAndRedaction`).
+  - **M3 context isolation (v41):** chat never enters execution context; human operator/owner promotion to immutable redacted `cc_task_context_note` bound to message id/sequence, redaction propagation to notes and receipts, `GET/POST .../context-notes`, MCP `task_context.list`, `ccctl task-context` (`TestTaskChatIsolationAndContextNotePromotion`, `TestContextNoteHTTPHostAndMCPReadSurface`).
+  - **M4 knowledge entries (v42):** versioned `KnowledgeEntry` (`task_summary`/`role_playbook`/`code_convention`) with redacted evidence-bound agent drafts, human owner/reviewer publish/deprecate/revoke, immutable version snapshots, `POST /v1/projects/{project}/knowledge`, `/v1/workspaces/{workspace}/knowledge*`, MCP `knowledge.list`, `ccctl knowledge` (`TestKnowledgeDraftRedactionAndPublicationLifecycle`, `TestKnowledgeSubmissionAndRejectionBoundaries`).
+  - Web workbench: task objections/disposition and context-note panels, message "Promote to task context", workspace knowledge panel, `objection.raise` message type and `objection_raised` attention reason; backend contract tests in `web/tests/command-center.test.mjs` (70/70).
+
 ## Unreleased — 2026-12-30
 
 ### Fixed / Added / Changed

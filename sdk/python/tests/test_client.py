@@ -1,15 +1,19 @@
 # Copyright 2026 The OpenAgent Authors. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import io
 import json
 import pathlib
 import sys
 import threading
 import unittest
+import urllib.error
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+import openagent_command_center as sdk  # noqa: E402
 from openagent_command_center import (  # noqa: E402
     CommandCenterClient,
     CommandCenterError,
@@ -90,6 +94,21 @@ class ClientConstructionTests(unittest.TestCase):
 
 
 class RedirectTransportTests(unittest.TestCase):
+    def test_http_error_stream_closed_on_success_and_oversize(self):
+        request = sdk.Request("GET", "http://127.0.0.1/fixture", {})
+        for body in (b"redirect", b"x" * (sdk._MAX_RESPONSE_BYTES + 1)):
+            stream = io.BytesIO(body)
+            error = urllib.error.HTTPError(request.url, 302, "redirect", {}, stream)
+            with patch.object(sdk._NO_REDIRECT_OPENER, "open", side_effect=error):
+                if len(body) > sdk._MAX_RESPONSE_BYTES:
+                    with self.assertRaises(CommandCenterError) as caught:
+                        sdk._urlopen_transport(request)
+                    self.assertEqual(caught.exception.code, "response_too_large")
+                else:
+                    self.assertEqual(sdk._urlopen_transport(request).body, body)
+            self.assertTrue(stream.closed)
+
+
     def test_default_transport_does_not_follow_redirect_or_forward_bearer(self):
         target_hits = []
 

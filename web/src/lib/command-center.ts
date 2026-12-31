@@ -469,6 +469,8 @@ export interface AttentionItem {
   task_budget?: number;
   task_usage?: number;
   execution_id?: string;
+  message_id?: string;
+  objection_count?: number;
   updated_at: number;
 }
 
@@ -557,7 +559,7 @@ export interface EventBatch {
   has_more: boolean;
 }
 
-export type MessageType = "message.send" | "request.help" | "request.tool" | "proposal.replan" | "observation" | "evidence.submit" | "approval.request";
+export type MessageType = "message.send" | "request.help" | "request.tool" | "proposal.replan" | "observation" | "evidence.submit" | "approval.request" | "objection.raise";
 export type RedactionReason = "privacy" | "confidential" | "inappropriate" | "retention";
 
 export interface MessageActor {
@@ -1308,6 +1310,95 @@ export interface HarnessHandoffInput {
   target_adapter_id: string;
   reason: string;
   control_lease_id?: string;
+}
+
+// ADR-0038 M2: a structured objection against a recorded human decision and
+// its one explicit human disposition. Neither field changes task flow.
+export type ObjectionDecisionKind = "review_reject" | "request_revision" | "reassignment" | "cancel_request";
+export type ObjectionStatus = "pending" | "accepted" | "rejected";
+
+export interface Objection {
+  project_id: string;
+  task_id: string;
+  message_id: string;
+  message_sequence: number;
+  // Redacting the source message clears its payload, leaving both fields empty.
+  decision_kind: ObjectionDecisionKind | "";
+  decision_version: number;
+  reason?: string;
+  evidence_refs: string[];
+  raised_by: string;
+  raised_by_kind: "human" | "mock_harness";
+  created_at: number;
+  status: ObjectionStatus;
+  disposition_version: number;
+  decided_by?: string;
+  decision_reason?: string;
+  decided_at?: number;
+  redacted?: boolean;
+}
+
+// ADR-0038 M3: an immutable, redacted note a human promoted from task chat.
+export interface TaskContextNote {
+  project_id: string;
+  task_id: string;
+  id: string;
+  message_id: string;
+  message_version: number;
+  content: string;
+  truncated?: boolean;
+  promoted_by: string;
+  created_at: number;
+  redacted_at?: number;
+  redaction_reason?: RedactionReason;
+}
+
+// ADR-0038 M4: a versioned, human-reviewed knowledge entry. Published entries
+// are read-only data and are never injected into prompts automatically.
+export type KnowledgeKind = "task_summary" | "role_playbook" | "code_convention";
+export type KnowledgeStatus = "draft" | "published" | "rejected" | "deprecated" | "revoked";
+
+export interface NewKnowledgeDraft {
+  id: string;
+  kind: KnowledgeKind;
+  title: string;
+  content: string;
+  evidence_refs: string[];
+}
+
+export interface KnowledgeEntry {
+  workspace_id: string;
+  id: string;
+  kind: KnowledgeKind;
+  project_id: string;
+  title: string;
+  content: string;
+  truncated?: boolean;
+  evidence_refs: string[];
+  status: KnowledgeStatus;
+  version: number;
+  published_version?: number;
+  proposed_by: string;
+  proposed_by_kind: "human" | "mock_harness";
+  proposed_at: number;
+  decided_by?: string;
+  decision_reason?: string;
+  decided_at?: number;
+  updated_at: number;
+}
+
+export interface KnowledgeEntryVersion {
+  workspace_id: string;
+  entry_id: string;
+  version: number;
+  kind: KnowledgeKind;
+  title: string;
+  content: string;
+  evidence_refs: string[];
+  published_by: string;
+  published_at: number;
+  revoked_at?: number;
+  revoke_reason?: string;
 }
 
 export interface HarnessHandoffRecord {

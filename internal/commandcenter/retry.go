@@ -95,6 +95,9 @@ func (s *Store) RetryTask(ctx context.Context, p Principal, key, project, id str
 		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts {
 			return ErrConflict
 		}
+		if t.budgetExhausted() {
+			return ErrTaskBudgetExhausted
+		}
 		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
 			return err
 		}
@@ -123,6 +126,9 @@ func (s *Store) ReassignTask(ctx context.Context, p Principal, key, project, id 
 		}
 		if t.State == FailedRetryable && (!t.Idempotent || t.AttemptNo >= t.MaxAttempts) {
 			return ErrConflict
+		}
+		if t.budgetExhausted() {
+			return ErrTaskBudgetExhausted
 		}
 		unconfirmed, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_execution WHERE tenant_id=? AND project_id=? AND task_id=? AND state<>? AND termination_confirmed=0)`, p.TenantID, project, id, ExecutionRunning)
 		if err != nil {

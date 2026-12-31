@@ -147,6 +147,16 @@ func (s *Store) RedactMessage(ctx context.Context, p Principal, key, project, me
 		if _, err := tx.ExecContext(ctx, `UPDATE cc_command SET response=? WHERE tenant_id=? AND actor_id=? AND actor_kind=? AND json_extract(response,'$.message_id')=? AND json_extract(response,'$.project_id')=? AND json_extract(response,'$.sequence')=?`, string(receipt), p.TenantID, message.Actor.ID, message.Actor.Type, messageID, project, message.Sequence); err != nil {
 			return Message{}, err
 		}
+		// ADR-0038 M3: a note promoted from this message is derived content and
+		// must be redacted together with the source message and its receipts.
+		if err := redactDependentContextNotes(ctx, tx, p, project, messageID, in.Reason, now); err != nil {
+			return Message{}, err
+		}
+		// ADR-0038 M2: a disposition receipt embeds the objection payload and
+		// must not restore redacted content through idempotency replay.
+		if err := redactDependentObjectionReceipts(ctx, tx, p, project, messageID); err != nil {
+			return Message{}, err
+		}
 		if err := s.event(ctx, tx, p, project, message.TaskID, "message.redacted", "", 0); err != nil {
 			return Message{}, err
 		}

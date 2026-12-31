@@ -1663,8 +1663,8 @@ func assertP04FlagsAndFences(t *testing.T, s *Store, rows []p04MigrationRow) {
 func TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade(t *testing.T) {
 	basePath, rows := buildP04LegacyV35Fixture(t)
 	dir := t.TempDir()
-	directPath := filepath.Join(dir, "direct-v38.db")
-	viaV36Path := filepath.Join(dir, "via-v36-to-v38.db")
+	directPath := filepath.Join(dir, "direct-v39.db")
+	viaV36Path := filepath.Join(dir, "via-v36-to-v39.db")
 	for _, dst := range []string{directPath, viaV36Path} {
 		data, err := os.ReadFile(basePath)
 		if err != nil {
@@ -1675,7 +1675,7 @@ func TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade(t *testing.T) {
 		}
 	}
 
-	// Path A: direct v35 -> current (v38).
+	// Path A: direct v35 -> current (v39).
 	directStore := okVal[*Store](t)(Open(directPath))
 	directFlags := map[string]int{}
 	for _, r := range rows {
@@ -1690,7 +1690,7 @@ func TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Path B: v35 -> real v36 migration from commit 3a605210 -> current (v38).
+	// Path B: v35 -> real v36 migration from commit 3a605210 -> current (v39).
 	applyLegacyV36Migration3a605210(t, viaV36Path)
 	raw := okVal[*sql.DB](t)(sql.Open("sqlite", viaV36Path))
 	var v36Version int
@@ -1729,14 +1729,14 @@ func TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade(t *testing.T) {
 	if err := reopened.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != currentSchemaVersion || currentSchemaVersion != 38 {
-		t.Fatalf("user_version=%d currentSchemaVersion=%d, want 38", version, currentSchemaVersion)
+	if version != currentSchemaVersion {
+		t.Fatalf("user_version=%d currentSchemaVersion=%d", version, currentSchemaVersion)
 	}
 	if err := reopened.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	// Reopening an already-v38 database must be a stable no-op.
+	// Reopening an already-v39 database must be a stable no-op.
 	again := okVal[*Store](t)(Open(viaV36Path))
 	t.Cleanup(func() { _ = again.Close() })
 	assertP04FlagsAndFences(t, again, rows)
@@ -1769,7 +1769,7 @@ func TestMigrationV38RepairsDatabaseAlreadyStampedV37(t *testing.T) {
 	if err := reopened.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if currentSchemaVersion != 38 || version != currentSchemaVersion {
-		t.Fatalf("user_version=%d currentSchemaVersion=%d, want 38", version, currentSchemaVersion)
+	if version != currentSchemaVersion {
+		t.Fatalf("user_version=%d currentSchemaVersion=%d", version, currentSchemaVersion)
 	}
 }

@@ -560,6 +560,9 @@ func (s *Store) beginExecution(ctx context.Context, p Principal, key, fingerprin
 	if sessionControlHeld(t) {
 		return executionStart{}, ErrDenied
 	}
+	if t.budgetExhausted() {
+		return executionStart{}, ErrTaskBudgetExhausted
+	}
 	if err := s.requireTaskExecutionIdle(ctx, tx, p, project, task); err != nil {
 		return executionStart{}, err
 	}

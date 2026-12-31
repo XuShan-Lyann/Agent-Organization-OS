@@ -129,12 +129,15 @@ test("MobileShell inspects delivery pointers live and delegates governed triage 
 
     await shell.requestTaskCancel("proj-1", "task-9", 5, "idem-mob-cr");
     await shell.retryTask("proj-1", "task-9", 6, "idem-mob-rt");
+    assert.throws(() => shell.increaseTaskBudget("proj-1", "task-9", 9, 0, "idem-budget"), /delta/);
+    await shell.increaseTaskBudget("proj-1", "task-9", 9, 3, "idem-budget");
     const mutations = calls.filter((c) => c.method === "POST");
     assert.deepEqual(
       mutations.map((c) => [c.url, c.idempotency, c.body]),
       [
         ["/v1/projects/proj-1/tasks/task-9/cancel-request", "idem-mob-cr", { version: 5 }],
         ["/v1/projects/proj-1/tasks/task-9/retry", "idem-mob-rt", { version: 6 }],
+        ["/v1/projects/proj-1/tasks/task-9/increase-budget", "idem-budget", { version: 9, delta: 3 }],
       ],
     );
   } finally {

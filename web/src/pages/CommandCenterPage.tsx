@@ -10,7 +10,7 @@ import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import * as Backend from "@/backend/CommandCenterBackend";
 import {applyAccessTokenRotation, budgetFractions, countCascadeCancelDependents, createCoalescedRefresh, dependencyLayers, eventCursor, idempotencyAttempt, isAdminTokenRotation, mergeEvents, mergeMessages, requiresTokenRotationConfirmation, summarizeTasks, taskMatchesFilter, upsertAccessToken} from "@/lib/command-center";
 import type {AccessToken, AccessTokenScope, AgentIdentity, AgentRole, Attention, Budget, Deliverables, DependencyCondition, DependencyGate, Device, DeviceDeliveries, EventBatch, Graph, HostCapabilities, LifecycleState, MCPCall, MCPCallFilter, MessageReadState, MessageType, MetricExport, NewProjectMessage, NotificationMode, Organization, Project, ProjectMessage, ProjectNotification, ProjectSnapshot, RedactionReason, Replay, RetentionCandidates, Subscription, Task, TaskFactModel, TaskState, TaskStateFilter, TraceExport, Webhook, WebhookAction, WebhookAuthMode, WebhookDelivery, Workspace, WorkspaceNotifications} from "@/lib/command-center";
-import type {ConflictDiagnosticReport, NewTenantPolicy, OrgProposal, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle, TenantPolicy, TenantPolicyAction, TenantPolicyEffect} from "@/lib/command-center";
+import type {ConflictDiagnosticReport, KnowledgeEntry, NewTenantPolicy, Objection, OrgProposal, ProjectCapabilityReport, RecoveryEvidencePoint, RoleTemplateBundle, TaskContextNote, TenantPolicy, TenantPolicyAction, TenantPolicyEffect} from "@/lib/command-center";
 import {demoDeliverables, demoMessages, demoProject, demoSnapshot, demoWorkspace} from "@/lib/command-center-demo";
 import {commandCenterAppPath} from "@/lib/command-center-app";
 import {attentionTaskFocusTarget, consumeAttentionTaskFocus, createProjectTaskViewLoads, reconcileProjectTaskSelection} from "@/lib/command-center-attention-navigation";
@@ -86,6 +86,7 @@ const messageTypeLabels: Record<MessageType, [string, string]> = {
   "observation": ["Observation", "观察记录"],
   "evidence.submit": ["Evidence", "证据提交"],
   "approval.request": ["Approval request", "审批请求"],
+  "objection.raise": ["Objection", "结构化异议"],
 };
 
 const tokenScopeLabels: Record<AccessTokenScope, [string, string]> = {
@@ -101,6 +102,7 @@ const messagePayloadExamples: Record<Exclude<MessageType, "message.send">, strin
   "observation": "{\"summary\":\"Observed an exit code\",\"evidence\":\"exit code 1\"}",
   "evidence.submit": "{\"summary\":\"Artifact ready\",\"evidence\":\"manual check\"}",
   "approval.request": "{\"summary\":\"Please review this change\",\"action\":\"release\",\"risk\":\"medium\"}",
+  "objection.raise": "{\"decision_kind\":\"review_reject\",\"target_id\":\"task-id\",\"decision_version\":3,\"reason\":\"Why this decision is contested\",\"evidence_refs\":[\"artifact:1\"]}",
 };
 
 function messagePreview(message: ProjectMessage): string {
@@ -132,8 +134,36 @@ function ErrorNotice({error, l, retry}: {error: unknown; l: Labels; retry?: () =
   );
 }
 
-function TaskIntervention({organization, project, task, graph, agents, l, onDone, disabled}: {
-  organization: string; project: Project; task: Task; graph?: Graph; agents?: AgentIdentity[]; l: Labels; onDone: () => void; disabled?: boolean;
+function TaskBudgetControl({organization, project, task, available, busy, run, l}: {
+  organization: string; project: Project; task: Task; available: number; busy: boolean;
+  run: (action: () => Promise<unknown>) => Promise<void>; l: Labels;
+}) {
+  const [value, setValue] = React.useState("");
+  const attempt = React.useRef<{fingerprint: string; key: string} | null>(null);
+  const delta = /^\d+$/.test(value) ? Number(value) : 0;
+  const valid = Number.isSafeInteger(delta) && delta > 0 && delta <= available && Number.isSafeInteger(task.budget + delta);
+  const increase = () => {
+    if (!valid || busy) {return;}
+    const fingerprint = JSON.stringify([organization, project.id, task.id, task.version, delta]);
+    attempt.current = idempotencyAttempt("workbench-budget", project.id, fingerprint, attempt.current);
+    const key = attempt.current.key;
+    return run(() => Backend.increaseTaskBudget(organization, project.id, task, delta, key));
+  };
+  return <details className="rounded border bg-background/60 p-2 text-xs" open={task.usage >= task.budget}>
+    <summary className="cursor-pointer font-medium">{l("Increase task budget", "追加任务预算")}</summary>
+    <p className="my-2 text-muted-foreground">{l(`Workspace available ${formatNumber(available)}. Increasing the limit reserves funds and keeps the current task state.`, `工作区可用 ${formatNumber(available)}。追加后会预留相应额度，任务状态保持不变。`)}</p>
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="flex min-w-0 flex-1 flex-col gap-1">{l("Additional units", "追加额度")}
+        <input className={selectClass} inputMode="numeric" value={value} disabled={busy} onChange={(event) => setValue(event.target.value)} />
+      </label>
+      <Button type="button" size="sm" disabled={!valid || busy} onClick={increase}>{l("Confirm increase", "确认追加")}</Button>
+    </div>
+    {value && <p role="status" className="mt-2">{valid ? l(`New task limit ${formatNumber(task.budget + delta)}`, `追加后任务总额 ${formatNumber(task.budget + delta)}`) : l("Enter a positive whole number within the available budget.", "请输入可用额度内的正整数。")}</p>}
+  </details>;
+}
+
+export function TaskIntervention({organization, project, task, graph, agents, owner, available, l, onDone, disabled}: {
+  organization: string; project: Project; task: Task; graph?: Graph; agents?: AgentIdentity[]; owner: boolean; available?: number; l: Labels; onDone: () => void; disabled?: boolean;
 }) {
   const activeAgents = (agents || []).filter((item) => item.active);
   const firstActiveID = activeAgents[0]?.id || "";
@@ -150,13 +180,18 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   const active = task.state === "claimed" || task.state === "running";
   const handoff = task.state === "handoff";
   const pendingCancel = task.state === "cancel_requested";
-  const canRetry = task.state === "failed_retryable";
-  const canReassign = (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
-  const canHarnessHandoff = (task.state === "ready" || active || canRetry || handoff) && activeAgents.length > 0;
+  const exhausted = task.usage >= task.budget;
+  const retryable = task.state === "failed_retryable";
+  const canRetry = retryable && !exhausted;
+  const canEnd = task.state === "rejected" || retryable;
+  const canReassign = !exhausted && (task.state === "ready" || active || canRetry) && activeAgents.length > 0;
+  const canHarnessHandoff = (!exhausted || owner) && (task.state === "ready" || active || retryable || handoff) && activeAgents.length > 0;
+  const canIncrease = owner && available !== undefined && (!handoff || Boolean(task.control_lease_id)) &&
+    ["ready", "blocked", "claimed", "running", "failed_retryable", "awaiting_review", "rejected", "handoff"].includes(task.state);
   const [targetAdapterID, setTargetAdapterID] = React.useState("");
   const dependencyBase = runtimeDependencyEditBase(project, task, graph);
   const canUpdateDeps = (task.state === "ready" || task.state === "blocked") && Boolean(dependencyBase);
-  const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && task.artifact_version > 0 && Boolean(task.artifact_hash);
+  const canVerify = task.state === "awaiting_review" && Boolean(task.verifier) && !(exhausted && task.verifier?.adapter_check) && task.artifact_version > 0 && Boolean(task.artifact_hash);
   // Keep edits tied to the version and edges actually read from the graph.
   // Unrelated event refreshes must not discard edits; a new version must not
   // submit an old draft under its newer optimistic version.
@@ -176,10 +211,10 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
   if (task.state === "draft") {
     return <DraftTaskPanel key={`${task.id}:${task.version}`} organization={organization} project={project} task={task} graph={graph} disabled={disabled || (project.state ?? "active") !== "active"} l={l} onDone={onDone} />;
   }
-  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canRetry && !canReassign && !canUpdateDeps && !canHarnessHandoff)) {return null;}
+  if (disabled || (!active && !handoff && !pendingCancel && !canVerify && !canEnd && !canIncrease && !canReassign && !canUpdateDeps && !canHarnessHandoff)) {return null;}
   const candidateDeps = (graph?.tasks || []).filter((candidate) => candidate.id !== task.id && candidate.state !== "draft" && !gates.some((g) => g.depends_on === candidate.id));
   const selectedDepID = candidateDeps.some((candidate) => candidate.id === newDepID) ? newDepID : (candidateDeps[0]?.id || "");
-  const cascadeCancelCount = graph && (active || pendingCancel) ? countCascadeCancelDependents(task.id, graph) : 0;
+  const cascadeCancelCount = graph && (active || pendingCancel || canEnd) ? countCascadeCancelDependents(task.id, graph) : 0;
   const key = (kind: string) => `workbench-task:${project.id}:${task.id}:${task.version}:${kind}:${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
   const run = async (action: () => Promise<unknown>) => {
     if (pending.current) {return;}
@@ -194,8 +229,9 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
     return run(() => Backend.updateTaskDependencies(organization, project.id, task.id, task.version, gates, operationID));
   };
   return <div className="space-y-2 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
-    <p className="text-[11px] leading-snug text-muted-foreground">{canVerify && !active && !handoff && !pendingCancel ? l("Run the independent verifier before human approval. Verification records are immutable per artifact version and hash.", "人工审批通过前须先执行独立验收器。验收记录按成果版本与哈希不可变留存。") : canRetry && !active ? l("Task failed within its idempotent retry limit; retry or reassign back to ready without re-reserving budget.", "任务处于幂等可重试失败状态，可在不重复预扣预算的前提下重试或转派回待处理。") : l("Human control is exclusive: automatic transitions stay blocked until the same account releases the lease with a recorded reason.", "人工接管具有独占性：在同一账号记录原因并释放租约前，自动控制保持阻断。")}</p>
-    {(active || handoff || canReassign) && <input className={selectClass} value={reason} maxLength={1000} disabled={busy} onChange={(event) => setReason(event.target.value)} aria-label={l("Intervention reason", "接管或转派原因")} placeholder={l("Reason for this intervention or reassignment", "填写本次接管、交还或转派原因")} />}
+    <p className="text-[11px] leading-snug text-muted-foreground">{exhausted ? l("Task budget exhausted. An owner can add funds. A handoff keeps the same budget.", "任务预算已耗尽。所有者可追加额度，交接会保留原预算。") : task.state === "rejected" ? l("Cancelling ends the task and applies its dependency rules.", "取消后任务将终止，下游按各自的依赖条件处理。") : canVerify && !active && !handoff && !pendingCancel ? l("Run the independent verifier before human approval. Verification records are immutable per artifact version and hash.", "人工审批通过前须先执行独立验收器。验收记录按成果版本与哈希不可变留存。") : canRetry && !active ? l("Task failed within its idempotent retry limit; retry or reassign back to ready without re-reserving budget.", "任务处于幂等可重试失败状态，可在不重复预扣预算的前提下重试或转派回待处理。") : l("Human control is exclusive: automatic transitions stay blocked until the same account releases the lease with a recorded reason.", "人工接管具有独占性：在同一账号记录原因并释放租约前，自动控制保持阻断。")}</p>
+    {canIncrease && <TaskBudgetControl key={JSON.stringify([organization, project.id, task.id, task.version])} organization={organization} project={project} task={task} available={available} busy={busy} run={run} l={l} />}
+    {(active || handoff || canReassign || canHarnessHandoff) && <input className={selectClass} value={reason} maxLength={1000} disabled={busy} onChange={(event) => setReason(event.target.value)} aria-label={l("Intervention reason", "接管或转派原因")} placeholder={l("Reason for this intervention or reassignment", "填写本次接管、交还或转派原因")} />}
     {(canReassign || canHarnessHandoff) && <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{l("Target identity", "目标身份")}<select className={selectClass} value={targetActor} disabled={busy} onChange={(event) => setTargetActor(event.target.value)}>{activeAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} ({agent.id})</option>)}</select></label>}
     <div className="flex flex-wrap gap-2">
       {active && <Button size="sm" variant="outline" disabled={busy || !reason.trim()} onClick={() => run(() => Backend.takeControl(organization, project.id, task.id, task.version, reason, key("take")))}>{l("Take control", "人工接管")}</Button>}
@@ -203,9 +239,12 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
       {handoff && <Button size="sm" variant="outline" disabled={busy || !reason.trim() || !task.control_lease_id} onClick={() => run(() => Backend.releaseControl(organization, project.id, task.id, task.version, task.control_lease_id || "", reason, key("release")))}>{l("Release control", "交还控制")}</Button>}
       {pendingCancel && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.forceCancel(organization, project.id, task.id, task.version, key("force-cancel")))}>{l("Force cancel", "强制取消")}</Button>}
       {canVerify && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.verifyTask(organization, project.id, task.id, task.version, task.artifact_version, task.artifact_hash || "", key("verify")))}>{l("Run verifier", "执行独立验收")}</Button>}
+      {canEnd && <details className="text-xs"><summary className="cursor-pointer py-2">{l("Cancel task", "取消任务")}</summary>
+        <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => run(() => Backend.forceCancel(organization, project.id, task.id, task.version, key("cancel")))}>{l("Confirm cancellation", "确认取消任务")}</Button>
+      </details>}
       {canRetry && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.retryTask(organization, project.id, task.id, task.version, key("retry")))}>{l("Retry task", "重试任务")}</Button>}
       {canReassign && <Button size="sm" variant="outline" disabled={busy || !reason.trim() || !targetActor} onClick={() => run(() => Backend.reassignTask(organization, project.id, task.id, task.version, targetActor, reason, key("reassign")))}>{l("Reassign", "人工转派")}</Button>}
-      {active && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.deferTaskOnQuota(organization, project.id, task.id, task.version, reason.trim() || "quota exhausted", key("defer-quota")))}>{l("Defer on quota", "按配额退回就绪")}</Button>}
+      {active && !exhausted && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => Backend.deferTaskOnQuota(organization, project.id, task.id, task.version, reason.trim() || "quota exhausted", key("defer-quota")))}>{l("Defer on quota", "按配额退回就绪")}</Button>}
     </div>
     {canUpdateDeps && <details className="rounded border bg-background/60 p-2 text-xs">
       <summary className="cursor-pointer font-medium">{l("Runtime dependencies", "运行期依赖调整")}</summary>
@@ -237,6 +276,120 @@ function TaskIntervention({organization, project, task, graph, agents, l, onDone
     </details>}
     {cascadeCancelCount > 0 && <p role="note" className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">{l(`Irreversible: cancelling this task will cascade-cancel ${formatNumber(cascadeCancelCount)} blocked downstream ${cascadeCancelCount === 1 ? "task" : "tasks"} whose dependency gates cannot be satisfied.`, `不可逆操作：取消此任务将级联取消 ${formatNumber(cascadeCancelCount)} 个依赖条件无法再满足的等待下游任务。`)}</p>}
     {Boolean(error) && <ErrorNotice error={error} l={l} />}
+  </div>;
+}
+
+const objectionStatusLabels: Record<Objection["status"], [string, string]> = {
+  pending: ["Pending", "待处置"], accepted: ["Accepted", "已采纳"], rejected: ["Rejected", "已驳回"],
+};
+
+// ADR-0038 M2 + M3: task-scoped objections and promoted context notes. Both
+// sections are read-only unless the human holds a disposition/operator role.
+export function TaskObjectionsAndContext({organization, project, task, canDispose, l, onDone}: {
+  organization: string; project: Project; task: Task; canDispose: boolean; l: Labels; onDone: () => void;
+}) {
+  const [objections, setObjections] = React.useState<Objection[]>([]);
+  const [notes, setNotes] = React.useState<TaskContextNote[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<unknown>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [reasons, setReasons] = React.useState<Record<string, string>>({});
+  const attempt = React.useRef<{fingerprint: string; key: string} | null>(null);
+  const load = React.useCallback((signal?: AbortSignal) => {
+    setLoading(true); setError(null);
+    return Promise.all([Backend.listObjections(organization, project.id, task.id, signal), Backend.listContextNotes(organization, project.id, task.id, signal)])
+      .then(([items, contextNotes]) => {if (!signal?.aborted) {setObjections(items); setNotes(contextNotes); setLoading(false);}})
+      .catch((err) => {if (!signal?.aborted) {setError(err); setLoading(false);}});
+  }, [organization, project.id, task.id]);
+  React.useEffect(() => {const controller = new AbortController(); void load(controller.signal); return () => controller.abort();}, [load]);
+  const dispose = async (objection: Objection, status: "accepted" | "rejected") => {
+    if (busy || !canDispose || objection.status !== "pending") {return;}
+    const reason = (reasons[objection.message_id] ?? "").trim() || (status === "accepted" ? "Human accepted the objection" : "Human rejected the objection");
+    setBusy(true); setError(null);
+    try {
+      const fingerprint = JSON.stringify([organization, project.id, task.id, objection.message_id, objection.disposition_version, status, reason]);
+      attempt.current = idempotencyAttempt("workbench-objection", task.id, fingerprint, attempt.current);
+      await Backend.disposeObjection(organization, project.id, task.id, objection.message_id, objection.disposition_version, status, reason, attempt.current.key);
+      attempt.current = null;
+      await load(); onDone();
+    } catch (failure) {setError(failure);} finally {setBusy(false);}
+  };
+  if (loading) {return <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading objections and task context notes…", "正在加载异议与任务上下文注记…")}</p>;}
+  return <div className="space-y-2">
+    {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => void load()} />}
+    <details className="rounded border bg-background/60 p-2 text-xs" open={objections.some((item) => item.status === "pending")}>
+      <summary className="cursor-pointer font-medium">{l(`Objections (${objections.length})`, `结构化异议（${objections.length}）`)}</summary>
+      <p className="my-2 text-muted-foreground">{l("An objection binds the decision version it contests and never blocks, reverts or changes that decision. Accepting it also changes nothing by itself.", "异议只绑定其质疑的决定版本，不会阻塞、撤销或改写原决定；采纳异议本身也不改变任务。")}</p>
+      {objections.length === 0 ? <p className="text-muted-foreground">{l("No objections for this task.", "此任务暂无异议。")}</p> : <div className="space-y-2">{objections.map((objection) => <div key={objection.message_id} className="space-y-1 rounded border p-2">
+        <div className="flex flex-wrap items-center gap-2">{!objection.redacted && <Badge variant="outline">{objection.decision_kind}</Badge>}<Badge variant={objection.status === "pending" ? "secondary" : objection.status === "accepted" ? "default" : "destructive"}>{l(...objectionStatusLabels[objection.status])}</Badge><span className="font-mono text-[10px] text-muted-foreground">{!objection.redacted && `v${objection.decision_version} · `}#{objection.message_sequence}</span></div>
+        {objection.redacted ? <p className="text-muted-foreground">{l("Source message redacted.", "来源消息已脱敏。")}</p> : <><p className="break-words">{objection.reason}</p><p className="break-all text-[10px] text-muted-foreground">{l("Evidence", "证据")}: {objection.evidence_refs.join(", ")}</p></>}
+        {objection.status !== "pending" && <p className="text-[10px] text-muted-foreground">{objection.decided_by}: {objection.decision_reason}</p>}
+        {canDispose && objection.status === "pending" && <div className="flex flex-wrap items-center gap-1 pt-1">
+          <input aria-label={l("Disposition reason", "处置理由")} className={selectClass + " min-w-0 flex-1"} value={reasons[objection.message_id] ?? ""} maxLength={300} disabled={busy} onChange={(event) => setReasons((prev) => ({...prev, [objection.message_id]: event.target.value}))} placeholder={l("Disposition rationale", "处置理由")} />
+          <Button size="sm" type="button" disabled={busy} onClick={() => void dispose(objection, "accepted")}>{l("Accept", "采纳")}</Button>
+          <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void dispose(objection, "rejected")}>{l("Reject", "驳回")}</Button>
+        </div>}
+      </div>)}</div>}
+    </details>
+    <details className="rounded border bg-background/60 p-2 text-xs" open={notes.length > 0}>
+      <summary className="cursor-pointer font-medium">{l(`Task context notes (${notes.length})`, `任务上下文注记（${notes.length}）`)}</summary>
+      <p className="my-2 text-muted-foreground">{l("Chat messages never enter execution context automatically. Only an operator or owner can promote one task-scoped message; promoted notes are redacted, immutable and do not change permissions, budget or the verifier.", "群聊与任务消息不会自动进入执行上下文；仅操作员或所有者可将任务消息晋升为脱敏、不可变的上下文注记，且不会改变权限、预算或验收器。")}</p>
+      {notes.length === 0 ? <p className="text-muted-foreground">{l("No promoted context notes.", "暂无已晋升的上下文注记。")}</p> : <div className="space-y-2">{notes.map((note) => <div key={note.id} className="space-y-1 rounded border p-2">
+        <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[10px] text-muted-foreground">#{note.message_version} · {note.promoted_by}</span>{note.redacted_at && <Badge variant="outline">{l("Redacted", "已脱敏")}</Badge>}{note.truncated && <Badge variant="outline">{l("Truncated", "已截断")}</Badge>}</div>
+        {note.redacted_at ? <p className="text-muted-foreground">{l("The source message was redacted; this note was cleared.", "来源消息已脱敏，此注记内容已清除。")}</p> : <p className="whitespace-pre-wrap break-words">{note.content}</p>}
+      </div>)}</div>}
+    </details>
+  </div>;
+}
+
+const knowledgeStatusLabels: Record<KnowledgeEntry["status"], [string, string]> = {
+  draft: ["Draft", "草稿"], published: ["Published", "已发布"], rejected: ["Rejected", "已驳回"], deprecated: ["Deprecated", "已废止"], revoked: ["Revoked", "已撤销"],
+};
+
+// ADR-0038 M4: versioned workspace knowledge. Only a human owner/reviewer can
+// publish, deprecate or redact-revoke; nothing here edits prompts or policy.
+export function KnowledgePanel({organization, workspace, canReview, l}: {organization: string; workspace: Workspace; canReview: boolean; l: Labels}) {
+  const [entries, setEntries] = React.useState<KnowledgeEntry[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<unknown>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [reasons, setReasons] = React.useState<Record<string, string>>({});
+  const load = React.useCallback((signal?: AbortSignal) => {
+    setLoading(true); setError(null);
+    return Backend.listKnowledge(organization, workspace.id, signal)
+      .then((items) => {if (!signal?.aborted) {setEntries(items); setLoading(false);}})
+      .catch((err) => {if (!signal?.aborted) {setError(err); setLoading(false);}});
+  }, [organization, workspace.id]);
+  React.useEffect(() => {const controller = new AbortController(); void load(controller.signal); return () => controller.abort();}, [load]);
+  const act = async (entry: KnowledgeEntry, action: "approve" | "reject" | "deprecate" | "revoke") => {
+    if (busy || !canReview) {return;}
+    const reason = (reasons[entry.id] ?? "").trim() || `Human ${action} knowledge entry`;
+    setBusy(true); setError(null);
+    try {
+      const key = idempotencyAttempt("workbench-knowledge", workspace.id, JSON.stringify([entry.id, entry.version, action, reason])).key;
+      if (action === "approve" || action === "reject") {await Backend.decideKnowledgeEntry(organization, workspace.id, entry.id, entry.version, action === "approve", reason, key);}
+      else if (action === "deprecate") {await Backend.deprecateKnowledgeEntry(organization, workspace.id, entry.id, entry.version, reason, key);}
+      else {await Backend.revokeKnowledgeEntry(organization, workspace.id, entry.id, entry.version, reason, key);}
+      await load();
+    } catch (failure) {setError(failure);} finally {setBusy(false);}
+  };
+  return <div className="min-w-0 space-y-2">
+    <h4 className="text-xs font-medium">{l("Knowledge entries", "知识库条目")}</h4>
+    <p className="text-[11px] text-muted-foreground">{l("Agents may only submit redacted draft proposals with objective evidence. A human owner or reviewer publishes a read-only version; published entries are never injected into prompts automatically.", "Agent 只能提交脱敏并绑定客观证据的草稿；由人工所有者或评审发布只读版本，已发布条目绝不会自动写入提示词。")}</p>
+    {Boolean(error) && <ErrorNotice error={error} l={l} retry={() => void load()} />}
+    {loading ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{l("Loading knowledge entries…", "正在加载知识库条目…")}</p> : entries.length === 0 ? <p className="text-xs text-muted-foreground">{l("No knowledge entries in this workspace.", "当前工作区尚无知识库条目。")}</p> : <div className="min-w-0 space-y-2">{entries.map((entry) => <div key={entry.id} className="min-w-0 space-y-1 rounded-md border p-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2"><span className="break-all font-mono font-medium">{entry.id}</span><Badge variant="outline">{entry.kind}</Badge><Badge variant={entry.status === "published" ? "default" : entry.status === "rejected" || entry.status === "revoked" ? "destructive" : "secondary"}>{l(...knowledgeStatusLabels[entry.status])}</Badge><span className="text-[10px] text-muted-foreground">v{entry.version}{entry.published_version ? ` · ${l("published", "发布版")} v${entry.published_version}` : ""}</span></div>
+      {entry.title ? <p className="break-words font-medium">{entry.title}</p> : <p className="text-muted-foreground">{l("Content revoked and cleared.", "内容已撤销并清除。")}</p>}
+      {entry.content && <p className="whitespace-pre-wrap break-words text-[11px]">{entry.content}</p>}
+      {entry.evidence_refs.length > 0 && <p className="break-all text-[10px] text-muted-foreground">{l("Evidence", "证据")}: {entry.evidence_refs.join(", ")} · {entry.proposed_by}</p>}
+      {entry.status !== "draft" && entry.decided_by && <p className="text-[10px] text-muted-foreground">{entry.decided_by}: {entry.decision_reason}</p>}
+      {canReview && (entry.status === "draft" || entry.status === "published" || entry.status === "deprecated") && <div className="flex min-w-0 flex-wrap items-center gap-1 pt-1">
+        <input aria-label={l("Decision reason", "审批理由")} className={selectClass + " min-w-0 flex-1"} value={reasons[entry.id] ?? ""} maxLength={300} disabled={busy} onChange={(event) => setReasons((prev) => ({...prev, [entry.id]: event.target.value}))} placeholder={l("Decision rationale", "审批或处置理由")} />
+        {entry.status === "draft" && <><Button size="sm" type="button" disabled={busy} onClick={() => void act(entry, "approve")}>{l("Publish", "批准发布")}</Button><Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void act(entry, "reject")}>{l("Reject", "驳回")}</Button></>}
+        {entry.status === "published" && <><Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void act(entry, "deprecate")}>{l("Deprecate", "废止")}</Button><Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(entry, "revoke")}>{l("Revoke", "撤销并清除")}</Button></>}
+        {entry.status === "deprecated" && <Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(entry, "revoke")}>{l("Revoke", "撤销并清除")}</Button>}
+      </div>}
+    </div>)}</div>}
   </div>;
 }
 
@@ -288,8 +441,27 @@ function MessageRedactionControl({id, sequence, retentionOnly, onRedact, l}: {id
   </div>;
 }
 
-function MessagesPanel({messages, tasks, canWrite, onSend, onRedact, loadError, readControls, readCursor, l}: {
-  messages: ProjectMessage[]; tasks: Task[]; canWrite: boolean; onSend: (value: NewProjectMessage, key: string) => Promise<unknown>; onRedact?: RedactAction; loadError?: unknown; readControls?: React.ReactNode; readCursor?: number; l: Labels;
+function PromoteContextControl({message, onPromote, l}: {message: ProjectMessage; onPromote: (message: ProjectMessage, key: string) => Promise<void>; l: Labels}) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<unknown>(null);
+  const attempt = React.useRef<{fingerprint: string; key: string} | null>(null);
+  const promote = async () => {
+    if (busy) {return;}
+    setBusy(true); setError(null);
+    try {
+      attempt.current = idempotencyAttempt("workbench-context", message.message_id, JSON.stringify([message.message_id, message.sequence]), attempt.current);
+      await onPromote(message, attempt.current.key);
+      attempt.current = null;
+    } catch (failure) {setError(failure);} finally {setBusy(false);}
+  };
+  return <div className="space-y-1">
+    <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void promote()}>{l("Promote to task context", "晋升为任务上下文注记")}</Button>
+    {Boolean(error) && <ErrorNotice error={error} l={l} />}
+  </div>;
+}
+
+function MessagesPanel({messages, tasks, canWrite, onSend, onRedact, onPromote, loadError, readControls, readCursor, l}: {
+  messages: ProjectMessage[]; tasks: Task[]; canWrite: boolean; onSend: (value: NewProjectMessage, key: string) => Promise<unknown>; onRedact?: RedactAction; onPromote?: (message: ProjectMessage, key: string) => Promise<void>; loadError?: unknown; readControls?: React.ReactNode; readCursor?: number; l: Labels;
 }) {
   const [type, setType] = React.useState<MessageType>("message.send");
   const [taskID, setTaskID] = React.useState("");
@@ -368,6 +540,7 @@ function MessagesPanel({messages, tasks, canWrite, onSend, onRedact, loadError, 
             <p className="mt-2 whitespace-pre-wrap break-words text-sm">{messagePreview(message)}</p>
             {!message.text && message.payload && <p className="mt-1 break-all font-mono text-[10px] text-muted-foreground">{JSON.stringify(message.payload)}</p>}
             {onRedact && <div className="mt-2"><MessageRedactionControl id={message.message_id} sequence={message.sequence} onRedact={onRedact} l={l} /></div>}
+            {onPromote && message.task_id && <div className="mt-2"><PromoteContextControl message={message} onPromote={onPromote} l={l} /></div>}
           </>}
         </div>)}
       </div>}
@@ -873,7 +1046,8 @@ const attentionReasonLabels: Record<string, [string, string]> = {
   lease_expired: ["The lease expired", "租约已过期"],
   execution_failed: ["The latest execution failed", "最近一次执行失败"],
   execution_timed_out: ["The latest execution timed out", "最近一次执行超时"],
-  budget_exhausted: ["The task budget is exhausted", "任务预算已耗尽"],
+  budget_exhausted: ["Task budget exhausted or insufficient funds for revision", "任务预算已耗尽或修订所需的工作区额度不足"],
+  objection_raised: ["A structured objection awaits a human disposition", "有结构化异议待人工处置"],
 };
 
 const attentionActionLabels: Record<string, [string, string]> = {
@@ -1597,9 +1771,18 @@ function LiveProject({organization, workspace, project, initialTaskID, secretSto
       throw failure;
     }
   };
+  const promoteMessage = async (message: ProjectMessage, key: string) => {
+    if (!message.task_id) {return;}
+    try {
+      await Backend.promoteContextNote(organization, project.id, message.task_id, message.message_id, message.sequence, key);
+      refresh();
+    } catch (failure) {
+      clearIfDenied(failure);
+      throw failure;
+    }
+  };
   const markRead = async () => {
-    const cursor = messages.at(-1)?.sequence ?? 0;
-    if (readBusyRef.current || !readState || cursor <= readState.cursor || cursor > readState.latest_sequence) {return;}
+    const cursor = messages.at(-1)?.sequence ?? 0;    if (readBusyRef.current || !readState || cursor <= readState.cursor || cursor > readState.latest_sequence) {return;}
     readBusyRef.current = true; setReadBusy(true); setReadError(null);
     try {
       acceptReadState(await Backend.markMessagesRead(organization, project.id, readState, cursor, `workbench-message-read:${project.id}:${readState.version}:${cursor}`));
@@ -1653,7 +1836,7 @@ function LiveProject({organization, workspace, project, initialTaskID, secretSto
   const replayPanel = <ReplayPanel organization={organization} project={project} tasks={snapshot.graph.tasks} l={l} />;
   const attentionPanel = <AttentionPanel organization={organization} project={project} onSelect={openAttentionTask} l={l} />;
   const idePanel = <IDEWorkbenchPanel organization={organization} workspace={workspace} project={project} selectedTask={snapshot.graph.tasks.find((item) => item.id === selected)} snapshot={snapshot} onSelectTask={selectTask} onReload={refresh} l={l} />;
-  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={selectTask} attentionNavigation={attentionNavigation?.revision === revision ? attentionNavigation : undefined} onAttentionNavigationHandled={handleAttentionNavigation} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} recoveryEvidence={recoveryEvidence?.taskID === selected ? recoveryEvidence.data : undefined} recoveryError={recoveryError?.taskID === selected ? recoveryError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<div className="space-y-4"><ObservabilityPanel organization={organization} project={project} l={l} /><CapabilityDiagnosticsPanel organization={organization} project={project} l={l} /></div>} attentionPanel={attentionPanel} idePanel={idePanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh()} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh()} l={l} /> : undefined} taskControls={(task) => <TaskIntervention key={task.id} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh()} disabled={!canWriteExisting} l={l} />} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
+  return <Dashboard project={project} workspace={workspace} snapshot={snapshot} selected={selected} onSelect={selectTask} attentionNavigation={attentionNavigation?.revision === revision ? attentionNavigation : undefined} onAttentionNavigationHandled={handleAttentionNavigation} history={history?.taskID === selected ? history.data : undefined} historyError={historyError?.taskID === selected ? historyError.reason : undefined} facts={facts?.taskID === selected ? facts.data : undefined} factsError={factsError?.taskID === selected ? factsError.reason : undefined} recoveryEvidence={recoveryEvidence?.taskID === selected ? recoveryEvidence.data : undefined} recoveryError={recoveryError?.taskID === selected ? recoveryError.reason : undefined} controls={controls} connectionControls={connectionControls} taskForm={taskForm} governancePanel={governancePanel} lifecyclePanel={lifecyclePanel} webhooksPanel={webhooksPanel} replayPanel={replayPanel} observabilityPanel={<div className="space-y-4"><ObservabilityPanel organization={organization} project={project} l={l} /><CapabilityDiagnosticsPanel organization={organization} project={project} l={l} /></div>} attentionPanel={attentionPanel} idePanel={idePanel} agentRuntimeControls={canAdmitNewWork ? (agent) => <AgentRuntimeSwitch key={`${agent.id}:${agent.runtime_version ?? 0}`} organization={organization} workspace={workspace.id} agent={agent} onDone={() => refresh()} l={l} /> : undefined} agentRoleControls={canAdmitNewWork ? (agent) => <AgentRoleControl key={`role:${agent.id}:${agent.role_version ?? 0}:${agent.role_id ?? ""}`} organization={organization} workspace={workspace.id} agent={agent} roles={workspaceRoles} onDone={() => refresh()} l={l} /> : undefined} taskControls={(task) => <React.Fragment key={`${task.id}:${revision}`}><TaskIntervention key={task.id} owner={workspace.role === "owner"} available={containerActive ? snapshot.budget.available : undefined} organization={organization} project={project} task={task} graph={snapshot.graph} agents={snapshot.agents} onDone={() => refresh()} disabled={!canWriteExisting} l={l} /><div className="mt-2"><TaskObjectionsAndContext organization={organization} project={project} task={task} canDispose={containerOpen && (workspace.role === "owner" || workspace.role === "operator" || workspace.role === "reviewer")} l={l} onDone={() => refresh()} /></div></React.Fragment>} messagesPanel={<MessagesPanel messages={messages} tasks={snapshot.graph.tasks} canWrite={canWriteExisting} onSend={sendMessage} onRedact={workspace.role === "owner" ? redactMessage : undefined} onPromote={canWriteExisting ? promoteMessage : undefined} loadError={messageError} readControls={readControls} readCursor={readState?.cursor} l={l} />} l={l} />;
 }
 
 function CapabilityDiagnosticsPanel({organization, project, l}: {organization: string; project: Project; l: Labels}) {
@@ -2502,6 +2685,10 @@ function WorkspaceGovernancePanel({organization, workspace, projects, isOwner, o
             <TenantPolicyInputs value={proposalFields} disabled={busy} onChange={setProposalFields} l={l} />
             <div className="min-w-0 sm:col-span-2"><Button size="sm" type="submit" variant="outline" disabled={busy || !proposalID.trim() || !targetID.trim() || !summary.trim()}>{busy ? l("Submitting…", "提交中…") : l("Propose policy update", "提交组织学习提案")}</Button></div>
           </form>}
+        </div>
+
+        <div className="min-w-0 space-y-2 border-t pt-3">
+          <KnowledgePanel organization={organization} workspace={workspace} canReview={workspace.role === "owner" || workspace.role === "reviewer"} l={l} />
         </div>
       </>}
     </CardContent>

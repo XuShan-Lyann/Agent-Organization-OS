@@ -1273,3 +1273,28 @@ test("IDEWorkbenchPanel and Task details surface accessible warnings for unconfi
     await server.close();
   }
 });
+
+test("TaskIntervention limits budget controls to owners and keeps cancellation available after rejection", async () => {
+  const server = await createSSRServer();
+  try {
+    const {TaskIntervention} = await server.ssrLoadModule("/src/pages/CommandCenterPage.tsx");
+    const {demoProject, demoSnapshot} = await server.ssrLoadModule("/src/lib/command-center-demo.ts");
+    const task = {...demoSnapshot.graph.tasks[0], state: "failed_retryable", budget: 10, usage: 10, idempotent: true, attempt_no: 1, max_attempts: 2};
+    const props = {organization: "org", project: demoProject, task, agents: [{id: "fixture", active: true}], owner: true, available: 5, onDone: () => {}, l: (english) => english};
+    const render = (overrides = {}) => renderToStaticMarkup(React.createElement(TaskIntervention, {...props, ...overrides}));
+    const exhausted = render();
+    assert.match(exhausted, /Increase task budget/);
+    assert.match(exhausted, /Additional units/);
+    assert.match(exhausted, /<button[^>]*disabled[^>]*>Confirm increase<\/button>/);
+    assert.match(exhausted, /Cross-harness execution handoff/);
+    assert.doesNotMatch(exhausted, /Retry task|>Reassign</);
+    assert.doesNotMatch(render({owner: false}), /Increase task budget|Cross-harness execution handoff|Retry task|>Reassign</);
+    assert.doesNotMatch(render({available: undefined}), /Increase task budget/);
+    assert.match(render({owner: false, task: {...task, state: "rejected"}}), /Confirm cancellation/);
+    assert.match(render({task: {...task, budget: 11}}), /Retry task/);
+    assert.equal(render({disabled: true}), "");
+    assert.equal(render({task: {...task, state: "completed"}}), "");
+  } finally {
+    await server.close();
+  }
+});

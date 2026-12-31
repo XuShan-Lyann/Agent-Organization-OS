@@ -2074,3 +2074,132 @@ test("teamMatrix, createTeam, updateTeam, and setTeamAssignment enforce non-auth
   mode = "bad-team";
   await assert.rejects(Backend.createTeam("org-one", "default", {id: "alpha", name: "Alpha"}, "key-team-1"), (error) => error.code === "invalid_response");
 });
+
+test("increaseTaskBudget validates the increment and binds the response to the requested task version", async (t) => {
+  const calls = [];
+  const task = {...demoSnapshot.graph.tasks[0], id: "low", project_id: demoProject.id, state: "rejected", version: 4, usage: 10, budget: 10};
+  let reply = {...task, version: 5, budget: 13};
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    calls.push([path, options.method, options.headers["Idempotency-Key"], JSON.parse(options.body)]);
+    return json(reply);
+  });
+  const increase = (delta) => Backend.increaseTaskBudget("org-one", demoProject.id, task, delta, "extra-key");
+  for (const delta of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(increase(delta));
+  }
+  assert.equal((await increase(3)).budget, 13);
+  assert.deepEqual(calls, [[`/api/command-center/v1/projects/${demoProject.id}/tasks/low/increase-budget`, "POST", "extra-key", {version: 4, delta: 3}]]);
+  for (const patch of [{state: "ready"}, {project_id: "wrong"}, {id: "other"}, {version: 4}, {budget: 14}, {usage: 0}]) {
+    reply = {...task, version: 5, budget: 13, ...patch};
+    await assert.rejects(increase(3), (err) => err.code === "invalid_response");
+  }
+});
+
+test("objections and context notes bind task scope, decision version, and redacted content", async (t) => {
+  const calls = [];
+  const project = demoProject.id;
+  const task = {...demoSnapshot.graph.tasks[0], id: "obj-task", project_id: project};
+  const messageId = "obj-msg-1";
+  const objection = {project_id: project, task_id: task.id, message_id: messageId, message_sequence: 4, decision_kind: "review_reject", decision_version: 3, reason: "evidence contradicts", evidence_refs: ["artifact:1"], raised_by: "mock-1", raised_by_kind: "mock_harness", created_at: 100, status: "pending", disposition_version: 0};
+  const disposed = {...objection, status: "accepted", disposition_version: 1, decided_by: "operator", decision_reason: "confirmed", decided_at: 101};
+  const note = {project_id: project, task_id: task.id, id: "note-1", message_id: "msg-1", message_version: 2, content: "use staging", promoted_by: "operator", created_at: 102};
+  let reply;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    calls.push([path, options.method, options.headers["Idempotency-Key"], options.body ? JSON.parse(options.body) : undefined]);
+    if (path.includes(`/tasks/${task.id}/objections?`)) {return json([objection]);}
+    if (path.includes(`/objections/${messageId}/disposition`)) {return json(reply === undefined ? disposed : reply);}
+    if (path.endsWith(`/tasks/${task.id}/context-notes`) && options.method === "GET") {return json(reply === undefined ? [note] : reply);}
+    if (path.endsWith(`/tasks/${task.id}/context-notes`)) {return json(reply === undefined ? note : reply);}
+    return json(reply);
+  });
+  const listed = await Backend.listObjections("org", project, task.id);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].status, "pending");
+  const decided = await Backend.disposeObjection("org", project, task.id, messageId, 0, "accepted", "confirmed", "disp-key");
+  assert.equal(decided.status, "accepted");
+  const notes = await Backend.listContextNotes("org", project, task.id);
+  assert.equal(notes[0].content, "use staging");
+  const promoted = await Backend.promoteContextNote("org", project, task.id, "msg-1", 2, "ctx-key");
+  assert.equal(promoted.message_version, 2);
+  assert.deepEqual(calls.map((call) => [call[0], call[1], call[2]]), [
+    [`/api/command-center/v1/projects/${project}/tasks/${task.id}/objections?after=0&limit=100`, "GET", undefined],
+    [`/api/command-center/v1/projects/${project}/tasks/${task.id}/objections/${messageId}/disposition`, "POST", "disp-key"],
+    [`/api/command-center/v1/projects/${project}/tasks/${task.id}/context-notes`, "GET", undefined],
+    [`/api/command-center/v1/projects/${project}/tasks/${task.id}/context-notes`, "POST", "ctx-key"],
+  ]);
+  assert.deepEqual(calls[1][3], {version: 0, status: "accepted", reason: "confirmed"});
+  assert.deepEqual(calls[3][3], {message_id: "msg-1", message_version: 2});
+  await assert.rejects(Backend.disposeObjection("org", project, task.id, messageId, 0, "ignored", "reason", "k"));
+  await assert.rejects(Backend.promoteContextNote("org", project, task.id, "msg-1", 0, "k"));
+  reply = {...disposed, disposition_version: 2};
+  await assert.rejects(Backend.disposeObjection("org", project, task.id, messageId, 0, "accepted", "confirmed", "disp-key-2"), (err) => err.code === "invalid_response");
+  reply = {...note, task_id: "other"};
+  await assert.rejects(Backend.promoteContextNote("org", project, task.id, "msg-1", 2, "ctx-key-2"), (err) => err.code === "invalid_response");
+});
+
+test("redacted objections clear the decision binding but still validate and dispose", async (t) => {
+  const project = demoProject.id;
+  const task = {...demoSnapshot.graph.tasks[0], id: "obj-redacted-task", project_id: project};
+  const redacted = {project_id: project, task_id: task.id, message_id: "obj-msg-r", message_sequence: 2, decision_kind: "", decision_version: 0, evidence_refs: [], raised_by: "mock-1", raised_by_kind: "mock_harness", created_at: 100, status: "pending", disposition_version: 0, redacted: true};
+  const live = {project_id: project, task_id: task.id, message_id: "obj-msg-live", message_sequence: 3, decision_kind: "review_reject", decision_version: 1, reason: "evidence contradicts", evidence_refs: ["artifact:1"], raised_by: "mock-1", raised_by_kind: "mock_harness", created_at: 101, status: "pending", disposition_version: 0};
+  let reply = [redacted, live];
+  t.mock.method(globalThis, "fetch", async () => json(reply));
+  const listed = await Backend.listObjections("org", project, task.id);
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].redacted, true);
+  assert.equal(listed[0].decision_kind, "");
+  assert.equal(listed[0].decision_version, 0);
+  assert.equal(listed[1].decision_kind, "review_reject");
+  // A live objection still has to bind a known decision kind and version.
+  reply = [{...live, decision_kind: ""}];
+  await assert.rejects(Backend.listObjections("org", project, task.id), (err) => err.code === "invalid_response");
+  reply = [{...live, decision_version: 0}];
+  await assert.rejects(Backend.listObjections("org", project, task.id), (err) => err.code === "invalid_response");
+  // Disposing a redacted pending objection returns the redacted envelope.
+  reply = {...redacted, status: "accepted", disposition_version: 1, decided_by: "operator", decision_reason: "confirmed", decided_at: 102};
+  const disposed = await Backend.disposeObjection("org", project, task.id, "obj-msg-r", 0, "accepted", "confirmed", "disp-redacted");
+  assert.equal(disposed.status, "accepted");
+  assert.equal(disposed.decision_kind, "");
+});
+
+test("knowledge entries enforce draft, publication, deprecation, revocation, and version contracts", async (t) => {
+  const calls = [];
+  const workspace = "default";
+  const entry = {workspace_id: workspace, id: "kb-1", kind: "role_playbook", project_id: "demo", title: "Playbook", content: "Use staging", evidence_refs: ["task:1"], status: "draft", version: 1, proposed_by: "mock-1", proposed_by_kind: "mock_harness", proposed_at: 10, updated_at: 10};
+  const published = {...entry, status: "published", version: 2, published_version: 2, decided_by: "reviewer", decision_reason: "verified", decided_at: 11};
+  const deprecated = {...published, status: "deprecated", version: 3};
+  const revoked = {...deprecated, status: "revoked", version: 4, title: "", content: "", evidence_refs: []};
+  let reply = entry;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    calls.push([path, options.method, options.headers["Idempotency-Key"], options.body ? JSON.parse(options.body) : undefined]);
+    return json(reply);
+  });
+  const submitted = await Backend.submitKnowledgeDraft("org", "demo", {id: "kb-1", kind: "role_playbook", title: "Playbook", content: "Use staging", evidence_refs: ["task:1"]}, "kb-draft");
+  assert.equal(submitted.status, "draft");
+  reply = published;
+  assert.equal((await Backend.decideKnowledgeEntry("org", workspace, "kb-1", 1, true, "verified", "kb-approve")).status, "published");
+  reply = deprecated;
+  assert.equal((await Backend.deprecateKnowledgeEntry("org", workspace, "kb-1", 2, "superseded", "kb-deprecate")).status, "deprecated");
+  reply = revoked;
+  assert.equal((await Backend.revokeKnowledgeEntry("org", workspace, "kb-1", 3, "privacy", "kb-revoke")).content, "");
+  reply = [{workspace_id: workspace, entry_id: "kb-1", version: 2, kind: "role_playbook", title: "Playbook", content: "Use staging", evidence_refs: ["task:1"], published_by: "reviewer", published_at: 11}];
+  assert.equal((await Backend.knowledgeEntryVersions("org", workspace, "kb-1"))[0].version, 2);
+  reply = [revoked];
+  assert.equal((await Backend.listKnowledge("org", workspace)).length, 1);
+  assert.deepEqual(calls.map((call) => [call[0], call[1], call[2]]), [
+    ["/api/command-center/v1/projects/demo/knowledge", "POST", "kb-draft"],
+    [`/api/command-center/v1/workspaces/${workspace}/knowledge/kb-1/decide`, "POST", "kb-approve"],
+    [`/api/command-center/v1/workspaces/${workspace}/knowledge/kb-1/deprecate`, "POST", "kb-deprecate"],
+    [`/api/command-center/v1/workspaces/${workspace}/knowledge/kb-1/revoke`, "POST", "kb-revoke"],
+    [`/api/command-center/v1/workspaces/${workspace}/knowledge/kb-1/versions`, "GET", undefined],
+    [`/api/command-center/v1/workspaces/${workspace}/knowledge`, "GET", undefined],
+  ]);
+  assert.deepEqual(calls[1][3], {version: 1, approve: true, reason: "verified"});
+  assert.deepEqual(calls[2][3], {version: 2, reason: "superseded"});
+  assert.deepEqual(calls[3][3], {version: 3, reason: "privacy"});
+  await assert.rejects(Backend.submitKnowledgeDraft("org", "demo", {id: "kb-2", kind: "role_playbook", title: "x", content: "y", evidence_refs: []}, "kb-bad"));
+  reply = {...published, status: "draft"};
+  await assert.rejects(Backend.decideKnowledgeEntry("org", workspace, "kb-1", 1, true, "verified", "kb-bad-decide"), (err) => err.code === "invalid_response");
+  reply = {...revoked, content: "leaked"};
+  await assert.rejects(Backend.revokeKnowledgeEntry("org", workspace, "kb-1", 3, "privacy", "kb-bad-revoke"), (err) => err.code === "invalid_response");
+});

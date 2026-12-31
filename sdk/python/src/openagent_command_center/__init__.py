@@ -142,8 +142,9 @@ def _urlopen_transport(request: Request) -> Response:
                 )
             return Response(int(response.status), headers, _read_bounded_body(response))
     except urllib.error.HTTPError as error:
-        headers = {key.lower(): value for key, value in (error.headers or {}).items()}
-        return Response(int(error.code), headers, _read_bounded_body(error))
+        with error:
+            headers = {key.lower(): value for key, value in (error.headers or {}).items()}
+            return Response(int(error.code), headers, _read_bounded_body(error))
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):

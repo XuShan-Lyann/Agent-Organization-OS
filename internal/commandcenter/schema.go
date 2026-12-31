@@ -17,7 +17,7 @@
 
 package commandcenter
 
-const currentSchemaVersion = 38
+const currentSchemaVersion = 42
 
 // Separate, namespaced tables avoid colliding with OpenAgent's existing
 // educational Task model. The schema is SQLite-specific for this milestone.
@@ -764,4 +764,25 @@ CREATE TABLE IF NOT EXISTS cc_harness_handoff (
   FOREIGN KEY(tenant_id, project_id, task_id) REFERENCES cc_task(tenant_id, project_id, id)
 );
 CREATE INDEX IF NOT EXISTS cc_harness_handoff_lookup ON cc_harness_handoff(tenant_id, project_id, task_id, created_at);
+`
+
+// Version forty implements ADR-0038 M2: a structured `objection.raise`
+// message type plus one explicit human disposition (accepted or rejected)
+// per objection. The disposition is a separate append-only decision row; it
+// never changes task state, budget, permissions or the original decision.
+const objectionSchema = `
+CREATE TABLE IF NOT EXISTS cc_objection_disposition (
+  tenant_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('accepted','rejected')),
+  version INTEGER NOT NULL CHECK(version > 0),
+  decided_by TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  decided_at INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, project_id, message_id),
+  FOREIGN KEY (tenant_id, project_id, message_id) REFERENCES cc_message(tenant_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS cc_objection_disposition_task ON cc_objection_disposition(tenant_id, project_id, task_id);
 `

@@ -6,7 +6,13 @@ does not replace evidence in tests or the Command Center README. Per-requirement
 status and test evidence live in
 [`08-Implementation-Status.md`](08-Implementation-Status.md).
 
-## Status at 2026-12-30
+## Status at 2026-12-31
+
+The local v42 changes cover ADR-0038 M1–M4 (task budget exhaustion, structured
+objections, task context isolation and the knowledge store), release of archived
+reservations, latest-result verification, explicit cancellation after rejection,
+and paged desktop chat. See [implementation evidence](08-Implementation-Status.md#3109-adr-0038-m2m4异议机制上下文隔离与知识库2026-12-31schema-v40v42).
+Published CI evidence below is specific to the named v38 candidate.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -15,9 +21,9 @@ status and test evidence live in
 | 2 | Local and SSH runtimes | Core implemented and tested — local cancellation, revocation termination for agents/adapters/verifier checks/roles (FR-052), SSH contract, CLI health and subscription quotas (v24–v25), cross-runtime identity binding/switching (v26); OS-level CLI isolation and live provider/SSH acceptance remain open |
 | 3 | Command Center and collaboration | Done — web workbench (including dynamic role CRUD/binding, `max_rounds` 1–100, irreversible cascade-cancel warning), realtime stream, messages, review, takeover, deliverables, dynamic roles (v30) |
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
-| 5 | Three surfaces and observability | Desktop client & shared surface complete — replay, OTLP, metrics, attention, delivery, remote connector; shared surface client (`clients/shared`) + live Go loopback conformance (`clients/conformance`, 10 scenarios) and zero-dependency native desktop client (`clients/desktop` + `cmd/cc-desktop`, `26/26` JS + `18/18` Go + fail-closed zero-skip JSONL CI gate) delivered per [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) and [ADR-0037](docs/adr/0037-desktop-client-architecture.md) (`clients/mobile` retained as pointer-only shared-API skeleton); OS signing/notarization, live macOS/Linux keyring daemon interop and physical screen-reader checks remain release gates |
+| 5 | Three surfaces and observability | Desktop client & shared surface complete — replay, OTLP, metrics, attention, delivery, remote connector; shared surface client (`clients/shared`) + live Go loopback conformance (`clients/conformance`, 10 scenarios) and zero-dependency native desktop client (`clients/desktop` + `cmd/cc-desktop`, `27/27` local JS tests and a zero-skip JSONL CI gate) delivered per [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) and [ADR-0037](docs/adr/0037-desktop-client-architecture.md) (`clients/mobile` retained as pointer-only shared-API skeleton); OS signing/notarization, live macOS/Linux keyring daemon interop and physical screen-reader checks remain release gates |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
-| 7 | Agent Organization OS | Source & unit-test complete (schema v38) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), durable execution termination confirmation & `termination_unconfirmed` surface + OCI `CancelExecution` daemon & SSH `SIGKILL` process-group termination re-confirmation (v36), SSH exit status and legacy container confirmation repairs (v37–v38), read-only IDE multi-panel workbench (FR-005), MCP/SDK/`ccctl` parity, SSH cert auth/container hardening + real Linux Docker/`sshd`/`IsolationOSUser` CI isolation suite (FR-051); latest candidate `853e8517` (including P0-1..P0-4, P1-1..P1-5, `cmd/cc-desktop` tracks 1–4 with `26/26` JS + `18/18` Go + zero-skip desktop Chromium JSONL gate, 10-scenario shared surface conformance, SQLite context-cancel race fix with `560` race PASS, verifier `A+1` idempotency reservation, and SHA-256 Git version lookup) passed all 5 workflows + 3-ZIP `v3`/`v2` verification at attempt `1` (`08-Implementation-Status.md` §3.106, `docs/testing.md` §3.98); production multi-host SSH, real CLI login recovery, physical-device a11y, desktop OS signing/notarization, external OTLP/Connector and live-provider evaluation remain release gates |
+| 7 | Agent Organization OS | Source & unit-test complete (local schema v42) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), durable execution termination confirmation & `termination_unconfirmed` surface + OCI `CancelExecution` daemon & SSH `SIGKILL` process-group termination re-confirmation (v36), SSH exit status and legacy container confirmation repairs (v37–v38), read-only IDE multi-panel workbench (FR-005), MCP/SDK/`ccctl` parity, SSH cert auth/container hardening + real Linux Docker/`sshd`/`IsolationOSUser` CI isolation suite (FR-051); latest candidate `853e8517` (including P0-1..P0-4, P1-1..P1-5, `cmd/cc-desktop` tracks 1–4 with `26/26` JS + `18/18` Go + zero-skip desktop Chromium JSONL gate, 10-scenario shared surface conformance, SQLite context-cancel race fix with `560` race PASS, verifier `A+1` idempotency reservation, and SHA-256 Git version lookup) passed all 5 workflows + 3-ZIP `v3`/`v2` verification at attempt `1` (`08-Implementation-Status.md` §3.106, `docs/testing.md` §3.98); production multi-host SSH, real CLI login recovery, physical-device a11y, desktop OS signing/notarization, external OTLP/Connector and live-provider evaluation remain release gates |
 
 “Done” means the stated protocol and automated tests exist. It does not mean a
 production deployment, a native client or a model-quality claim.
@@ -94,7 +100,7 @@ invariants, or the open Phase 5–6 release gates:
      authenticated read-only API/Web coverage landed, while real cross-Harness
      runtime evaluation remains open (see `08-Implementation-Status.md`
      §3.42 and §3.45, `docs/testing.md` §3.33 and §3.36).
-   - **ADR-0038 governance design (Confirmed 2026-12-30, not implemented)**:
+   - **ADR-0038 governance increments (Confirmed 2026-12-30; M1–M4 implemented locally 2026-12-31, schema v39 → v42)**:
      the four former `AGENTS.md` §8 open areas are decided in
      [`docs/adr/0038-budget-objection-context-knowledge-governance.md`](docs/adr/0038-budget-objection-context-knowledge-governance.md):
      task-budget exhaustion keeps the 13 states (derived `budget_exhausted`,
@@ -102,8 +108,8 @@ invariants, or the open Phase 5–6 release gates:
      `HandoffExecution`); `objection.raise` with zero state side effects;
      hard chat/executor isolation with human-only promotion to immutable
      `cc_task_context_note`; human-approved versioned `KnowledgeEntry`.
-     Delivery is M1 → M4 as separate TDD milestones (see
-     `08-Implementation-Status.md` §3.107).
+     Delivery was M1 → M4 as separate TDD milestones (design
+     `08-Implementation-Status.md` §3.107, M1 §3.108, M2–M4 §3.109).
    - **Increment D (Read-only stats & synthetic benchmark landed 2026-12-03)**:
      `Store.ProjectCapabilityStats` (`capability_stats.go`,
      `capability_evidence.go`) reports persisted task, artifact, verifier,

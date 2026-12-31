@@ -314,14 +314,8 @@ func buildTaskRecoveryEvidenceTx(ctx context.Context, tx *sql.Tx, p Principal, p
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return RecoveryEvidencePoint{}, err
 	}
-	var verificationID string
-	var passed bool
-	err = tx.QueryRowContext(ctx, `SELECT id,passed FROM cc_verification_record WHERE tenant_id=? AND project_id=? AND task_id=? AND artifact_version=? AND artifact_hash=? ORDER BY sequence DESC LIMIT 1`, p.TenantID, project, id, point.ArtifactVersion, point.ArtifactHash).Scan(&verificationID, &passed)
-	if err == nil {
-		if passed {
-			point.Verification = &RecoveryVerificationRef{VerificationID: verificationID, ArtifactVersion: point.ArtifactVersion, ArtifactHash: point.ArtifactHash, Passed: true}
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	point.Verification, err = latestPassingVerification(ctx, tx, p.TenantID, task)
+	if err != nil {
 		return RecoveryEvidencePoint{}, err
 	}
 	var reviewerID string

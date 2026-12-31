@@ -1379,6 +1379,8 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 	viewerApp := makeApp(viewerHost, "viewer-chat-cred", viewerTok.Secret)
 	type chatBootstrap struct {
 		ProjectMessages  []cc.Message        `json:"project_messages"`
+		ProjectThrough   int64               `json:"project_messages_through"`
+		TaskThrough      int64               `json:"task_messages_through"`
 		WorkspaceAgents  []cc.AgentIdentity  `json:"workspace_agents"`
 		ProjectReadState cc.MessageReadState `json:"project_read_state"`
 		TaskReadState    cc.MessageReadState `json:"task_read_state"`
@@ -1440,6 +1442,41 @@ func TestDesktopTaskGroupChatStructuredMessagesAndReadState(t *testing.T) {
 	if refreshed.ProjectReadState != boot.ProjectReadState {
 		t.Fatalf("task read changed project cursor: before=%+v after=%+v", boot.ProjectReadState, refreshed.ProjectReadState)
 	}
+	t.Run("task_after_full_project_page", func(t *testing.T) {
+		for i := 0; i < 200; i++ {
+			if _, err := store.SendMessage(ctx, owner, "fill-"+strconv.Itoa(i), projectID, cc.NewMessage{Type: cc.MessageSend, Text: "synthetic lobby"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		late, err := store.CreateTask(ctx, owner, "new-room", projectID, cc.NewTask{ID: "late-room", Title: "Late", Objective: "page", Acceptance: "read", Budget: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := store.SendMessage(ctx, owner, "late-msg", projectID, cc.NewMessage{Type: cc.MessageSend, Text: "late fixture", TaskID: late.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous := task
+		task = late
+		defer func() { task = previous }()
+		page := loadChat()
+		if len(page.ProjectMessages) != 201 || page.ProjectMessages[200].ID != msg.ID || page.TaskThrough != msg.Sequence || page.ProjectThrough != page.ProjectMessages[199].Sequence || page.ProjectThrough >= msg.Sequence {
+			t.Fatalf("merged rows=%d project=%d task=%d", len(page.ProjectMessages), page.ProjectThrough, page.TaskThrough)
+		}
+		marked := postDesktop(viewerApp, viewerHost, "/api/chat/read", map[string]any{"project_id": projectID, "cursor": page.ProjectThrough, "version": page.ProjectReadState.Version, "idempotency_key": "first-project-page"})
+		if marked.Code != http.StatusOK {
+			t.Fatalf("mark first page: %d %s", marked.Code, marked.Body)
+		}
+		next := loadChat()
+		if next.ProjectThrough != msg.Sequence || next.TaskThrough != msg.Sequence || next.TaskReadState.UnreadCount != 1 || next.ProjectReadState.UnreadCount != 6 {
+			t.Fatalf("project=%+v task=%+v", next.ProjectReadState, next.TaskReadState)
+		}
+		for i, m := range next.ProjectMessages {
+			if i > 0 && m.Sequence <= next.ProjectMessages[i-1].Sequence {
+				t.Fatal("duplicate or unordered message")
+			}
+		}
+	})
 }
 
 func buildDesktopLoopbackHelper(t *testing.T, dir string) string {

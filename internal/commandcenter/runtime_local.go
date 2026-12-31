@@ -46,6 +46,8 @@ type runningExecution struct {
 }
 
 type executionOutcome struct {
+	// Only set by the runner after observing a normal process exit, never from adapter input.
+	processExited      bool
 	TerminationUnknown bool
 	State              ExecutionState
 	ExitCode           int
@@ -617,6 +619,7 @@ func runLocalWithExecution(ctx context.Context, executionID string, cfg *LocalAd
 	case errors.As(runErr, &exitErr):
 		outcome.State = ExecutionFailed
 		outcome.ExitCode = exitErr.ExitCode()
+		outcome.processExited = outcome.ExitCode >= 0 && ctx.Err() == nil && (!containerized || outcome.ExitCode < 125 || outcome.ExitCode > 127)
 		outcome.Error = "process exited with code " + strconv.Itoa(outcome.ExitCode)
 		// Both OCI CLIs report runtime errors as 125, rather than a
 		// workload exit. Out-of-range codes are host process failures.

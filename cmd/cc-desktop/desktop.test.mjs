@@ -2031,3 +2031,34 @@ test("WAI-ARIA tabs support Arrow/Home/End keys, pane/filter controls sync aria 
   assert.equal(modal.hidden, true);
   assert.equal(h.doc.activeElement, newTaskBtn);
 });
+
+test("chat only acknowledges the displayed scope and its contiguous page", async () => {
+  const msg = (sequence, task_id) => ({ project_id: "alpha", task_id, message_id: "m"+sequence, sequence, text: "fixture" });
+  for (const [scope, messages, through, expected] of [
+    ["task", [msg(1, "")], 0, null],
+    ["task", [msg(1, "t-a"), msg(7, "t-a")], 1, 1],
+    ["lobby", [msg(1, "t-a"), msg(7, "")], 7, null],
+    ["lobby", [msg(1, ""), msg(2, "t-a"), msg(7, "")], 7, 1],
+    ["task", [msg(1, "t-a")], 0, null],
+  ]) {
+    const rs = {project_id:"alpha",cursor:0,version:0,latest_sequence:7,unread_count:3};
+    const h = await createHarness([{
+      when: (r) => r.path === "/api/ade/bootstrap",
+      respond: () => ({
+        ...bootstrapPayload({projectId:"alpha",taskId:"t-a",tasks:[makeTask("t-a",1)]}),
+        project_messages: messages, task_messages_through: through, project_messages_through: through,
+        project_read_state: rs, task_read_state: {...rs,task_id:"t-a"},
+      }),
+    }, {
+      when: (r) => r.path === "/api/chat/read",
+      respond: (r) => ({...rs,task_id:r.body.task_id, cursor:r.body.cursor,version:1,unread_count:0}),
+    }]);
+    await h.boot();
+    if (scope === "lobby") h.$("lobby-channel-btn").click();
+    assert.equal(h.$("chat-mark-read-btn").disabled, expected === null);
+    h.$("chat-mark-read-btn").click();
+    await h.settle();
+    const reads = h.calls.filter((r) => r.path === "/api/chat/read");
+    assert.deepEqual(reads.map((r) => r.body.cursor), expected === null ? [] : [expected]);
+  }
+});

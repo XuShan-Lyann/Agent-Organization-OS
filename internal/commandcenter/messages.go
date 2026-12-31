@@ -46,6 +46,7 @@ const (
 	MessageObservation MessageType = "observation"
 	MessageEvidence    MessageType = "evidence.submit"
 	MessageApproval    MessageType = "approval.request"
+	MessageObjection   MessageType = "objection.raise"
 )
 
 type NewMessage struct {
@@ -118,7 +119,7 @@ type approvalMessagePayload struct {
 
 func validMessageType(t MessageType) bool {
 	switch t {
-	case MessageSend, MessageHelp, MessageTool, MessageReplan, MessageObservation, MessageEvidence, MessageApproval:
+	case MessageSend, MessageHelp, MessageTool, MessageReplan, MessageObservation, MessageEvidence, MessageApproval, MessageObjection:
 		return true
 	default:
 		return false
@@ -224,6 +225,23 @@ func validateMessage(in *NewMessage) (json.RawMessage, error) {
 		if value.Risk != "low" && value.Risk != "medium" && value.Risk != "high" {
 			return nil, ErrInvalid
 		}
+		target = value
+	case MessageObjection:
+		// ADR-0038 M2: an objection binds one recorded human decision by kind,
+		// target task and decision version, with at least one evidence ref.
+		if in.TaskID == "" {
+			return nil, ErrInvalid
+		}
+		value := objectionMessagePayload{}
+		if err := decodeMessagePayload(in.Payload, &value); err != nil || !validObjectionDecisionKind(value.DecisionKind) ||
+			value.TargetID != in.TaskID || value.DecisionVersion <= 0 || !validText(value.Reason, 1000) {
+			return nil, ErrInvalid
+		}
+		refs, err := normalizeObjectionEvidence(value.EvidenceRefs)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		value.EvidenceRefs = refs
 		target = value
 	default:
 		return nil, ErrInvalid
@@ -332,6 +350,11 @@ func (s *Store) SendMessage(ctx context.Context, p Principal, key, project strin
 			t, err := readTask(ctx, tx, p, project, in.TaskID)
 			if err != nil {
 				return Message{}, err
+			}
+			if in.Type == MessageObjection {
+				if err := s.checkObjectionBinding(ctx, tx, p, project, t, payload); err != nil {
+					return Message{}, err
+				}
 			}
 			rounds, err := countActiveTaskMessagesInTx(ctx, tx, p.TenantID, project, in.TaskID)
 			if err != nil {

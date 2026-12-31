@@ -138,7 +138,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		t.Fatalf("ping=%+v", result)
 	}
 	tools := mcpRPC(t, server.URL, secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 21 {
+	if len(tools) != 24 {
 		t.Fatalf("tools=%d", len(tools))
 	}
 
@@ -146,7 +146,7 @@ func TestMCPProtocolAndToolList(t *testing.T) {
 		Name: "read", Scopes: []AccessTokenScope{ScopeRead}, ExpiresInDays: 7,
 	})
 	tools = mcpRPC(t, server.URL, readOnly.Secret, "tools/list", nil)["tools"].([]any)
-	if len(tools) != 19 {
+	if len(tools) != 22 {
 		t.Fatalf("read-only tools=%d", len(tools))
 	}
 

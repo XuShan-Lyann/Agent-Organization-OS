@@ -1,9 +1,9 @@
 # ADR-0038: Governance for budget exhaustion, objections, context isolation and knowledge entries
 
-- Status: Accepted (design); implementation pending in four milestones (M1–M4)
+- Status: Accepted. M1–M4 implemented locally on 2026-12-31 (schema v39 → v42); see the M2–M4 implementation decisions below.
 - Date: 2026-12-30
 - Deciders: project owner (confirmed in conversation 2026-12-30), AI assistant (drafting)
-- Related: `AGENTS.md` §2 / §8, `06-Testing`, ADR-0037, schema v38
+- Related: `AGENTS.md` §2 / §8, `06-Testing`, ADR-0037, schema v38–v42
 
 ## Context
 
@@ -15,7 +15,7 @@ an assistant:
 3. separation between task execution context and project/task group chat;
 4. context summaries, role memory and code conventions as a knowledge base.
 
-Evidence available in the current tree (schema v38), verified by reading source:
+The design was based on the following v38 source snapshot.
 
 - `Task` carries `Budget` and `Usage` (`types.go`). Budget exhaustion is only a
   derived Attention alert: `attention.go` emits `ReasonBudgetExhausted =
@@ -61,6 +61,59 @@ Policy Engine.
   delta, bounded by the workspace budget, audited as a budget event). It does not
   change task state. Alternatively the owner uses the existing
   `HandoffExecution` flow.
+
+#### M1 implementation decisions confirmed on 2026-12-31
+
+An owner sends `POST /v1/projects/{project}/tasks/{task}/increase-budget`
+with an `Idempotency-Key` and a body such as `{"version":4,"delta":3}`.
+The transaction checks the resulting total against the existing task creation
+policy and reserves the increment from the workspace. A revision reserves only
+the uncovered balance. Approval, cancellation or archival releases unused
+funds. The increase changes the task version and leaves the state, lease,
+spending, attempt count and artifact history intact.
+
+Exhaustion prevents retry, reassignment, claim, start, execution and new
+adapter-backed verification work. Rule-only checks and settlement remain
+available. An owner can still transfer the assignment, but the new claimant
+needs funds. A human with write access may explicitly cancel a rejected task.
+Rejection by itself leaves downstream gates pending.
+
+#### M2–M4 implementation decisions implemented on 2026-12-31
+
+- **M2 (schema v40).** `objection.raise` is an eighth structured message type; its strict payload is
+  `{decision_kind, target_id, decision_version, reason, evidence_refs}`. `target_id` must equal the
+  message `task_id`; `evidence_refs` is a required 1–16 item list; `decision_version` is the task
+  version produced by the decision (`cc_review_record` reject / `cc_revision_record` /
+  `task.reassigned` event / `task.cancel_requested` event). The per-task cap is 5 active objections
+  and an unbound or stale decision is rejected (`ErrConflict`, no message row written). A human
+  owner, reviewer or operator records the single final disposition at
+  `POST /v1/projects/{project}/tasks/{task}/objections/{objection}/disposition` with
+  `{"version":0,"status":"accepted|rejected","reason":"..."}`; the disposition row is append-only
+  (`version` 0 → 1) and a second disposition conflicts. Pending objections appear in Attention as
+  `objection_raised` alerts carrying `message_id` and `objection_count`; a redacted objection leaves
+  Attention and hides its reason/refs. Read surface: `GET .../objections`, MCP `objections.list`,
+  `ccctl objections`.
+- **M3 (schema v41).** `cc_task_context_note` stores immutable notes bound to `message_id` and the
+  message's append-only `sequence` (`message_version`). Only a human operator or owner
+  (`writePermission`) promotes a task-scoped, non-redacted message via
+  `POST /v1/projects/{project}/tasks/{task}/context-notes` with `{"message_id","message_version"}`;
+  the stored content is `redactExecutionOutput`-scrubbed before storage and truncated to 8,000
+  bytes on a rune boundary. Promotion appends a `task.context_note_promoted` event and a governance
+  event but never changes task state, version, budget, permissions or verifier spec. Redacting the
+  source message clears dependent notes (`redacted_at`, `redaction_reason`) and scrubs the stored
+  promotion receipts. Read surface: `GET .../context-notes` (the only task-context read model),
+  MCP `task_context.list`, `ccctl task-context`.
+- **M4 (schema v42).** `cc_knowledge_entry` plus immutable `cc_knowledge_entry_version` snapshots;
+  kinds `task_summary` / `role_playbook` / `code_convention`; statuses
+  `draft → published | rejected`, `published → deprecated | revoked`. A registered mock or a human
+  operator submits a draft at `POST /v1/projects/{project}/knowledge` with at least one evidence
+  ref; title and content are redacted before storage (content capped at 8,000 bytes). A human
+  owner or reviewer decides at `POST /v1/workspaces/{workspace}/knowledge/{entry}/decide`
+  (`approve` stores the read-only `version+1` snapshot), deprecates a published entry
+  (`.../deprecate`) or redaction-revokes one (`.../revoke` clears title, content and evidence refs
+  in the entry and all snapshots). `GET /v1/workspaces/{workspace}/knowledge`,
+  `.../versions`, MCP `knowledge.list` and `ccctl knowledge` are read-only; nothing is injected
+  into prompts and no role, policy, budget or task state changes.
 
 ### D2. Objections to human decisions (milestone M2)
 
@@ -127,7 +180,5 @@ updates. Schema bumps, if needed, are one per milestone.
 
 ### Follow-up
 
-- M1–M4 are **not implemented** by this ADR. Each milestone must add named tests
-  (including denial of Agent self-increase, objection zero side effects, chat
-  isolation, and knowledge draft-only for Agents) before being marked complete
-  in `08-Implementation-Status.md`.
+- M1 implementation evidence is recorded in `08-Implementation-Status.md` §3.108.
+- M2–M4 implementation evidence is recorded in `08-Implementation-Status.md` §3.109.

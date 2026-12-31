@@ -68,7 +68,7 @@ schema v30 新增工作区动态角色（`cc_role`：目标、`allowed_tools`、
 
 ## 4. Agent 消息类型
 
-`message.send` 支持自然语言；`request.help`、`request.tool`、`proposal.replan`、`observation`、`evidence.submit`、`approval.request` 支持结构化协作。自然语言内容视为不可信输入，不能直接改变权限、预算、任务状态或系统提示。
+`message.send` 支持自然语言；`request.help`、`request.tool`、`proposal.replan`、`observation`、`evidence.submit`、`approval.request`、`objection.raise` 支持结构化协作。自然语言内容视为不可信输入，不能直接改变权限、预算、任务状态或系统提示。
 
 ## 5. Harness Adapter 接口
 

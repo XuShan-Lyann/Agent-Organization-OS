@@ -178,7 +178,7 @@ func (s *Store) retryEligibleTasksTx(ctx context.Context, tx *sql.Tx) (int, erro
 	candidates, err := queryAutoRecoveryCandidatesTx(
 		ctx,
 		tx,
-		`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts
+		`t.state=? AND t.idempotent=1 AND t.attempt_no < t.max_attempts AND t.usage < t.budget
 		  AND NOT EXISTS (SELECT 1 FROM cc_execution e WHERE e.tenant_id=t.tenant_id
 		    AND e.project_id=t.project_id AND e.task_id=t.id AND e.termination_confirmed=0)`,
 		FailedRetryable,
@@ -194,7 +194,7 @@ func (s *Store) retryEligibleTasksTx(ctx context.Context, tx *sql.Tx) (int, erro
 		if err != nil {
 			return retried, err
 		}
-		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts || sessionControlHeld(t) {
+		if t.State != FailedRetryable || !t.Idempotent || t.AttemptNo >= t.MaxAttempts || t.budgetExhausted() || sessionControlHeld(t) {
 			continue
 		}
 		if err := s.requireTaskExecutionIdle(ctx, tx, actor, c.projectID, c.taskID); errors.Is(err, ErrBusy) {

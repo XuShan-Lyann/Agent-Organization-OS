@@ -287,7 +287,7 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|ide-workspace|team-matrix|policies|org-proposals|harness-handoffs|audit-archive-export|audit-archive-purge|execution-cancel> [flags]")
+		fmt.Fprintln(stderr, "usage: ccctl [--url URL] [--token TOKEN] <agent-card|workspace|projects|graph|task-create|task-get|deliverables|message-send|messages|events|replay|traces|metrics|attention|facts|capability-stats|recovery-evidence|ide-workspace|team-matrix|policies|org-proposals|harness-handoffs|objections|task-context|knowledge|audit-archive-export|audit-archive-purge|execution-cancel> [flags]")
 		return 2
 	}
 	switch rest[0] {
@@ -526,6 +526,23 @@ func RunCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 			return 2
 		}
 		out, err = client.CallMCP(ctx, "harness_handoffs.list", map[string]any{"project": project, "task": task})
+	case "objections":
+		project, task, ok := parseProjectTaskFlags("objections", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "objections.list", map[string]any{"project": project, "task": task})
+	case "task-context":
+		project, task, ok := parseProjectTaskFlags("task-context", rest[1:], stderr)
+		if !ok {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "task_context.list", map[string]any{"project": project, "task": task})
+	case "knowledge":
+		if !parseNoExtraArgs("knowledge", rest[1:], stderr) {
+			return 2
+		}
+		out, err = client.CallMCP(ctx, "knowledge.list", map[string]any{})
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
 		return 2

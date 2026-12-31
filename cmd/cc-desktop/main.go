@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -414,6 +415,80 @@ func matchesADEArtifact(task cc.Task, artifacts []cc.ArtifactVersion) bool {
 		(task.ArtifactHash == "" || latest.Hash == task.ArtifactHash)
 }
 
+// The project and task cursors advance independently. Always load a page in
+// each requested scope. A task's later rows must not move the project cursor
+// past a gap (or vice versa).
+type chatPage struct {
+	messages []cc.Message
+	read     *cc.MessageReadState
+	through  int64
+}
+
+func (a *desktopApp) loadChatPage(ctx context.Context, p Profile, base, project, task string, scrubJSON func([]byte) json.RawMessage) chatPage {
+	var page chatPage
+	query := url.Values{}
+	if task != "" {
+		query.Set("task", task)
+	}
+	path := base + "/messages/read-state"
+	if task != "" {
+		path += "?" + query.Encode()
+	}
+	raw, status, err := a.callUpstream(ctx, p, http.MethodGet, path, nil, "")
+	var rs cc.MessageReadState
+	if err == nil && status >= 200 && status < 300 && json.Unmarshal(scrubJSON(raw), &rs) == nil &&
+		rs.ProjectID == project && rs.TaskID == task && rs.Cursor >= 0 && rs.Version >= 0 && rs.LatestSequence >= rs.Cursor && rs.UnreadCount >= 0 {
+		page.read = &rs
+	}
+	const limit = 200
+	query.Set("limit", strconv.Itoa(limit))
+	var after int64
+	if page.read != nil {
+		// Keep a little read history without crowding out the first unread row.
+		// Sequence values are global and may be sparse within the room.
+		history := int64(limit)
+		if rs.UnreadCount > 0 {
+			history = limit / 4
+		}
+		after = max(0, rs.Cursor-history)
+		if after > 0 {
+			query.Set("after", strconv.FormatInt(after, 10))
+		}
+	}
+	raw, status, err = a.callUpstream(ctx, p, http.MethodGet, base+"/messages?"+query.Encode(), nil, "")
+	if err != nil || status < 200 || status >= 300 {
+		return page
+	}
+	var msgs []cc.Message
+	if json.Unmarshal(scrubJSON(raw), &msgs) != nil || msgs == nil || len(msgs) > limit {
+		return page
+	}
+	last := after
+	for _, m := range msgs {
+		if m.ProjectID != project || (task != "" && m.TaskID != task) || m.Sequence <= last {
+			return page
+		}
+		last = m.Sequence
+	}
+	page.messages = msgs
+	if len(msgs) > 0 {
+		page.through = last
+	}
+	return page
+}
+
+func mergeChatPages(project, task chatPage) []cc.Message {
+	if len(task.messages) == 0 {
+		return project.messages
+	}
+	messages := append(task.messages, project.messages...)
+	slices.SortStableFunc(messages, func(a, b cc.Message) int {
+		return cmp.Compare(a.Sequence, b.Sequence)
+	})
+	// Prefer the later, task-scoped fetch when a redaction landed between reads.
+	return slices.CompactFunc(messages, func(a, b cc.Message) bool { return a.Sequence == b.Sequence })
+}
+
 func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) {
 	p, err := a.currentProfile()
 	if err != nil {
@@ -481,7 +556,8 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var budgetJSON, ideJSON, attentionJSON, factsJSON, deliverablesJSON json.RawMessage
-	var projectMessagesJSON, workspaceAgentsJSON, projectReadStateJSON, taskReadStateJSON json.RawMessage
+	var workspaceAgentsJSON json.RawMessage
+	var projectPage, taskPage chatPage
 	if raw, st, bErr := a.callUpstream(r.Context(), p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(p.WorkspaceID)+"/budget", nil, ""); bErr == nil && st >= 200 && st < 300 {
 		budgetJSON = scrubJSON(raw)
 	}
@@ -576,54 +652,28 @@ func (a *desktopApp) handleADEBootstrap(w http.ResponseWriter, r *http.Request) 
 		if raw, st, aErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/attention?limit=25", nil, ""); aErr == nil && st >= 200 && st < 300 {
 			attentionJSON = scrubJSON(raw)
 		}
-		if raw, st, mErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages?limit=200", nil, ""); mErr == nil && st >= 200 && st < 300 {
-			data := bytes.TrimSpace(scrubJSON(raw))
-			var msgs []cc.Message
-			if len(data) > 0 && data[0] == '[' && json.Unmarshal(data, &msgs) == nil {
-				valid := true
-				for _, m := range msgs {
-					if m.ProjectID != projectID {
-						valid = false
-						break
-					}
-				}
-				if valid {
-					projectMessagesJSON = data
-				}
-			}
-		}
-		if raw, st, rsErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages/read-state", nil, ""); rsErr == nil && st >= 200 && st < 300 {
-			data := bytes.TrimSpace(scrubJSON(raw))
-			var rs cc.MessageReadState
-			if len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &rs) == nil && rs.ProjectID == projectID && rs.TaskID == "" {
-				projectReadStateJSON = data
-			}
-		}
+		projectPage = a.loadChatPage(r.Context(), p, base, projectID, "", scrubJSON)
 		if taskID != "" {
-			if raw, st, trsErr := a.callUpstream(r.Context(), p, http.MethodGet, base+"/messages/read-state?task="+url.QueryEscape(taskID), nil, ""); trsErr == nil && st >= 200 && st < 300 {
-				data := bytes.TrimSpace(scrubJSON(raw))
-				var rs cc.MessageReadState
-				if len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &rs) == nil && rs.ProjectID == projectID && rs.TaskID == taskID {
-					taskReadStateJSON = data
-				}
-			}
+			taskPage = a.loadChatPage(r.Context(), p, base, projectID, taskID, scrubJSON)
 		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"configured":         true,
-		"project_id":         projectID,
-		"task_id":            taskID,
-		"projects":           projectsJSON,
-		"budget":             budgetJSON,
-		"ide_workspace":      ideJSON,
-		"attention":          attentionJSON,
-		"task_facts":         factsJSON,
-		"deliverables":       deliverablesJSON,
-		"project_messages":   projectMessagesJSON,
-		"workspace_agents":   workspaceAgentsJSON,
-		"project_read_state": projectReadStateJSON,
-		"task_read_state":    taskReadStateJSON,
+		"configured":               true,
+		"project_id":               projectID,
+		"task_id":                  taskID,
+		"projects":                 projectsJSON,
+		"budget":                   budgetJSON,
+		"ide_workspace":            ideJSON,
+		"attention":                attentionJSON,
+		"task_facts":               factsJSON,
+		"deliverables":             deliverablesJSON,
+		"project_messages":         mergeChatPages(projectPage, taskPage),
+		"project_messages_through": projectPage.through,
+		"task_messages_through":    taskPage.through,
+		"workspace_agents":         workspaceAgentsJSON,
+		"project_read_state":       projectPage.read,
+		"task_read_state":          taskPage.read,
 		"chat_policy": map[string]string{
 			"context_isolation": "isolated_discussion_only",
 			"agent_scope":       "project_registered_agents",

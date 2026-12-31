@@ -89,7 +89,17 @@ func (s *Store) HandoffExecution(ctx context.Context, p Principal, key, project,
 			if err := requireProject(ctx, tx, p, project, writePermission); err != nil {
 				return err
 			}
-			return requireProjectActive(ctx, tx, p, project)
+			if err := requireProjectActive(ctx, tx, p, project); err != nil {
+				return err
+			}
+			t, err := readTask(ctx, tx, p, project, id)
+			if err != nil {
+				return err
+			}
+			if t.budgetExhausted() {
+				return requireOwner(ctx, tx, p)
+			}
+			return nil
 		},
 		func(tx *sql.Tx) (HarnessHandoffRecord, error) {
 			t, err := readTask(ctx, tx, p, project, id)

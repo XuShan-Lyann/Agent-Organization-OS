@@ -364,6 +364,33 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 		}
 		return store.DecideOrgProposal(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("proposal"), in)
 	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/knowledge", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.KnowledgeEntries(r.Context(), p, r.PathValue("workspace"))
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/knowledge/{entry}/decide", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in DecideKnowledgeEntryInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DecideKnowledgeEntry(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("entry"), in)
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/knowledge/{entry}/deprecate", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in KnowledgeTransitionInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DeprecateKnowledgeEntry(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("entry"), in)
+	}))
+	mux.HandleFunc("POST /v1/workspaces/{workspace}/knowledge/{entry}/revoke", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in KnowledgeTransitionInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.RevokeKnowledgeEntry(r.Context(), p, key(r), r.PathValue("workspace"), r.PathValue("entry"), in)
+	}))
+	mux.HandleFunc("GET /v1/workspaces/{workspace}/knowledge/{entry}/versions", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.KnowledgeEntryVersions(r.Context(), p, r.PathValue("workspace"), r.PathValue("entry"))
+	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/team-matrix", a.route(func(r *http.Request, p Principal) (any, error) {
 		return store.TeamMatrix(r.Context(), p, r.PathValue("workspace"))
 	}))
@@ -465,6 +492,13 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 			return nil, err
 		}
 		return store.CreateTask(r.Context(), p, key(r), r.PathValue("project"), in)
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/knowledge", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in NewKnowledgeDraft
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.SubmitKnowledgeDraft(r.Context(), p, key(r), r.PathValue("project"), in)
 	}))
 	mux.HandleFunc("GET /v1/projects/{project}/graph", a.route(func(r *http.Request, p Principal) (any, error) {
 		after, limit, err := stringPage(r, MaxGraphTasks)
@@ -746,9 +780,34 @@ func newHTTPHandler(store *Store, authenticate Authenticate, checkOrigin func(*h
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/control/release", a.route(taskCommand(store.ReleaseControl)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/recover", a.route(taskCommand(store.RecoverExpired)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/fail", a.route(taskCommand(store.FailTask)))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/increase-budget", a.route(taskCommand(store.IncreaseTaskBudget)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/retry", a.route(taskCommand(store.RetryTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/reassign", a.route(taskCommand(store.ReassignTask)))
 	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/defer-quota", a.route(taskCommand(store.DeferTaskOnQuota)))
+	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/objections", a.route(func(r *http.Request, p Principal) (any, error) {
+		after, limit, err := page(r)
+		if err != nil {
+			return nil, err
+		}
+		return store.ListObjections(r.Context(), p, r.PathValue("project"), r.PathValue("task"), after, limit)
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/objections/{objection}/disposition", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in ObjectionDispositionInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.DisposeObjection(r.Context(), p, key(r), r.PathValue("project"), r.PathValue("task"), r.PathValue("objection"), in)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/tasks/{task}/context-notes", a.route(func(r *http.Request, p Principal) (any, error) {
+		return store.TaskContextNotes(r.Context(), p, r.PathValue("project"), r.PathValue("task"))
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/tasks/{task}/context-notes", a.route(func(r *http.Request, p Principal) (any, error) {
+		var in PromoteContextNoteInput
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return store.PromoteMessageToTaskContext(r.Context(), p, key(r), r.PathValue("project"), r.PathValue("task"), in)
+	}))
 	mux.HandleFunc("GET /v1/workspaces/{workspace}/subscriptions/quotas", a.route(func(r *http.Request, p Principal) (any, error) {
 		return store.SubscriptionQuotas(r.Context(), p, r.PathValue("workspace"))
 	}))

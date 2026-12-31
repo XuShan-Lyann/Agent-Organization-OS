@@ -376,6 +376,43 @@ func (h *MCPHandler) tools() []mcpTool {
 		},
 		{
 			definition: mcpToolDefinition{
+				Name:        "objections.list",
+				Description: "List structured objections raised against recorded task decisions, with their human disposition status. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Task id."),
+					"after":   schemaInteger("Return objections with message sequence greater than this cursor.", 0),
+					"limit":   schemaInteger("Page size, 1-100. Defaults to 50.", 1),
+				}, "project", "task"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runObjectionsList,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "task_context.list",
+				Description: "List immutable task context notes that a human operator or owner explicitly promoted from task chat. Chat messages are never included automatically. Read-only; zero side effects.",
+				InputSchema: schemaObject(map[string]any{
+					"project": schemaString("Project id."),
+					"task":    schemaString("Task id."),
+				}, "project", "task"),
+			},
+			scope:         ScopeRead,
+			projectScoped: true,
+			run:           h.runTaskContextList,
+		},
+		{
+			definition: mcpToolDefinition{
+				Name:        "knowledge.list",
+				Description: "List workspace knowledge entries (draft, published, rejected, deprecated or revoked) for the token's workspace. Read-only; entries are never injected into prompts.",
+				InputSchema: schemaObject(map[string]any{}),
+			},
+			scope: ScopeRead,
+			run:   h.runKnowledgeList,
+		},
+		{
+			definition: mcpToolDefinition{
 				Name:        "task.create",
 				Description: "Create a task in a project. Requires the task.create scope and an idempotency key. Budget is charged by the existing accounting rules; this tool cannot raise a budget.",
 				InputSchema: schemaObject(mergeProperties(commonProperties(), map[string]any{
@@ -411,7 +448,7 @@ func (h *MCPHandler) tools() []mcpTool {
 				Description: "Append a collaboration message to a project. Requires the message.send scope and an idempotency key. A message never changes task state, budget or permissions.",
 				InputSchema: schemaObject(mergeProperties(commonProperties(), map[string]any{
 					"message_id":   schemaString("Optional caller-supplied message id."),
-					"message_type": map[string]any{"type": "string", "enum": []string{"message.send", "request.help", "request.tool", "proposal.replan", "observation", "evidence.submit", "approval.request"}},
+					"message_type": map[string]any{"type": "string", "enum": []string{"message.send", "request.help", "request.tool", "proposal.replan", "observation", "evidence.submit", "approval.request", "objection.raise"}},
 					"task_id":      schemaString("Optional related task id."),
 					"trace_id":     schemaString("Optional trace id."),
 					"causation_id": schemaString("Optional event or message id that caused this message."),
@@ -867,6 +904,68 @@ func (h *MCPHandler) runMessagesList(ctx context.Context, p Principal, token Acc
 		messages = []Message{}
 	}
 	return map[string]any{"messages": messages}, nil
+}
+
+func (h *MCPHandler) runObjectionsList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	var in struct {
+		Project string `json:"project"`
+		Task    string `json:"task"`
+		After   int64  `json:"after"`
+		Limit   int    `json:"limit"`
+	}
+	if err := decodeToolArgs(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.After < 0 || in.Limit < 0 || in.Limit > MCPMaxLimit || !validID(in.Task) {
+		return nil, ErrInvalid
+	}
+	if err := h.projectGuard(ctx, p, token, in.Project); err != nil {
+		return nil, err
+	}
+	limit := readLimit(in.Limit)
+	if limit > MaxObjectionPage {
+		limit = MaxObjectionPage
+	}
+	items, err := h.store.ListObjections(ctx, p, in.Project, in.Task, in.After, limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"project_id":   in.Project,
+		"task_id":      in.Task,
+		"side_effects": false,
+		"objections":   items,
+	}, nil
+}
+
+func (h *MCPHandler) runTaskContextList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	return h.runTaskScopedRead(ctx, p, token, raw, func(ctx context.Context, p Principal, project, task string) (any, error) {
+		items, err := h.store.TaskContextNotes(ctx, p, project, task)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"project_id":   project,
+			"task_id":      task,
+			"side_effects": false,
+			"notes":        items,
+		}, nil
+	})
+}
+
+func (h *MCPHandler) runKnowledgeList(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {
+	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
+	items, err := h.store.KnowledgeEntries(ctx, p, token.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"workspace_id": token.WorkspaceID,
+		"side_effects": false,
+		"entries":      items,
+	}, nil
 }
 
 func (h *MCPHandler) runTaskCreate(ctx context.Context, p Principal, token AccessToken, raw json.RawMessage) (any, error) {

@@ -229,6 +229,9 @@ func (s *Store) changeProjectLifecycle(ctx context.Context, p Principal, key, pr
 			if active > 0 {
 				return Project{}, ErrLifecycle
 			}
+			if err := s.releaseProjectReservations(ctx, tx, p, project); err != nil {
+				return Project{}, err
+			}
 		}
 		if target == LifecycleCancelled {
 			ids, err := s.cancelProjectTasks(ctx, tx, p, project)
@@ -374,6 +377,10 @@ func (s *Store) cancelProjectTasks(ctx context.Context, tx *sql.Tx, p Principal,
 			return nil, err
 		}
 		executionIDs = append(executionIDs, ids...)
+	}
+	// Keep rejected review history intact, but release any owner top-ups.
+	if err := s.releaseProjectReservations(ctx, tx, p, project); err != nil {
+		return nil, err
 	}
 	return executionIDs, nil
 }

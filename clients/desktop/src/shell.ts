@@ -431,6 +431,16 @@ export class DesktopShell {
     return this.client.forceCancelTask(projectId, taskId, version, idempotencyKey);
   }
 
+  increaseTaskBudget(
+    projectId: string,
+    taskId: string,
+    version: number,
+    delta: number,
+    idempotencyKey: string,
+  ): Promise<Task> {
+    return this.client.increaseTaskBudget(projectId, taskId, version, delta, idempotencyKey);
+  }
+
   retryTask(
     projectId: string,
     taskId: string,

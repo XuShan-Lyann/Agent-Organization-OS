@@ -569,6 +569,26 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 39 {
+		if err := migrateArchivedBudgetV39(tx); err != nil {
+			return err
+		}
+	}
+	if version < 40 {
+		if err := migrateObjectionV40(tx); err != nil {
+			return err
+		}
+	}
+	if version < 41 {
+		if err := migrateTaskContextV41(tx); err != nil {
+			return err
+		}
+	}
+	if version < 42 {
+		if err := migrateKnowledgeV42(tx); err != nil {
+			return err
+		}
+	}
 	var violations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
 		return err
@@ -1304,6 +1324,9 @@ func (s *Store) Claim(ctx context.Context, p Principal, key, project, id string,
 		if t.State != Ready {
 			return ErrConflict
 		}
+		if t.budgetExhausted() {
+			return ErrTaskBudgetExhausted
+		}
 		if err := s.requireTaskExecutionIdle(ctx, tx, p, project, id); err != nil {
 			return err
 		}
@@ -1352,6 +1375,9 @@ func (s *Store) Start(ctx context.Context, p Principal, key, project, id string,
 		}
 		if t.State != Claimed {
 			return ErrConflict
+		}
+		if t.budgetExhausted() {
+			return ErrTaskBudgetExhausted
 		}
 		if err := checkAgentClaimRoleInTx(ctx, tx, p.TenantID, project, p.ActorID, *t); err != nil {
 			return err
@@ -1439,11 +1465,11 @@ func (s *Store) Review(ctx context.Context, p Principal, key, project, id string
 				return err
 			}
 			if hasVerifier {
-				verified, err := exists(ctx, tx, `SELECT EXISTS(SELECT 1 FROM cc_verification_record WHERE tenant_id=? AND project_id=? AND task_id=? AND artifact_version=? AND artifact_hash=? AND passed=1)`, p.TenantID, project, id, t.ArtifactVersion, t.ArtifactHash)
+				verified, err := latestPassingVerification(ctx, tx, p.TenantID, *t)
 				if err != nil {
 					return err
 				}
-				if !verified {
+				if verified == nil {
 					return ErrVerification
 				}
 			}
@@ -1452,6 +1478,9 @@ func (s *Store) Review(ctx context.Context, p Principal, key, project, id string
 			return err
 		}
 		if in.Approve {
+			if err := s.releaseTaskBudget(ctx, tx, p, *t); err != nil {
+				return err
+			}
 			t.State = Completed
 		} else {
 			t.State = Rejected
@@ -1470,7 +1499,7 @@ func (s *Store) Cancel(ctx context.Context, p Principal, key, project, id string
 	}
 	var executionIDs []string
 	task, err := s.transition(ctx, p, key, project, id, "task.cancelled", in.Version, in, func(tx *sql.Tx, t *Task) error {
-		if t.State == Completed || t.State == Cancelled || t.State == Rejected || t.State == FailedTerminal {
+		if t.State == Completed || t.State == Cancelled || t.State == FailedTerminal {
 			return ErrConflict
 		}
 		if t.State == Draft {
