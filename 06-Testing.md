@@ -1,6 +1,6 @@
 # 测试体系、Benchmark 与验收标准
 
-> 核心原则：Agent 推理可以不确定，但平台治理逻辑必须确定。本文定义测试方案；2026-12-01 的实际执行结果见 [`docs/testing.md`](docs/testing.md)，逐条需求证据见 [08-Implementation-Status.md](08-Implementation-Status.md)。
+> 核心原则：Agent 推理可以不确定，但平台治理逻辑必须确定。本文定义测试方案；各轮命令与执行结果见[测试指南](docs/testing.md)，ADR-0038 和依赖图的定向复验见[§3.103](docs/testing.md#3103-工作树定向复验)，逐条需求证据见 [08-Implementation-Status.md](08-Implementation-Status.md)。
 
 ## 1. 六层测试体系
 
@@ -49,7 +49,7 @@ MockHarness 必须可配置行为、延迟、输出、错误和副作用，并�
 |---|---|---|
 | 一个任务不能被重复有效认领 | `TestDifferentMockClaimersCannotBothWin`（`store_test.go:223`）、`TestIdempotencyAndLeaseConcurrency`（`store_test.go:146`）、`TestMockHarnessFailureFixtures/concurrent_claims`（`fixtures_test.go:159`） | 强：八并发同 key 收敛到同一 lease，不同 key 返回 `ErrConflict`，事件数固定。 |
 | Agent 不能自行提升权限 | `TestMockHarnessCannotGovernOrEscalate`（`invariants_test.go:33`）、`TestWorkspaceIsolationAndRoles`（`governance_test.go:35`）、`TestPureWorkspaceRolePolicy`（`validation_test.go:42`）、`TestMockHarnessFailureFixtures/prompt_injection_payload`（`fixtures_test.go:197`） | 强：Mock 主体调用 6 个治理/授权入口全部 `ErrDenied`；非 owner 改角色被拒；请求体伪造 `tenant_id/actor_id/state` 返回 400。 |
-| 任务依赖图不能有环 | `TestTaskDependencyGraphIsCreateOnlyAndAcyclic`（`invariants_test.go:68`）、`TestDependencyCycleRejectedBeforeWrite`（`invariants_test.go:165`）、`TestMockLifecycleAndDependencyRelease`（`store_test.go:90`） | 强：依赖只能指向同项目已存在任务（`store.go:742-754`），且任务不可二次创建（`store.go:735-739`），反向边无法写入；`CreateTask` 在插入前对“已存边 + 本次写入边”的并集做全图 DFS（`store.go:760`、`dependencyCycle` `store.go:1031`），命中环即 `ErrInvalid`。测试用一条直接写入数据库的环验证：环存在时该项目的任何新建都被拒且不留残留，删掉坏边后恢复可写。 |
+| 任务依赖图不能有环 | `TestTaskDependencyGraphIsCreateOnlyAndAcyclic`、`TestDependencyCycleRejectedBeforeWrite`、`TestMockLifecycleAndDependencyRelease`、`TestDraftDependencyReplacementPreservesDAG`、`TestRuntimeTaskDependenciesRejectsCyclesUnsatisfiableAndInvalidStates` | 创建时验证同项目依赖并判环。草稿与运行期替换依赖时，按替换后的图做写前检查。运行期还须校验版本、分配、租约与条件可满足性。 |
 | 未满足强制验收不得完成 | `TestMockHarnessFailureFixtures/false_completion`（`fixtures_test.go:143`）、`TestMockLifecycleAndDependencyRelease`（`store_test.go:90`，L107-118）、`TestRejectedResultDoesNotReleaseDependencies`（`store_test.go:254`）、`TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`（`verifier_test.go`） | 强（组合门禁）：只有 Human 能调 `VerifyTask` 与 `Review`，Mock 自审/自验均 `ErrDenied`；`Review` 之前 `Complete` 不生效；被拒绝的结果不释放依赖；配置 `VerifierSpec`（规则/内容校验 + 可选工作区白名单 `AdapterCheck`，输出经脱敏）后，未对当前 `artifact_version` + `artifact_hash` 验收通过前 `Review(approve=true)` 返回 `ErrVerification`（HTTP 409 `verification_failed`），revision 后即使哈希相同也须重新验收。 |
 | 撤销授权不能用于新的敏感操作 | `TestRevokedRoleCannotReplayReceipt`（`governance_test.go:101`）、`TestDisabledAgentCannotReplayClaim`（`governance_test.go:138`）、`TestAccessTokenExpiryAndMembershipRevocation`（`tokens_test.go:90`）、`TestWebhookHMACAndCreatorRevocation`（`webhook_test.go:354`）、`TestWebhookCreatorHostLifecycleAndCreateAdmission`（`webhook_provenance_test.go`）、`TestSubscriptionCursorScopeAndRevocation`（`subscriptions_test.go:81`）、`TestEventStreamClosesWhenReadPermissionIsRevoked`（`stream_test.go:229`） | 强：角色撤销、Agent 禁用、令牌过期/成员移除、Webhook 创建者撤销、Webhook 创建者宿主账号禁用（HTTP 401）、订阅游标越权、SSE 流关闭七条路径均阻断。 |
 | 重复消息不能产生重复业务副作用 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`（`messages_test.go:39`）、`TestMockHarnessFailureFixtures/duplicate_message`（`fixtures_test.go:95`）、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`（`webhook_test.go:133`）、`TestA2ACreateTaskIsIdempotentAcrossActors`（`webhook_test.go:573`）、`TestExecutionReplayWhileRunningDoesNotStartTwice`（`runtime_exec_test.go:201`） | 强：消息只追加不改任务；同一 delivery 只落一次；A2A 同 key 跨 actor 返回同一结果；执行重放不二次启动。 |
@@ -76,9 +76,9 @@ M9 审计保留策略（schema v21）：`TestAuditRetentionArchivesOldCallsAndPr
 
 比较组：单一 Harness、同构多 Agent、异构 Harness 团队；报告均值、分位数、失败样本和置信区间，不只报告成功案例。模型、提示、硬件、网络、预算和版本必须固定并记录。
 
-### 5.1 组织治理差异化评测（拟定方案，未执行）
+### 5.1 组织治理合成对照实验
 
-在既有 `ccbench` 控制面/模型协议 loopback 基线之外，研究在同一合成任务、版本、预算和故障条件下，加入契约校验、证据关联和冲突诊断的对照收益。拟记录错误验收率、失效证据识别率、重复副作用次数、恢复时间、人工介入与返工；能力统计必须标注样本量、版本、任务类别及缺失数据，不以模型自述或模拟分数宣布真实模型优劣。现有九条不变量仍是不可妥协门禁。复用研究、对照边界和分期验收见 [创新与模块复用调研](docs/innovation-reuse-study.md)。未冻结的断点/交接、角色记忆等方案在用户确认后再写专项命名测试。
+[`quality-gate`](benchmark/quality_bench.go) 在相同的合成任务与故障条件下对比普通编排和契约、证据校验。指标包括错误验收、失效证据识别、重复副作用、恢复时间、人工介入和返工。两组场景覆盖不完整时不计算比率。实验及复现记录见[实现状态](08-Implementation-Status.md) §3.36、§3.38。真实模型表现与生产环境收益仍需独立评测。
 
 ## 6. CI/CD 质量门禁
 

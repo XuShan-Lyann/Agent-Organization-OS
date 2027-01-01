@@ -8,11 +8,16 @@ status and test evidence live in
 
 ## Status at 2026-12-31
 
-The local v42 changes cover ADR-0038 M1–M4 (task budget exhaustion, structured
-objections, task context isolation and the knowledge store), release of archived
-reservations, latest-result verification, explicit cancellation after rejection,
-and paged desktop chat. See [implementation evidence](08-Implementation-Status.md#3109-adr-0038-m2m4异议机制上下文隔离与知识库2026-12-31schema-v40v42).
-Published CI evidence below is specific to the named v38 candidate.
+[ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)
+covers task budget exhaustion, objections, task context isolation and reviewed
+knowledge entries. The [verification record](08-Implementation-Status.md#3112-版本与验证范围)
+separates three sets of evidence.
+
+| Revision | SQLite | Verification |
+| --- | --- | --- |
+| `4b73d41a` and its predecessor `9bab0051` | v44 and v43 | [Local tests](docs/testing.md#3103-工作树定向复验) cover owner-only privacy redaction and cleanup of historical receipts for revoked entries. Remote release evidence is pending. |
+| `96dc9902` | v42 | ADR-0038 M1–M4 implemented. Four workflows passed. [Build](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400285/job/164067448864) failed on two `gofumpt` findings. |
+| `853e8517` | v38 | All five workflows and three original ZIP archives were verified for this revision. See the [2026-12-30 snapshot](#verification-snapshot-at-2026-12-30). |
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -23,52 +28,19 @@ Published CI evidence below is specific to the named v38 candidate.
 | 4 | API-first and composite agents | Done — REST, WS, MCP, A2A, webhooks, CLI, TypeScript/Python SDKs (all aligned on `dependency_gates` and `max_rounds`) |
 | 5 | Three surfaces and observability | Desktop client & shared surface complete — replay, OTLP, metrics, attention, delivery, remote connector; shared surface client (`clients/shared`) + live Go loopback conformance (`clients/conformance`, 10 scenarios) and zero-dependency native desktop client (`clients/desktop` + `cmd/cc-desktop`, `27/27` local JS tests and a zero-skip JSONL CI gate) delivered per [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) and [ADR-0037](docs/adr/0037-desktop-client-architecture.md) (`clients/mobile` retained as pointer-only shared-API skeleton); OS signing/notarization, live macOS/Linux keyring daemon interop and physical screen-reader checks remain release gates |
 | 6 | Benchmark and open-source ecosystem | Complete at source/test level — control-plane and three-protocol model-connection baselines checked in, adapter SDK, team templates (with Increment A read-only contract boundaries), registry index, governance docs and dependency audit; live provider credentials, package publication and external connector deployment remain release gates |
-| 7 | Agent Organization OS | Source & unit-test complete (local schema v44; knowledge receipt redaction backfill and owner-only privacy overlay) — runtime dependencies & non-authoritative planning team matrix (FR-025), tenant policy governance & owner-approved org learning proposals (v33), governed cross-harness execution handoff (v35), durable execution termination confirmation & `termination_unconfirmed` surface + OCI `CancelExecution` daemon & SSH `SIGKILL` process-group termination re-confirmation (v36), SSH exit status and legacy container confirmation repairs (v37–v38), read-only IDE multi-panel workbench (FR-005), MCP/SDK/`ccctl` parity, SSH cert auth/container hardening + real Linux Docker/`sshd`/`IsolationOSUser` CI isolation suite (FR-051); latest candidate `853e8517` (including P0-1..P0-4, P1-1..P1-5, `cmd/cc-desktop` tracks 1–4 with `26/26` JS + `18/18` Go + zero-skip desktop Chromium JSONL gate, 10-scenario shared surface conformance, SQLite context-cancel race fix with `560` race PASS, verifier `A+1` idempotency reservation, and SHA-256 Git version lookup) passed all 5 workflows + 3-ZIP `v3`/`v2` verification at attempt `1` (`08-Implementation-Status.md` §3.106, `docs/testing.md` §3.98); production multi-host SSH, real CLI login recovery, physical-device a11y, desktop OS signing/notarization, external OTLP/Connector and live-provider evaluation remain release gates |
+| 7 | Agent Organization OS | Implemented in source and tests. Includes dynamic task dependencies, a planning-only team matrix, tenant policy, owner-approved proposals, cross-harness handoff, termination confirmation, the read-only IDE workspace and [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md). See the [implementation log](08-Implementation-Status.md) for named tests. |
 
-“Done” means the stated protocol and automated tests exist. It does not mean a
-production deployment, a native client or a model-quality claim.
+“Done” describes implementation and automated coverage. Deployment, real-device
+acceptance and live model evaluation have separate evidence requirements.
 
-## Development direction (updated 2026-12-06)
+## Development direction
 
-The existing Command Center (now schema v35) is the governance foundation for
-the longer-term Agent Organization OS. Development proceeds on two disciplined
-tracks without overriding any of the 32 original ADRs, the nine non-negotiable
-invariants, or the open Phase 5–6 release gates:
-
-1. **Track 1 — Close Phase 5–6 release gates (P0 priority)**:
-   - Verify target-branch GitHub Actions CI on the same candidate revision
-     (`build.yml` Linux `-race`, `sdk-conformance.yml` including Python 3.12
-     wheel build, and `command-center-browser.yml` rendered 390/768/1280
-     Chromium matrix, and `dependency-audit.yml` license/vulnerability gate).
-     Target-main candidate `a329f7d4` first passed all four on the same SHA.
-     Since then `d7af78d6` has also passed all four, and its runner
-     race/browser evidence and audit steps have been rechecked locally.
-     The local v2 metadata verifier requires all four runs. The dependency
-     audit now also has no changed-path filter on target-branch pushes and PRs,
-     so documentation-only and Web-only candidates are included in the audit
-     trigger contract. `tools/ccrelease-evidence` now combines complete v2
-     metadata, exact original ZIP bytes and both JSONL parsers locally, without
-     extracting logs to disk or claiming authenticity of supplied input.
-     The browser workflow's existing mandatory evidence-parser step now also
-     requires all four archive CLI integration subcases (named run/pass
-     results, not a possibly empty or skipped Go success).
-     The full local regression was completed (§3.47), and target-main
-     `af3dd4a0` passed all four workflows using the updated audit and browser
-     gates (§3.48). Its actual runner-log evidence was independently checked
-     on 2026-12-06: 28/28 required race tests, 437 total test passes, all four
-     archive-integration scenarios, and all three rendered viewports.
-     The offline `project-command-center-runner-log.mjs` helper provides
-     redacted, ordered JSONL projections for the unchanged validators
-     (34/34 focused evidence tests, 114/114 Web tests; §3.49).
-     Original ZIP-byte verification still requires a successful download;
-     runner projections do not replace the archive gate. Every new candidate
-     still requires its own remote acceptance.
-   - Establish independent OS user/container isolation, human login recovery,
-     and locked-version compatibility before enabling real CLI credentials or
-     production SSH hosts.
-   - Complete external connector/OTLP deployment verification, package
-     publication decisions, and the Web/PWA vs. native shell scope decision.
-2. **Track 2 — Evidence-grounded Agent Organization OS increments (read-only first, clean-room Apache-2.0)**:
+1. **Release verification.** Check the [release gates](#near-term-release-gates)
+   on each candidate. The [external verification guide](docs/release-decisions-and-external-verification.md)
+   covers real CLI credentials, controlled SSH hosts, platform accessibility,
+   external services and package publication.
+2. **Agent Organization OS.** Keep evidence collection read-only. Use explicit,
+   authorized commands for changes to project or workspace state.
    - **Increment A (Landed 2026-12-03, read-only)**: Offline/read-only contract
      boundary, acceptance specificity, acyclic graph projection, and
      evidence-to-test mapping diagnostics landed in
@@ -87,18 +59,16 @@ invariants, or the open Phase 5–6 release gates:
     Synthetic and real temporary Git worktree tests pass (see
     `08-Implementation-Status.md` §3.31–3.33 and `docs/testing.md` §3.21–3.23).
      No live Git-data acquisition, task-graph mutation or merge-safety claim.
-     The diagnostics are exposed through the existing authenticated read-only
-     HTTP/MCP surfaces (§3.45 and §3.49 of `08-Implementation-Status.md`).
+     The conflict diagnostic is available through the authenticated HTTP
+     and Web surfaces (§3.45 of `08-Implementation-Status.md`).
    - **Increment B (Landed 2026-12-05, read-only)**:
      `internal/commandcenter/recovery_evidence.go` provides a non-authoritative
-     comparison of portable before/after objective-evidence points. The user
-     confirmed the three `AGENTS.md` §8 decisions: keep the existing
-     `deferred_until`/`failed_retryable` budget path, persist objective
-     references only (no context or file snapshots), and keep the existing
-     human single-writer take-control lease without automatic execution
-     inheritance. No schema or write surface; MockHarness interruption and
-     authenticated read-only API/Web coverage landed, while real cross-Harness
-     runtime evaluation remains open (see `08-Implementation-Status.md`
+     comparison of objective evidence before and after an interruption.
+     Checkpoints contain references only. Handoff preserves the single-writer
+     lease and excludes conversation or file snapshots. The adapter quota
+     path uses `deferred_until` and `failed_retryable`. Task budget exhaustion
+     follows ADR-0038 M1. MockHarness interruption and authenticated HTTP/Web
+     coverage are recorded in `08-Implementation-Status.md`
      §3.42 and §3.45, `docs/testing.md` §3.33 and §3.36).
    - **ADR-0038 governance increments (Confirmed 2026-12-30; M1–M4 implemented locally 2026-12-31, schema v39 → v42)**:
      the four former `AGENTS.md` §8 open areas are decided in
@@ -108,8 +78,8 @@ invariants, or the open Phase 5–6 release gates:
      `HandoffExecution`); `objection.raise` with zero state side effects;
      hard chat/executor isolation with human-only promotion to immutable
      `cc_task_context_note`; human-approved versioned `KnowledgeEntry`.
-     Delivery was M1 → M4 as separate TDD milestones (design
-     `08-Implementation-Status.md` §3.107, M1 §3.108, M2–M4 §3.109).
+     See `08-Implementation-Status.md` §3.107–§3.111 for implementation and the
+     v43–v44 changes to receipt cleanup and independent privacy redaction.
    - **Increment D (Read-only stats & synthetic benchmark landed 2026-12-03)**:
      `Store.ProjectCapabilityStats` (`capability_stats.go`,
      `capability_evidence.go`) reports persisted task, artifact, verifier,
@@ -153,7 +123,7 @@ and excluding autonomous privilege/budget/prompt mutation.
 
 ## Near-term release gates
 
-1. **Partially superseded for desktop by [ADR-0037](docs/adr/0037-desktop-client-architecture.md)**: Web/PWA remains the primary management workbench ([ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)), while zero-dependency Go native desktop host `cmd/cc-desktop` (Orca-style 3-pane ADE workbench, read-only Git diff inspector, isolated task group chat, execution cancel/re-confirmation, verified artifact preview, revision/reassign/handoff, multi-profile management with device revocation, stdin-only macOS Keychain / Linux Secret Service adapters with `0600` AES-256-GCM fallback, single-instance/deep-link/install/uninstall/deterministic unsigned packaging, and ARIA/keyboard focus hardening with headless Chromium/Edge acceptance) and `clients/desktop` are delivered sharing `/v1/` APIs and permission model; `clients/mobile` remains a lightweight zero-dependency TypeScript delivery/deep-link skeleton (`3/3` + `tsc`). Cross-OS desktop code signing, notarization, auto-update, live macOS/Linux keyring daemon interop, and physical screen-reader acceptance remain release gates.
+1. **Partially superseded for desktop by [ADR-0037](docs/adr/0037-desktop-client-architecture.md)**: Web/PWA remains the primary management workbench ([ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md)), while zero-dependency Go native desktop host `cmd/cc-desktop` (Orca-style 3-pane ADE workbench, read-only Git diff inspector, isolated task group chat, execution cancel/re-confirmation, verified artifact preview, revision/reassign/handoff, multi-profile management with device revocation, stdin-only macOS Keychain / Linux Secret Service adapters with `0600` AES-256-GCM fallback, single-instance/deep-link/install/uninstall/deterministic unsigned packaging, and ARIA/keyboard focus hardening with headless Chromium/Edge acceptance) and `clients/desktop` are delivered sharing `/v1/` APIs and permission model; `clients/mobile` remains a lightweight zero-dependency TypeScript delivery/deep-link skeleton (see [mobile client](clients/mobile/README.md)). Cross-OS desktop code signing, notarization, auto-update, live macOS/Linux keyring daemon interop, and physical screen-reader acceptance remain release gates.
 2. Real-device responsive and accessibility checks for replay, attention,
    observability and device panels (SSR DOM landmark/ARIA/keyboard contract
    checks exist in `web/tests/command-center-a11y.test.mjs`; the Phase 5
@@ -255,10 +225,13 @@ and excluding autonomous privilege/budget/prompt mutation.
 3. An external third-party connector deployment beyond the repository's own
    out-of-process TLS+SPKI/HMAC interoperability harness
    (`sdk/adapter/cmd/cc-connector`, `TestOutOfProcessRemoteConnectorInterop`).
-4. Green CI runs of the configured `.github/workflows/build.yml`
-   (`go test -race -timeout 30m -count=1 -json ./internal/commandcenter`),
-   `.github/workflows/sdk-conformance.yml`, browser acceptance and dependency
-   audit jobs on the same candidate SHA of the repository's target branch.
+4. Require successful Build (including Linux `-race`), SDK conformance,
+   browser acceptance, Linux isolation and dependency audit workflows for
+   the same candidate SHA. Verify the three original ZIP archives against
+   `openagent.release-metadata/v3` and `openagent.release-evidence/v2`.
+   The four-workflow and v2 metadata references below describe earlier
+   stages of this gate.
+
    SDK and browser acceptance run on every push and PR, including
    documentation-only, Web-only and Go-only changes, and support manual
    dispatch. Removing path filters preserves existing feature-branch

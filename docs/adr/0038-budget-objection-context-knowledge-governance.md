@@ -1,9 +1,9 @@
 # ADR-0038: Governance for budget exhaustion, objections, context isolation and knowledge entries
 
-- Status: Accepted. M1–M4 implemented locally on 2026-12-31 (schema v39 → v42); see the M2–M4 implementation decisions below.
+- Status: Accepted. M1–M4 implemented in `96dc9902` (schema v39–v42). Receipt cleanup followed in `9bab0051` (v43) and independent privacy redaction in `4b73d41a` (v44).
 - Date: 2026-12-30
 - Deciders: project owner (confirmed in conversation 2026-12-30), AI assistant (drafting)
-- Related: `AGENTS.md` §2 / §8, `06-Testing`, ADR-0037, schema v38–v42
+- Related: `AGENTS.md` §2 / §8, `06-Testing`, ADR-0037, schema v38–v44
 
 ## Context
 
@@ -80,12 +80,14 @@ Rejection by itself leaves downstream gates pending.
 
 #### M2–M4 implementation decisions implemented on 2026-12-31
 
-- **M2 (schema v40).** `objection.raise` is an eighth structured message type; its strict payload is
+- **M2 (schema v40).** `objection.raise` is the eighth message type. Its structured payload is
   `{decision_kind, target_id, decision_version, reason, evidence_refs}`. `target_id` must equal the
   message `task_id`; `evidence_refs` is a required 1–16 item list; `decision_version` is the task
   version produced by the decision (`cc_review_record` reject / `cc_revision_record` /
-  `task.reassigned` event / `task.cancel_requested` event). The per-task cap is 5 active objections
-  and an unbound or stale decision is rejected (`ErrConflict`, no message row written). A human
+  `task.reassigned` event / `task.cancel_requested` event). The decision must exist at the supplied version. It can be an earlier decision on the same task.
+  A missing match returns `ErrConflict`. The cap counts up to five unredacted objections per task,
+  including those with a disposition. Only pending, unredacted objections appear in Attention.
+  A human
   owner, reviewer or operator records the single final disposition at
   `POST /v1/projects/{project}/tasks/{task}/objections/{objection}/disposition` with
   `{"version":0,"status":"accepted|rejected","reason":"..."}`; the disposition row is append-only
@@ -105,8 +107,8 @@ Rejection by itself leaves downstream gates pending.
   MCP `task_context.list`, `ccctl task-context`.
 - **M4 (schema v42).** `cc_knowledge_entry` plus immutable `cc_knowledge_entry_version` snapshots;
   kinds `task_summary` / `role_playbook` / `code_convention`; statuses
-  `draft → published | rejected`, `published → deprecated | revoked`. A registered mock or a human
-  operator submits a draft at `POST /v1/projects/{project}/knowledge` with at least one evidence
+  `draft → published | rejected`, `published → deprecated`, `published | deprecated → revoked`.
+  A registered project mock or a human owner or operator submits a draft at `POST /v1/projects/{project}/knowledge` with at least one evidence
   ref; title and content are redacted before storage (content capped at 8,000 bytes). A human
   owner or reviewer decides at `POST /v1/workspaces/{workspace}/knowledge/{entry}/decide`
   (`approve` stores the read-only `version+1` snapshot), deprecates a published entry
@@ -174,7 +176,7 @@ updates. Schema bumps, if needed, are one per milestone.
 ### Positive
 
 - Closes all four §8 gaps without new task states or §2 relaxations.
-- Every new write is human-gated, idempotent and auditable.
+- Budget increases, objection dispositions, context promotion and publication require a human. Registered mocks may submit objections and knowledge drafts. Writes are idempotent and auditable.
 
 ### Negative / costs
 
@@ -186,3 +188,4 @@ updates. Schema bumps, if needed, are one per milestone.
 
 - M1 implementation evidence is recorded in `08-Implementation-Status.md` §3.108.
 - M2–M4 implementation evidence is recorded in `08-Implementation-Status.md` §3.109.
+- For receipt cleanup, privacy redaction and the scope of verification, see [§3.110–§3.112](../../08-Implementation-Status.md#3112-版本与验证范围).

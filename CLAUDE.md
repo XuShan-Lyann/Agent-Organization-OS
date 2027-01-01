@@ -4,22 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Documentation status
 
-`01-PRD.md` through `07-Roadmap.md` describe intent, contracts and plans. They are
-not evidence that a capability exists. `08-Implementation-Status.md` records what
-the current code actually does (currently schema v30, plus Increment A read-only
-contract/evidence diagnostics in `internal/teamtemplate` and
-`internal/commandcenter`), keyed by requirement, with the test that proves it.
-Before claiming something is implemented, check that table; before marking a row
-"complete", add or run the corresponding test.
+Read `AGENTS.md` first for Command Center rules, invariants (§2), scope (§7)
+and design decisions (§8). The numbered documents 01–07 describe requirements,
+architecture and plans. Check [implementation evidence](08-Implementation-Status.md#3112-版本与验证范围)
+and the owning source before claiming a feature works. Keep named tests for
+each completed item and distinguish local results from CI on a specific commit.
 
-For Command Center rules, non-negotiable invariants (§2), current dual-track
-development direction (§7), and unapproved design areas (§8), always read
-`AGENTS.md` first. See `ROADMAP.md` for open release gates and the Increment
-A → C → B (gated on §8) → D progression, `docs/testing.md` for the two-tier
-test commands (`-tags skipCi`, and `-p 1` on Windows), and
-`docs/innovation-reuse-study.md` for differentiation/reuse boundaries (only
-Increment A read-only diagnostics are shipped; write surfaces and remaining
-increments remain gated).
+[ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)
+covers budgets, objections, task context and knowledge entries. The read-only
+A–D diagnostics and governed Phase 7 commands have separate responsibilities.
+See [the roadmap](ROADMAP.md) for release gates, [the testing guide](docs/testing.md)
+for both test tiers (`-tags skipCi`, `-p 1` on Windows), and
+[the reuse study](docs/innovation-reuse-study.md) for proposals that still need review.
 
 ## Commands
 

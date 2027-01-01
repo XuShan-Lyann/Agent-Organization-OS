@@ -1,6 +1,6 @@
 # 开发路线与实施任务
 
-> 路线是计划，不是进度证明。阶段 0–6 的代码/测试现状见 [ROADMAP.md](ROADMAP.md) 与 [08-Implementation-Status.md](08-Implementation-Status.md)；原生桌面/移动、真实 Harness 和真实 collector 仍是发布门禁。
+> 本文列出阶段目标与退出条件。阶段 0–7 的实现及验证记录见[项目进度](ROADMAP.md)和[实现状态](08-Implementation-Status.md#3112-版本与验证范围)。实际部署、真机和发包范围以[外部验收手册](docs/release-decisions-and-external-verification.md)为准。
 
 ## 阶段 0：源码与许可证勘察（P0）
 
@@ -22,7 +22,7 @@
 
 退出条件：SSH 测试在专用低权限环境通过；无密钥泄露；CLI 登录态与宿主 home 隔离；额度耗尽不被误判为任务失败；离线、超时、重复消息、撤权和人工重新登录场景有证据。
 
-当前进度：Command Center 已推进至 schema v30（v24 合成 CLI 与日配额、v25 重试豁免和单任务配额、v26 跨运行时身份绑定/切换、v27 条件门与预算释放、v28 阻塞任务对账迁移、v29 协作消息轮数上限、v30 FR-012 动态角色模型与在途撤权终止），最新回归见 `08-Implementation-Status.md` §3.29–§3.30 与 `docs/testing.md` §3.19–§3.20。剩余真实 OS 权限隔离/SSH/CLI 登录兼容性及真实订阅恢复仍是发布门禁，不因契约通过而关闭。
+当前进度见[外部验收手册 §1](docs/release-decisions-and-external-verification.md)。仓库已有 OS 用户、容器与 OpenSSH 隔离测试。真实厂商 CLI 登录、锁定版本兼容性和生产多主机 SSH 仍待目标环境验收。
 
 ## 阶段 3：Command Center 与协作体验（P0/P1）
 
@@ -42,6 +42,8 @@
 
 退出条件：Web、桌面、移动共享权限和 API；移动端不实现独立编排；回放零副作用；发布前兼容性报告完成。
 
+交付范围按 [ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 与 [ADR-0037](docs/adr/0037-desktop-client-architecture.md) 确定。Web/PWA 为主管理工作台，原生桌面宿主已落地，移动端保留共享 API 骨架。桌面签名、公证、系统凭据库实机联调和屏幕阅读器验收仍开放。
+
 ## 阶段 6：Benchmark 与开源生态（P1/P2）
 
 交付：可复现 Benchmark、基线报告、Adapter SDK、团队模板、技能注册表、贡献指南、SECURITY、ROADMAP、CHANGELOG、LICENSE、NOTICE、`docs/adr/`。
@@ -52,21 +54,17 @@
 
 方向：动态组织编排、跨用户协作、复合 Agent 服务、插件 API/扩展生态、可选云托管与企业支持。任何商业化不得削弱核心协议、自托管和安全治理的开放性。
 
-### 演进路线与双轨开发方向（2026-12-03 更新）
+### 当前实现与发布条件（2026-12-31）
 
-阶段 5–6 仍以关闭 [ROADMAP.md](ROADMAP.md) 的近端发布门禁为第一优先级；同时按 [创新与模块复用调研](docs/innovation-reuse-study.md) 以“只读优先、洁净 Apache-2.0、零破坏现有不变量”的原则推进 Agent Organization OS 差异化增量：
+| 范围 | 已有实现 | 验证入口 |
+|---|---|---|
+| 只读诊断与合成实验 | A 契约与证据映射、B 恢复证据、C 文件范围与版本冲突、D 能力统计与合成对照。五个只读端点均已接入 Web | [协议 §9](04-Protocol.md#9-兼容性与契约测试)，实现状态 §3.30–§3.45 |
+| 阶段 7 治理 | 可调整任务依赖、组织提案需所有者审批、跨 Harness 交接只携带客观证据引用。团队矩阵只供规划，IDE 工作区只读 | [实现状态](08-Implementation-Status.md) FR-005、FR-025 及 §3.96–§3.97 |
+| ADR-0038 | v39–v42 引入预算耗尽处理、结构化异议、人工晋升任务注记与知识库。v43 补清已撤销条目的历史回执，v44 支持独立隐私脱敏 | [决策记录](docs/adr/0038-budget-objection-context-knowledge-governance.md)，[本地复验](docs/testing.md#3103-工作树定向复验) |
 
-1. **主线一（P0，发布前门禁收口）**：
-   - 在目标分支同一候选提交跑通远程 GitHub Actions（Linux 全包 `-race`、Python 3.12 wheel 离线打包、`command-center-browser.yml` 三视口真实 Chromium 渲染矩阵）。截至 2026-12-04，`a329f7d4` 已确认 Build/SDK/浏览器/依赖审计同 SHA 全绿；元数据对账与具名 runner 事件复算亦通过（`08-Implementation-Status.md` §3.47–3.48）。2026-12-05 本地进一步将依赖审计纳入 `main`/`master` 每次 push 和所有 PR 的无路径过滤触发契约（见 §3.52）；后续新候选仍需相同远程验收，真实设备、低权限 OS 与外部部署门禁不因此关闭。
-   - 完成独立 OS 用户/容器隔离、人工登录恢复与锁定版本兼容性验收，再开放真实 CLI/SSH 执行环境。
-   - 完成外部 Connector/OTLP 联调、包发布决策，以及 Web/PWA 与原生端壳范围确认。
-2. **主线二（差异化复用演进，只读层优先）**：
-   - **增量 A（已落地只读诊断层，2026-12-03）**：已在 `internal/teamtemplate/contracts.go` 与 `internal/commandcenter/evidence_diagnostics.go` 实现契约边界、审查冲突码、验收特异性、无环图投影与证据/来源身份映射的纯 Go 只读诊断（不改 schema、不新增写面、不替代 `VerifierSpec`/`VerifyTask`；见 `08-Implementation-Status.md` §3.30 与 `docs/testing.md` §3.20）。
-   - **增量 C（已落地只读诊断层，2026-12-03）**：`internal/commandcenter/gitdiagnostics` 实现 Git porcelain v1 `-z` 解析、显式命名空间下 common-dir 规范化、完整对象 ID 格式校验及文件范围/版本对照；项目层复用严格解析并对照任务/审查事实。合成、真实临时 Git worktree 及项目定向测试通过（见 `08-Implementation-Status.md` §3.31–3.32）。未接入真实工作区采集、API 或调度，不能判定合并安全或修改任务图。
-   - **增量 B（已落地只读诊断层，2026-12-05）**：用户已确认 `AGENTS.md` §8 三项决策——沿用现有预算耗尽状态机制、断点只记录客观证据引用（不含上下文/文件快照）、沿用人工接管单写者租约；`recovery_evidence.go` 仅做非权威只读比较，不新增状态/schema/写面。MockHarness 中断注入、API/写面与跨 Harness 运行时仍未实施，不直接采用 CodexHost LGPL-3.0 源码（见 `08-Implementation-Status.md` §3.42）。
-   - **增量 D（只读能力统计与合成对照实验均已落地，2026-12-03）**：`Store.ProjectCapabilityStats` 复用客观事实，输出项目/Agent 样本量、完成率、严格的当前成果证据覆盖率、来源、缺失证据及只读建议（见 `08-Implementation-Status.md` §3.34）；`benchmark/quality_bench.go`（`-suite quality-gate`）完成“契约/证据质量门 vs 普通编排”的合成故障对照实验，量化错误验收率、失效证据检出率、返工、人工介入、重复副作用、恢复耗时、资源成本、失败样本与不可测项（见 `08-Implementation-Status.md` §3.36 与 `docs/testing.md` §3.26）。仍未包含真实模型/生产历史归因，不自动修改权限、预算、角色或提示词。
+每个发布候选需核对同一 SHA 的 Build、SDK、浏览器、Linux 隔离、依赖审计以及三份原始 ZIP。历史候选和本地工作树的证据见[实现状态 §3.112](08-Implementation-Status.md#3112-版本与验证范围)。外部 Connector、OTLP、真实模型评测与正式发包仍待独立验收。
 
-**明确边界**：避免把开发时间投入完整 IDE、过早重造原生壳或堆积连接器，但不变更既有三端与 API 协议承诺；严格排除 Multica 附加许可源码与 CodexHost LGPL-3.0 源码进入本项目 Apache-2.0 模块；新契约/交接/组织学习**写面**未获确认前不实施。
+[创新与模块复用调研](docs/innovation-reuse-study.md)中其余新契约、交接或学习写入仍需先确认。不得把 Multica 附加许可源码或 CodexHost LGPL-3.0 源码引入 Apache-2.0 模块。
 
 ## 跨阶段风险与决策门
 
@@ -81,7 +79,7 @@
 | CLI 版本漂移 | 参数、认证或输出格式变化 | 锁定版本、脱敏夹具、Adapter 契约测试，升级前先通过兼容性门禁 |
 | 生态过早复杂 | 插件需求超过核心稳定性 | 延后 P2 插件市场 |
 
-## 首批实施 Backlog
+## 首批实施 Backlog（历史计划）
 
 1. 建立仓库文档骨架和状态标签。
 2. 完成 OpenAgents 源码/许可证审查报告。

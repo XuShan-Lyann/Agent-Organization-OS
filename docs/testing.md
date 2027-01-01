@@ -1,6 +1,6 @@
 # Go 测试执行指南
 
-> v38 的 P0、P1、桌面群聊与验收器回归见 §3.87–§3.90，2026-12-28 的整体验收见 §3.91，Git 版本信息兼容性与测试隔离复验见 §3.92。修复顺序和命名测试见 [P0 与 P1 修复记录](p0-fix-development-order.md)。前面各节的工具版本和测试数保留为对应日期的记录。
+> **验证导航**。[当前工作树定向复验](#3103-工作树定向复验)覆盖 ADR-0038、依赖图和 README 示例。v39–v44 的分批记录见 §3.99–§3.102，v38 的发布记录见 §3.98。远端工作流按提交列在[实现状态 §3.112](../08-Implementation-Status.md#3112-版本与验证范围)。工具版本与测试数量以各节日期为准。
 
 > 实测时间：2026-12-02。环境：Windows / amd64、Go 1.27.4、Node v24.20.0。本文记录可复现命令与当前结果，不把“测试通过”扩大成“所有集成环境已验证”。
 
@@ -1517,6 +1517,24 @@ Windows amd64，Go `go1.26.12`，Node `v24.20.0`，Edge `msedge.exe`，零新增
 - `TestKnowledgePrivacyRedactionScopeAndAtomicity`：不同工作区/租户同名条目隔离，回执更新故障注入导致整事务回滚，同键异参/二次独立脱敏冲突，HostRoutes 暴露专用 POST 路由。 `TestMigrationV44PreservesExistingKnowledgeAndSnapshots`：v43 数据升级及重复打开保留已发布条目和原始版本快照。
 - 正常 Windows 临时目录下，`go test -tags skipCi ./internal/commandcenter ./routers -count=1 -timeout 12m -v` 退出 0，两包合计 447 项顶层 PASS、零 SKIP；核心包 332.438s、routers 12.256s。修改的 Go 文件通过 `gofumpt -l` 与 `git diff --check`。
 - 仅本地合成数据与临时 SQLite；未进行真实运行数据库迁移、远端 CI 或实机浏览器验证。
+
+### 3.103 工作树定向复验
+
+2026-12-31，Windows amd64，Go 1.27.4，Node v24.20.0。以下命令从仓库根目录执行。复验范围包括 `96dc9902` 的 M1–M4、`9bab0051` 的 v43 回执清理和 `4b73d41a` 的 v44 隐私脱敏。
+
+```powershell
+go test -tags skipCi -count=1 ./internal/commandcenter -run '^TestMockLifecycleAndDependencyRelease$' -v
+go test -tags skipCi -count=1 -timeout 5m ./internal/commandcenter -run '^Test(IncreaseTaskBudget|Exhausted|ArchiveReleases|MigrationV(39|40|41|42|43|44)|Objection|TaskChatIsolation|ContextNote|Knowledge|MCPProtocolAndToolList|LatestVerification|RejectedExplicitCancel|RuntimeTaskDependencies|DraftDependencyReplacement|DependencyCycleRejectedBeforeWrite)' -json
+node --experimental-strip-types --test web/tests/command-center.test.mjs
+```
+
+| 验证范围 | 本次结果 |
+|---|---|
+| README 任务生命周期示例 | `TestMockLifecycleAndDependencyRelease` 通过 |
+| Go 定向回归 | 38 个顶层测试通过，计入子测试共 51 项，零跳过。含 `TestKnowledgePrivacyRedactionScopeAndAtomicity`、`TestMigrationV44PreservesExistingKnowledgeAndSnapshots`、`TestRuntimeTaskDependenciesRejectsCyclesUnsatisfiableAndInvalidStates` 和 `TestMCPProtocolAndToolList` |
+| Web 客户端契约 | 72 项通过，零跳过，含独立脱敏后拒收仍带正文的响应 |
+
+本轮未跑全仓测试、`-race` 或真实浏览器。§3.99 的本地导航超时仍保留，远端浏览器工作流使用不同环境。测试没有访问生产库。
 
 ## 4. 仍属集成层的测试
 

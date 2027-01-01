@@ -1,3 +1,29 @@
+# Agent Organization OS
+
+[English](README.md) | 中文
+
+本项目基于 [OpenAgent](https://github.com/the-open-agent/openagent) 开发。你可以在 Command Center 查看谁持有任务租约、审查人批准了哪个成果版本，以及决定背后的证据。多个 Agent 可以使用不同的运行时协作，权限、预算和任务状态由平台统一管理。
+
+## 试用 Command Center
+
+1. 在本仓库的 [conf/app.conf](conf/app.conf) 中设置 `commandCenterEnabled = true`。模块默认关闭，使用独立的 SQLite 数据库。通过开发代理访问时，将 `commandCenterPublicOrigin` 设为浏览器实际访问的源地址，详见[宿主配置](internal/commandcenter/README.md#openagent-host-configuration)。
+2. 启动后端和 Web 应用，登录后打开 `/command-center`。PWA 入口为 `/command-center/app`。[桌面工作台](cmd/cc-desktop/README.md) 复用同一套 API，[移动端](clients/mobile/README.md) 目前提供共享 API 骨架。
+3. 只想先看任务流转时，可以在仓库根目录用合成数据运行 `go test -tags skipCi -count=1 ./internal/commandcenter -run '^TestMockLifecycleAndDependencyRelease$' -v`，观察任务完成与下游依赖解锁。
+
+## 当前能力
+
+- **只读诊断**覆盖协作契约、恢复证据、文件范围与成果版本。能力统计和合成实验仅反映样本情况，不能据此判定合并安全或给生产模型排名。
+- **协作治理**支持授权人员调整任务依赖、审批组织改进提案，以及依据客观证据跨运行时交接任务。
+- **预算与知识管理**涵盖预算耗尽处理、结构化异议、人工将聊天消息晋升为任务注记，以及知识条目审批。设计见 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)。当前工作树的 SQLite 目标版本为 v44，包含历史回执清理和组织所有者专属的隐私脱敏。
+
+[API 与权限](internal/commandcenter/README.md) · [实现状态](08-Implementation-Status.md) · [测试指南](docs/testing.md) · [路线图](ROADMAP.md) · [外部验收](docs/release-decisions-and-external-verification.md)
+
+## 上游 OpenAgent
+
+下方徽章、演示和安装链接属于上游 OpenAgent。使用 Command Center 请从本仓库源码启动。
+
+---
+
 <div align="center">
 
 <img src="https://cdn.openagentai.org/img/openagent-logo_1900x450.png" alt="OpenAgent" width="480">
@@ -29,16 +55,6 @@
 </div>
 
 ---
-
-[English](./README.md) | 中文
-
----
-
-## 本 Fork 的研究方向：Agent Organization OS
-
-项目目标不仅是多 Agent 工作台，而是让协作责任、可恢复交付和组织改进建立在可验证证据及人工授权之上。要证明的是故障场景下是否减少错误验收、重复返工与人工协调，而非终端或连接器数量更多。
-
-目前已有任务 DAG/条件门（v27–v28）、协作轮数硬上限（v29）、动态角色模型（v30）、租约、人工审批、成果版本、独立验收、三层事实、运行时绑定/切换（v26），以及**增量 A 只读契约与证据诊断、增量 C Git 文件范围与版本诊断、增量 D 只读能力统计与合成质量门对照实验**（零写面变更，见 `08-Implementation-Status.md` §3.30–3.36）。C 对照已提供的快照与任务/审查事实，不采集真实仓库或判定合并安全；D 输出持久化证据覆盖、来源及样本不足提示，通过合成实验研究验收质量与资源权衡，不生成模型排名或生产性能结论。当前仍以近端发布门禁收口优先，增量 B 待确认 §8 交接/断点规则；新契约/交接/组织学习**写面**仍属拟定方向。详见 [创新与模块复用调研](docs/innovation-reuse-study.md)、[实现状态](08-Implementation-Status.md) 和 [路线图](ROADMAP.md)。上方品牌、发布徽章与在线演示属于上游 OpenAgent，并非本 Fork 的生产发布证明。
 
 ## 什么是 OpenAgent？
 

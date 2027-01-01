@@ -51,7 +51,7 @@ P0 先稳定 REST/WS/MCP，P1 增加 CLI、Webhook、SDK、A2A，P2 再开放插
 
 ### ADR-025：Web/桌面/移动三端
 
-三端共享控制平面与权限；移动端优先审批和告警，桌面优先本地/SSH 工作区集成，Web 提供完整管理能力。三端是产品范围决策，不代表已有三端实现。
+三端共享控制平面与权限。[ADR-0036](docs/adr/0036-web-pwa-delivery-scope.md) 明确 Web/PWA 是 v1 主管理工作台。[ADR-0037](docs/adr/0037-desktop-client-architecture.md) 补充了原生桌面宿主和共享客户端方案。移动端保留共享 API 骨架，原生移动壳尚未交付。
 
 ### ADR-032：上游基线与许可证（已核验）
 
@@ -77,6 +77,8 @@ P0 先稳定 REST/WS/MCP，P1 增加 CLI、Webhook、SDK、A2A，P2 再开放插
 ADR-033 及之后的新决策使用独立文件，索引在 [docs/adr/README.md](docs/adr/README.md)。首个新记录是
 [ADR-033：以确定性 Harness 基准控制面](docs/adr/0033-control-plane-benchmark.md)，它把基准的
 测量边界、替代方案和“不代表模型质量”的限制固化下来。
+
+[ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md) 记录任务预算耗尽、结构化异议、任务上下文隔离及知识条目治理。M1–M4 的实现提交为 `96dc9902`。v43–v44 的回执清理和独立隐私脱敏见[实现状态 §3.110–§3.112](08-Implementation-Status.md#3112-版本与验证范围)。
 
 ### 2026-12-03 竞品与复用复盘（拟定方案，非已确认 ADR）
 

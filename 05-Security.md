@@ -82,6 +82,8 @@ v24–v26 验证快照仍是单进程、workspace 内声明的订阅共享配额
 - **消息保留策略**：项目级 `retention_days`，仅 workspace 所有者可设置，版本冲突显式拒绝，变更追加 `message.retention_changed` 事件；到期候选由人工审查流程处理，平台不自动删除。
 - **人工脱敏**：项目所有者可对单条消息执行脱敏，原因码限定为 `privacy`、`confidential`、`inappropriate`、`retention`。脱敏以墓碑记录保留原有 sequence、ID、actor、trace 与时间，移除 `text`/`payload` 并写入 `message.redacted` 事件；同一原因幂等，更换原因显式冲突。无删除、恢复、批量脱敏或审计擦除端点。
 - **统一脱敏读取面**：live 转录、MCP 读、A2A 读与回放共用同一脱敏 join，回放不能复活已脱敏内容。
+- **任务注记与异议**。源消息脱敏会清理关联任务注记及晋升回执。异议脱敏时清理处置回执，保留可审计的决策事实。见 `TestTaskChatIsolationAndContextNotePromotion` 和 `TestObjectionRedactionScrubsDispositionReceipt`。
+- **知识条目**。业务撤销与独立隐私脱敏都清空条目、历史快照和对应命令回执中的标题、正文与证据引用。独立脱敏仅限组织 owner，在暂停、归档、取消的工作区仍可执行。它保留业务状态和原审批理由，客户端须检查 `redacted_at`。权限和状态差异见[协议 §4.2](04-Protocol.md#42-知识条目与隐私脱敏)，事务范围见 `TestKnowledgePrivacyRedactionScopeAndAtomicity`。
 - **投递隐私**：跨设备投递只发送 attention 指针（任务 ID、标题、状态、路径），不嵌入消息正文或执行输出；设备注册仅存平台属性，不持久化任何设备端密钥。
 - **可审计**：MCP/A2A 调用写入 `cc_mcp_call`，支持 owner-only 过滤导出；脱敏与保留变更均有事件记录。
 

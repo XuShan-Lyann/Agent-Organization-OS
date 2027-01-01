@@ -78,11 +78,13 @@ Broker 将平台任务映射到 Harness Adapter。Adapter 负责连接、启动�
 
 v25 验证快照与设计的差异：workspace 内共享订阅并发、UTC 每日调用/耗时/任务量、任务消息轮次、单任务累计调用/耗时配额（`max_calls_per_task`、`max_duration_ms_per_task`）及基于真实配额证据的每 `attempt_no` 单次重试豁免（`quota_deferred`/`deferred_until`）均已在源码与测试级落地（详见 [08-Implementation-Status.md](08-Implementation-Status.md) §3.13–3.14、`docs/testing.md` §3.14）；用量在准入/结束时按本地实测与上报口径结算，仍不是 provider 实际余额或精确实时硬上限。后台自动恢复定时调度、跨副本分布式配额以及真实环境兼容性仍待补齐。不得通过换账号规避服务商额度限制。
 
-### 3.9 组织治理创新层与模块复用（拟定方案）
+### 3.9 组织治理与模块复用
 
-候选创新层面向现有控制平面，而非第二套调度器或状态库。先复用 `Store`、`AgentRuntime`、现有 DAG 条件门、`VerifierSpec`、`TaskFacts`、回放和团队模板，把待研究的契约校验、恢复证据、文件/版本冲突诊断及能力统计组织为可单独测试的领域能力；所有业务写入仍受原授权、租约、版本、幂等和事务治理边界约束。角色与组织学习只能提供建议；不能以历史统计自动修改策略、预算或权限。
+契约校验、恢复证据、文件范围与版本诊断、能力统计使用现有任务、成果、验收和审查记录。只读接口返回 `side_effects: false`，诊断结果没有审批权限。动态依赖、跨 Harness 交接和组织改进提案另走受控命令，复用 `Store` 的授权、版本、幂等与事务边界。
 
-外部候选优先审查 Oh My Multica 的纯契约/证据校验和 Orca 的 Git 只读解析；Agensh 作为实验方法参考，Multica 作为产品参考（根许可证带附加条件），CodexHost 作为 Harness 能力边界和会话交接方案参考（LGPL-3.0）。不引入整套竞品运行时或框架，也不把 CodexHost 已文档化的上下文交接当作新创新。各模块源码、复用级别和局限见 [创新与模块复用调研](docs/innovation-reuse-study.md)；新契约字段、自动接管及记忆/知识库设计未冻结，按 AGENTS §5、§8 先确认。
+[ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md) 将任务预算、异议和知识管理接入同一控制平面。预算耗尽由用量和预留情况推导。异议绑定既有决定，处置结果单独记录。任务注记只接受人工选定的消息，知识草稿经人工审批才产生发布快照，两者都不会自动注入执行器。业务撤销与隐私脱敏如何同步处理条目、快照和历史回执，见[协议 §4.2](04-Protocol.md#42-知识条目与隐私脱敏)。
+
+外部候选优先审查 Oh My Multica 的纯契约/证据校验和 Orca 的 Git 只读解析；Agensh 作为实验方法参考，Multica 作为产品参考（根许可证带附加条件），CodexHost 作为 Harness 能力边界和会话交接方案参考（LGPL-3.0）。不引入整套竞品运行时或框架，也不把 CodexHost 已文档化的上下文交接当作新创新。各模块源码、复用级别和局限见 [创新与模块复用调研](docs/innovation-reuse-study.md)；超出已确认设计的新增行为仍按 AGENTS §5、§8 先确认。
 
 ## 4. 数据模型（拟定）
 

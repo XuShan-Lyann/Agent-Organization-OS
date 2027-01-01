@@ -9,17 +9,18 @@ Unreleased. The upstream baseline is `the-open-agent/openagent` commit
 
 ### Fixed
 
-- Knowledge revocation now scrubs historical mutation receipts in the same transaction, scoped by tenant, workspace and entry ID, retaining idempotency keys, fingerprints and historical metadata. Schema v43 is a data-only backfill for entries previously revoked under v42.
-- Added owner-only independent knowledge privacy redaction (schema v44): clear content, versions and command receipts even in paused or terminal workspaces, preserve business status and original decisions, and fence future transitions.
+- Knowledge revocation now scrubs historical mutation receipts in the same transaction, scoped by tenant, workspace and entry ID, retaining idempotency keys, fingerprints and historical metadata. Schema v43 is a data-only backfill for entries previously revoked under v42 (`9bab0051`).
 
 ### Added
 
+- Organization owners can redact knowledge entries without changing their business status (schema v44, `4b73d41a`). Redaction clears the title, body and evidence references in the entry, snapshots and matching command receipts. It preserves the original decision and blocks later transitions, including after a paused workspace resumes. See [the privacy contract](04-Protocol.md#42-知识条目与隐私脱敏).
+
 - ADR-0038 governance milestones M1–M4 (local schema v39 → v42; `08-Implementation-Status.md` §3.108–§3.109, `docs/testing.md` §3.99–§3.100):
   - **M1 budget exhaustion (v39):** derived `budget_exhausted` blocks retry, reassign, claim, start, execution and adapter-backed verification in code; owner-only `IncreaseTaskBudget` (`POST /v1/projects/{project}/tasks/{task}/increase-budget`); archived reservations release only unspent funds (`TestExhaustedBudgetBlocksRetryReassignAndAutoRecovery`, `TestIncreaseTaskBudgetHTTPAndHost`, `TestArchiveReleasesOnlyUnspentReservationsAndPreservesTasks`).
-  - **M2 objections (v40):** eighth message type `objection.raise` bound to a decision kind/target/version with required evidence refs, cap 5 per task, zero task side effects, `objection_raised` Attention alert, one final human disposition (`accepted`/`rejected`), `GET .../objections`, MCP `objections.list`, `ccctl objections` (`TestObjectionBindsDecisionWithoutSideEffectsAndCap`, `TestObjectionDispositionRequiresHumanAndIsFinal`, `TestObjectionAttentionAlertAndRedaction`).
+  - **M2 objections (v40):** eighth message type `objection.raise` bound to a decision kind/target/version with required evidence refs, cap of five unredacted objections per task (including resolved ones), zero task side effects, `objection_raised` Attention alert, one final human disposition (`accepted`/`rejected`), `GET .../objections`, MCP `objections.list`, `ccctl objections` (`TestObjectionBindsDecisionWithoutSideEffectsAndCap`, `TestObjectionDispositionRequiresHumanAndIsFinal`, `TestObjectionAttentionAlertAndRedaction`).
   - **M3 context isolation (v41):** chat never enters execution context; human operator/owner promotion to immutable redacted `cc_task_context_note` bound to message id/sequence, redaction propagation to notes and receipts, `GET/POST .../context-notes`, MCP `task_context.list`, `ccctl task-context` (`TestTaskChatIsolationAndContextNotePromotion`, `TestContextNoteHTTPHostAndMCPReadSurface`).
   - **M4 knowledge entries (v42):** versioned `KnowledgeEntry` (`task_summary`/`role_playbook`/`code_convention`) with redacted evidence-bound agent drafts, human owner/reviewer publish/deprecate/revoke, immutable version snapshots, `POST /v1/projects/{project}/knowledge`, `/v1/workspaces/{workspace}/knowledge*`, MCP `knowledge.list`, `ccctl knowledge` (`TestKnowledgeDraftRedactionAndPublicationLifecycle`, `TestKnowledgeSubmissionAndRejectionBoundaries`).
-  - Web workbench: task objections/disposition and context-note panels, message "Promote to task context", workspace knowledge panel, `objection.raise` message type and `objection_raised` attention reason; backend contract tests in `web/tests/command-center.test.mjs` (70/70).
+  - Web workbench: task objections/disposition and context-note panels, message "Promote to task context", workspace knowledge panel, `objection.raise` message type and `objection_raised` attention reason; backend contract tests in `web/tests/command-center.test.mjs` (70 at v42, 72 at v44).
 
 ## Unreleased — 2026-12-30
 

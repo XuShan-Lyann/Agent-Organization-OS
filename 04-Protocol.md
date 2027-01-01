@@ -1,6 +1,6 @@
 # 通信协议、任务协议与 Harness 适配规范
 
-> 本文是可实施的协议草案，字段可在源码审查和版本评审后冻结。已落地的契约（当前 schema v30）与未实现边界见 [08-Implementation-Status.md](08-Implementation-Status.md)；[创新与模块复用调研](docs/innovation-reuse-study.md) 中提出的协作契约、恢复证据与冲突诊断尚属拟定研究，不代表已冻结协议，下文不将草案等同于发布兼容性承诺。
+> 本文区分设计草案与已实现接口。§2 的通用信封和 §5 的 Adapter 接口属于拟定方案。当前 REST 路径和请求字段以 [HTTP 实现](internal/commandcenter/http.go)为准，宿主只开放 [HostRoutes](internal/commandcenter/host.go) 列出的接口。SQLite schema v44 属于[本地工作树](08-Implementation-Status.md#3112-版本与验证范围)，HTTP 版本仍为 `/v1/`。
 
 ## 1. 协议分层
 
@@ -42,7 +42,9 @@
 
 `task.create` 至少包含 title、objective、inputs、acceptance、dependencies、required_capabilities、budget、deadline、workspace_ref 和 sensitivity。平台返回 task_id、版本、状态和 trace_id。
 
-当前 schema v27–v30 在 REST、Go `Client.CreateCompositeTask`、Web 工作台、MCP `task.create`、A2A `POST /v1/a2a/tasks` 与 TypeScript/Python SDK 均支持可选 `dependency_gates`（`on_completed`、`on_failed_terminal`、`on_cancelled`、`on_any_terminal`）与单任务协作轮数上限 `max_rounds`（默认/上限 100）；普通 `dependencies` 映射为 `on_completed`。前置任务进入终态（`completed`/`failed_terminal`/`cancelled`）时，平台在同一事务内由 `platform:state-machine` 求值：全部满足则解锁 `ready`，任一永久不可满足则级联将下游 `blocked` 任务不可逆地置为 `cancelled`（记录带前置任务 ID、终态与未满足条件的 `failure_reason`）并释放预留预算；建任务时即不可满足的分支返回 `conflict`。schema v28 在升级时自动对活跃/暂停项目及活跃/暂停工作区下的历史 `blocked` 任务执行一次幂等对账迁移（`reconcileBlockedTasksInTx`，跳过 `cancelled`/`archived` 项目），迁移级联取消标注 `migration reconciliation:` 前缀。Web 工作台在请求/强制取消时按当前任务图统计并提示受影响的不可逆级联取消任务数（见 `08-Implementation-Status.md` §3.22 / §3.29 与 `CODE_REVIEW_Command_Center_2026-12-02-global.md` M1/m2/m5）。
+从 schema v27–v30 起， REST、Go `Client.CreateCompositeTask`、Web 工作台、MCP `task.create`、A2A `POST /v1/a2a/tasks` 与 TypeScript/Python SDK 均支持可选 `dependency_gates`（`on_completed`、`on_failed_terminal`、`on_cancelled`、`on_any_terminal`）与单任务协作轮数上限 `max_rounds`（默认/上限 100）；普通 `dependencies` 映射为 `on_completed`。前置任务进入终态（`completed`/`failed_terminal`/`cancelled`）时，平台在同一事务内由 `platform:state-machine` 求值：全部满足则解锁 `ready`，任一永久不可满足则级联将下游 `blocked` 任务不可逆地置为 `cancelled`（记录带前置任务 ID、终态与未满足条件的 `failure_reason`）并释放预留预算；建任务时即不可满足的分支返回 `conflict`。schema v28 在升级时自动对活跃/暂停项目及活跃/暂停工作区下的历史 `blocked` 任务执行一次幂等对账迁移（`reconcileBlockedTasksInTx`，跳过 `cancelled`/`archived` 项目），迁移级联取消标注 `migration reconciliation:` 前缀。Web 工作台在请求/强制取消时按当前任务图统计并提示受影响的不可逆级联取消任务数（见 `08-Implementation-Status.md` §3.22 / §3.29 与 `CODE_REVIEW_Command_Center_2026-12-02-global.md` M1/m2/m5）。
+
+运行期替换依赖使用 `POST /v1/projects/{project}/tasks/{task}/dependencies`。人类 owner 或 operator 提交当前任务版本及完整依赖集合。只有满足准入条件、未被分配或认领的 `ready`、`blocked` 任务可调整。平台在写入前检查环与条件可满足性，随后重算任务状态。见 [UpdateTaskDependencies](internal/commandcenter/task_dependencies.go)。
 
 ### 3.2 认领
 
@@ -50,7 +52,7 @@
 
 ### 3.3 进度、结果与验收
 
-`task.progress` 只写事实观察和预计状态；`task.result` 必须带 artifact_refs、evidence_refs、exit_reason、runtime_usage 和 claims。`task.complete` 不是 Agent 可直接调用的状态跳转，必须由验收器和平台状态机确认。若任务在创建时声明 `verifier` 规格，人类审查通过（`review`）前必须存在绑定当前 `(artifact_version, artifact_hash)` 的 `verify` 通过记录，否则返回 `verification_failed`（schema v22）。
+`task.progress` 只写事实观察和预计状态；`task.result` 必须带 artifact_refs、evidence_refs、exit_reason、runtime_usage 和 claims。`task.complete` 不是 Agent 可直接调用的状态跳转，必须由验收器和平台状态机确认。若任务在创建时声明 `verifier` 规格，人类审查通过（`review`）前，绑定当前 `(artifact_version, artifact_hash)` 的最新一次 `verify` 记录必须通过，否则返回 `verification_failed`（schema v22）。
 
 ### 3.4 取消、接管与跨运行时切换
 
@@ -66,9 +68,44 @@ schema v29 引入任务级协作消息轮数硬上限 `max_rounds`（创建默�
 
 schema v30 新增工作区动态角色（`cc_role`：目标、`allowed_tools`、`max_cost_cents`、`max_tokens`、`required_input_terms`、`required_output_terms`、`active`）与版本化绑定（`cc_agent_role`：按 `(role_id, role_version)` 绑定到活跃 Agent 身份）。角色约束由平台在事务内强制检查：`Claim`、`Start`、`ReassignTask`、`beginExecution`、`SubmitResult` 与任务级 `SendMessage` 均校验角色存在、处于启用态（`active=true`）、预算上限、工具白名单（含 POSIX/Windows 路径基名兼容）及输入/输出契约条款；Agent 运行中或处于人工接管期禁止绑定或解绑角色；停用角色（`UpdateRole(active=false)`）会同事务终态取消所有已绑定该角色的 Agent 名下 `running` 执行并在提交后触发 signal 终止在途进程。Web 工作台、`HostRoutes()` 与 REST 均已暴露角色管理、绑定与 `max_rounds` 配置入口。
 
-## 4. Agent 消息类型
+### 3.7 任务预算耗尽
+
+`budget_exhausted` 是 Attention 告警。平台保留原任务状态，阻止新增执行、重试、转派、修订和调用 Adapter 的验收。纯规则检查及已有用量结算仍可进行。订阅额度与登录恢复按 §3.5 处理。
+
+项目和工作区均为 `active` 时，组织 owner 可向 `POST /v1/projects/{project}/tasks/{task}/increase-budget` 发送 `{"version":4,"delta":3}`。服务端校验当前版本、正增量、策略和工作区余额，预留增量并更新任务版本。追加预算不会重置累计用量或自动执行任务。跨 Harness 交接也不会补充预算。
+
+## 4. 消息、任务上下文与知识库
+
+下列接口及 §3.7 的写请求均需 `Idempotency-Key`。新操作使用新键，同一请求重试复用原键。版本字段随目标对象而定。
 
 `message.send` 支持自然语言；`request.help`、`request.tool`、`proposal.replan`、`observation`、`evidence.submit`、`approval.request`、`objection.raise` 支持结构化协作。自然语言内容视为不可信输入，不能直接改变权限、预算、任务状态或系统提示。
+
+### 4.1 异议与任务注记
+
+- **提出异议**。通过项目消息接口发送 `objection.raise`。载荷中的 `target_id` 必须等于消息的 `task_id`，`decision_kind` 可选 `review_reject`、`request_revision`、`reassignment`、`cancel_request`。`decision_version` 取对应决定产生的任务版本，允许引用可查到的历史决定。另需 `reason` 和 1–16 条 `evidence_refs`。引用格式校验不能证明证据对象存在。
+- **计数与处置**。每个任务最多保留 5 条未脱敏异议，已处置的仍计数。Attention 仅展示未处置且未脱敏的异议。人类 owner、operator 或 reviewer 向 `POST /v1/projects/{project}/tasks/{task}/objections/{objection}/disposition` 提交处置版本 `0`、`status`（`accepted` 或 `rejected`）及 `reason`。处置版本变为 `1` 后不能再次处置。采纳不会自动改变任务。
+- **晋升任务注记**。聊天内容默认与执行器隔离。人类 owner 或 operator 向 `POST /v1/projects/{project}/tasks/{task}/context-notes` 提交 `message_id` 和 `message_version`，后者取该消息的 `sequence`。仅可选同一任务下尚未脱敏的消息。平台先脱敏再保存注记，源消息被脱敏后同步清理关联注记与晋升回执。
+
+### 4.2 知识条目与隐私脱敏
+
+人类 owner、operator 或项目已注册的 mock 可通过 `POST /v1/projects/{project}/knowledge` 提交附证据引用的草稿。工作区中的条目操作以 `/v1/workspaces/{workspace}/knowledge/{entry}` 为前缀，写请求中的 `version` 为当前条目版本。
+
+| POST 后缀 | 人类角色 | 前提与结果 |
+|---|---|---|
+| `/decide` | owner、reviewer | 在活动工作区审批草稿。批准后发布只读快照，驳回后状态为 `rejected` |
+| `/deprecate` | owner、reviewer | 在活动工作区将 `published` 标记为 `deprecated`，保留内容 |
+| `/revoke` | owner、reviewer | 在活动工作区撤销 `published` 或 `deprecated` 条目，清理内容，状态变为 `revoked` |
+| `/redact` | 仅组织 owner | 可处理草稿、已驳回、已发布或已废止的条目。工作区暂停、归档或取消时仍可脱敏，保留原业务状态和审批决定 |
+
+撤销与独立脱敏在同一事务内清空指定条目、全部发布快照和匹配历史回执中的 `title`、`content`、`evidence_refs`。v43 升级时补清此前已撤销条目的回执。v44 独立脱敏请求示例为 `{"version":2,"reason":"privacy"}`，原因码也可为 `confidential`。脱敏后记录 `redacted_at`、`redacted_by`、`redaction_reason`，条目版本加一，快照编号保留，后续业务流转被拒绝。客户端应检查 `redacted_at`，仅凭 `published` 无法判断是否还有正文。备份与已交付副本的边界见[数据保护](05-Security.md#71-组织隐私与备份策略)。
+
+| 查询 | GET 路径 | MCP 工具 | ccctl 子命令 |
+|---|---|---|---|
+| 任务异议 | `/v1/projects/{project}/tasks/{task}/objections` | `objections.list` | `objections` |
+| 任务注记 | `/v1/projects/{project}/tasks/{task}/context-notes` | `task_context.list` | `task-context` |
+| 工作区知识 | `/v1/workspaces/{workspace}/knowledge` | `knowledge.list` | `knowledge` |
+
+发布快照可通过 `GET /v1/workspaces/{workspace}/knowledge/{entry}/versions` 查询。上述三个 MCP 工具仅读取数据，异议沿用已有的 `message.send` 写入。各端交付范围见[兼容性报告](COMPATIBILITY.md)。
 
 ## 5. Harness Adapter 接口
 

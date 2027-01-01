@@ -1,5 +1,42 @@
-# Agent-Organization-OS
-一个基于 OpenAgents 模块化 Fork 的异构 Harness 自主协作 Command Center。它不是单一 Agent 聊天窗口，而是把 Agent 身份、运行时、角色、会话、任务、成果、权限和审计解耦，再通过统一控制平面编排。
+# Agent Organization OS
+
+English | [中文](README_zh.md)
+
+This fork of [OpenAgent](https://github.com/the-open-agent/openagent) coordinates
+agents across runtimes. The Command Center tracks who holds a task lease, which
+artifact version a reviewer approved, and what evidence supports the decision.
+The platform enforces permissions, budgets and task transitions.
+
+## Try the Command Center
+
+1. In a checkout of this fork, set `commandCenterEnabled = true` in
+   [conf/app.conf](conf/app.conf). The module is off by default and uses its own
+   SQLite database. For a development proxy, set `commandCenterPublicOrigin`
+   to the browser origin. See [host configuration](internal/commandcenter/README.md#openagent-host-configuration).
+2. Start the host and web app, sign in and open `/command-center` or
+   `/command-center/app` for the PWA. The [desktop workbench](cmd/cc-desktop/README.md)
+   uses the same API. The [mobile client](clients/mobile/README.md) is a shared API skeleton.
+3. To exercise the task lifecycle locally with synthetic data, run
+   `go test -tags skipCi -count=1 ./internal/commandcenter -run '^TestMockLifecycleAndDependencyRelease$' -v`.
+
+## What this fork implements
+
+- Read-only diagnostics compare contracts, recovery evidence, file scopes and
+  artifact versions. Capability statistics and synthetic benchmarks describe
+  the recorded samples. They cannot certify a merge or rank production models.
+- Authorized humans can change task dependencies, approve organizational
+  proposals and hand work across runtimes using objective evidence.
+- [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)
+  covers budget exhaustion, objections, explicit promotion of chat messages to
+  task notes and reviewed knowledge entries. The current working tree targets
+  SQLite v44, including historical receipt cleanup and owner-only privacy redaction.
+
+[API and permissions](internal/commandcenter/README.md) · [Implementation status](08-Implementation-Status.md) · [Tests](docs/testing.md) · [Roadmap](ROADMAP.md) · [Release gates](docs/release-decisions-and-external-verification.md)
+
+## Upstream OpenAgent
+
+The badges, demos and installation links below belong to upstream OpenAgent.
+Use this fork's source for the Command Center.
 
 ---
 
@@ -34,36 +71,6 @@
 </div>
 
 ---
-
-English | [中文](./README_zh.md)
-
----
-
-## This fork: toward an Agent Organization OS
-
-Beyond a multi-agent workbench, this fork aims to make collaboration obligations,
-recoverable delivery, and organization improvement grounded in verified evidence
-and human authorization. The differentiating research question is whether those
-mechanisms reduce incorrect acceptance, rework, and human coordination under failure.
-
-The existing governance foundation (schema v30) includes versioned task graphs
-with conditional dependencies, collaboration round caps, dynamic agent roles,
-leases, human approval, artifact verification, three-tier facts, cross-runtime
-binding/switching, **Increment A read-only contract-boundary and evidence
-mapping diagnostics**, **Increment C Git/file-scope diagnostics**, and the
-**Increment D read-only capability statistics and synthetic quality-gate comparison**
-(zero write-surface changes; see `08-Implementation-Status.md` §3.30–3.36). C compares supplied
-snapshots and task/review facts rather than live repositories or merge safety;
-D reports persisted evidence coverage and provenance, not model rankings.
-Development now tracks two lines: closing Phase 5–6 release gates while
-progressing through clean-room read-only increments (**Increment B**
-recovery evidence once `AGENTS.md` §8 handoff/checkpoint rules are confirmed).
-D's synthetic experiments do not establish production model superiority. New
-contract, handoff, and organizational-learning **write surfaces** remain
-proposed and unshipped. See the [innovation and module reuse study](docs/innovation-reuse-study.md),
-[implementation evidence](08-Implementation-Status.md), and [roadmap](ROADMAP.md).
-The upstream branding, releases and online demos above refer to OpenAgent itself,
-not a production release of this fork.
 
 ## What is OpenAgent?
 
