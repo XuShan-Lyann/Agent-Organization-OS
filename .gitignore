@@ -50,3 +50,6 @@ commentsRouter*.go
 dist/
 
 openagent.db
+
+# WorkBuddy workspace notes (assistant memory, not project data)
+.workbuddy/
