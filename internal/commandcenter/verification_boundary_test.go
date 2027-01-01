@@ -34,7 +34,7 @@ func TestLatestVerificationControlsReviewAndDependencyRelease(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(marker, 0700); err != nil {
+	if err := os.Mkdir(marker, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	failed := verify("second")

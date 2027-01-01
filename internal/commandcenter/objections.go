@@ -148,8 +148,10 @@ func migrateObjectionV40(tx *sql.Tx) error {
 	return nil
 }
 
-const objectColumns = `m.id,m.sequence,m.task_id,m.actor_id,m.actor_kind,m.created_at,CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END,CASE WHEN r.message_id IS NULL THEN m.payload ELSE '' END,COALESCE(d.status,''),COALESCE(d.version,0),COALESCE(d.decided_by,''),COALESCE(d.reason,''),COALESCE(d.decided_at,0)`
-const objectionSource = ` FROM cc_message m LEFT JOIN cc_message_redaction r ON r.tenant_id=m.tenant_id AND r.project_id=m.project_id AND r.message_id=m.id LEFT JOIN cc_objection_disposition d ON d.tenant_id=m.tenant_id AND d.project_id=m.project_id AND d.message_id=m.id`
+const (
+	objectColumns   = `m.id,m.sequence,m.task_id,m.actor_id,m.actor_kind,m.created_at,CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END,CASE WHEN r.message_id IS NULL THEN m.payload ELSE '' END,COALESCE(d.status,''),COALESCE(d.version,0),COALESCE(d.decided_by,''),COALESCE(d.reason,''),COALESCE(d.decided_at,0)`
+	objectionSource = ` FROM cc_message m LEFT JOIN cc_message_redaction r ON r.tenant_id=m.tenant_id AND r.project_id=m.project_id AND r.message_id=m.id LEFT JOIN cc_objection_disposition d ON d.tenant_id=m.tenant_id AND d.project_id=m.project_id AND d.message_id=m.id`
+)
 
 func scanObjection(row rowScanner) (Objection, error) {
 	var (
