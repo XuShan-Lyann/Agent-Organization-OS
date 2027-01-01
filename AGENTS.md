@@ -79,7 +79,7 @@ Local Runner | SSH Connector | Remote Connector
 
 当前阶段：阶段 0–7 源码与自动化测试能力已全部落地（本地 Command Center schema v44，详见 [`ROADMAP.md`](ROADMAP.md) 与 [`08-Implementation-Status.md`](08-Implementation-Status.md)）。
 
-本阶段要做：已达成最新候选 `853e8517`（含 schema v38、`ADR-0037` 原生桌面端、共享客户端 10 场景回环对齐、桌面浏览器零跳过 JSONL 门禁、SQLite 上下文取消竞态修复、P0/P1、验收器 `A+1` 占位与 SHA-256 Git 版本读取）在 `XuShan-Lyann/Agent-Organization-OS/main` 的同 SHA 五流首轮全绿及 3 份原始 ZIP `openagent.release-metadata/v3` / `openagent.release-evidence/v2` 核验（`08-Implementation-Status.md` §3.96–§3.106、`docs/testing.md` §3.87–§3.98）；后续聚焦外部硬件与生产发布门禁。
+发布进度见[实现状态 §3.112](08-Implementation-Status.md#3112-版本与验证范围)。`853e8517`（v38）有同一 SHA 五条工作流与三份原始 ZIP 的历史核验记录。`96dc9902`（v42）有四条工作流通过，Build 的 Go-Linter 失败。v43（`9bab0051`）与 v44（`4b73d41a`）以本地验证为准，见[测试指南 §3.101–§3.103](docs/testing.md#3103-工作树定向复验)。外部硬件与生产发布门禁仍开放。
 
 核心边界：
 - 真实 CLI 登录态与多主机生产 SSH 暂不开放，直至低权限 OS/容器隔离、人工登录恢复、锁定版本兼容性与受控主机验收完成；不修改第 2 节不变量。
@@ -97,7 +97,7 @@ Local Runner | SSH Connector | Remote Connector
 
 ## 8. 设计记录与未设计部分
 
-以下四项已于 2026-12-30 经我确认，设计见 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)（**已确认**；M1–M4 已于 2026-12-31 本地实现，schema v39→v42，证据见 `08-Implementation-Status.md` §3.108–§3.109）：
+以下四项已于 2026-12-30 经我确认，设计见 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)（**已确认**；M1–M4 见提交 `96dc9902`，schema v39→v42。回执清理与独立隐私脱敏见 `08-Implementation-Status.md` §3.110–§3.111）：
 - 预算耗尽（M1）：不新增状态；派生 `budget_exhausted` + Attention 告警，代码阻断新执行/预留/修订；断点只引用 `RecoveryEvidencePoint`；仅 owner 可 `IncreaseTaskBudget` 或走 `HandoffExecution`。
 - 异议（M2）：结构化 `objection.raise`，绑定目标决定版本与客观证据，每任务上限，只告警、零状态副作用；人类显式记录采纳/驳回，采纳后仍由人类调用既有命令。
 - 任务上下文与群消息（M3）：默认硬隔离，群聊不自动进入执行器/提示词；仅 operator/owner 可把指定消息脱敏晋升为绑定 `message_id` 与版本的不可变 `cc_task_context_note`，不改权限/预算/验收器。
@@ -121,13 +121,13 @@ ADR-0038 未覆盖的细节（字段命名、上限数值、API 形态以外的�
 
 状态只用：未开始 / 进行中 / 完成。"完成"必须填证据。
 
-2026-12-01 只登记九条不变量与 MockHarness；完整 32 条 FR 与 6 类 NFR 的状态、边界、v25–v27 实现及 2026-12-03 调研状态见 [`08-Implementation-Status.md`](08-Implementation-Status.md)，本表不重复。本表空白行表示尚未在这里登记，不等于未实现；以 08 与代码为准。"完成"只表示当前工作树的代码与命名测试覆盖该行描述，v38 本地复验和未验证项见 [`docs/testing.md`](docs/testing.md) §3.87–§3.91，九条不变量基线见 §6。开发顺序见 [P0 与 P1 修复记录](docs/p0-fix-development-order.md)。
+2026-12-01 只登记九条不变量与 MockHarness；完整 32 条 FR 与 6 类 NFR 的状态、边界、v25–v27 实现及 2026-12-03 调研状态见 [`08-Implementation-Status.md`](08-Implementation-Status.md)，本表不重复。本表空白行表示尚未在这里登记，不等于未实现；以 08 与代码为准。"完成"只表示当前工作树的代码与命名测试覆盖该行描述，v38 本地复验和未验证项见 [`docs/testing.md`](docs/testing.md) §3.87–§3.91，v39–v44（ADR-0038 M1–M4 及后续知识条目修复）见 §3.99–§3.103，九条不变量基线见 §6。开发顺序见 [P0 与 P1 修复记录](docs/p0-fix-development-order.md)。
 
 | 能力 | 状态 | 证据（测试名 / 提交） |
 |---|---|---|
 | 任务状态机 | 完成 | `TestRejectedExplicitCancelResolvesConditionalDependents`、`TestAttentionReflectsRoleBudgetAndCancellationBoundaries`、`TestAttentionHasNoActionsOnArchivedRejection`、`TestMockLifecycleAndDependencyRelease`、`TestRejectedResultDoesNotReleaseDependencies`、`TestIdempotentRetryTransitionsBudgetAndTraceConsistency`、`TestConditionalGateBranchesAndAutoCancelReleasesBudget`、`TestStoreTaskDistinguishesMissingRowFromVersionConflict`、`TestSubmitResultBlockedWhileExecutionRunning`、`TestReviewAndRequestRevisionFenceUnconfirmedExecutions`、`TestSubmitResultReconcilesExitedLocalExecutionUnderLifetimeLock`、`TestMigrationV35ViaHistoricalV36ConvergesWithDirectUpgrade`、`TestMigrationV38RepairsDatabaseAlreadyStampedV37`、`TestArtifactTransitionsReconcileOnlyAuthorizedNewCommands`、`TestMigrationV38ContainerReconfirmationSurvivesReopen`、`TestAutoRecoveryAdvancesPastBlockedPageAndWraps` |
 | 认领租约 ★ | 完成 | `TestDifferentMockClaimersCannotBothWin`、`TestIdempotencyAndLeaseConcurrency`、`TestMockHarnessFailureFixtures`（concurrent_claims）、`TestLifecycleReplayAndDenialPreserveTerminationFence` |
-| DAG 环检测 ★ | 完成 | 结构性 DAG：`store.go:742-754` 只允许依赖同项目已存在任务且任务不可重建，反向边无法写入。写入前检测：`CreateTask` 在插入前把“已存边 + 本次写入边”并集做全图 DFS（`store.go:760`、`dependencyCycle` `store.go:1031`），命中环 `ErrInvalid`。测试：`TestTaskDependencyGraphIsCreateOnlyAndAcyclic`（`invariants_test.go:68`）、`TestDependencyCycleRejectedBeforeWrite`（`invariants_test.go:165`，覆盖拒绝 / 无残留 / 删边后恢复）。 |
+| DAG 环检测 ★ | 完成 | 创建、草稿替换及运行期调整依赖均须在写入前判环。见 `TestTaskDependencyGraphIsCreateOnlyAndAcyclic`、`TestDependencyCycleRejectedBeforeWrite`、`TestDraftDependencyReplacementPreservesDAG`、`TestRuntimeTaskDependenciesRejectsCyclesUnsatisfiableAndInvalidStates`、`TestRuntimeTaskDependenciesRejectsAssignedReadyTask`。 |
 | 成果不可变与复审失效 ★ | 完成 | `TestArtifactRevisionPreservesReviewHistoryAndCumulativeBudget`、`TestArtifactContentCannotFollowAReview` |
 | 验收器（未验收不得完成）★ | 完成 | review gate + 独立验收器组合门禁：只有 Human 能调 `VerifyTask` 与 `Review`，Mock 自审/自验均 `ErrDenied`（`TestMockHarnessFailureFixtures` false_completion、`TestRejectedResultDoesNotReleaseDependencies`）；配置 `VerifierSpec` 时，`Review(approve=true)` 须绑定当前 `(artifact_version, artifact_hash)` 的最新落库记录且通过，否则 `ErrVerification`（HTTP 409 `verification_failed`），覆盖规则/内容字节校验、revision 同哈希失效、白名单 adapter 执行与输出脱敏、HTTP 与 v21→v22 迁移、在途幂等占位合并与执行未结束栅栏（`TestLatestVerificationControlsReviewAndDependencyRelease`、`TestVerifierExpectedNormalExitCode`、`TestVerifierRejectsNonProcessFailuresAndUnconfirmedExits`、`verifier_test.go: TestVerifierGateBlocksApprovalUntilRulesAndContentPass`、`TestVerifierRevisionInvalidatesPriorVerificationEvenWithSameHash`、`TestVerifierAdapterCheckRunsDeclaredProgramAndRedactsOutput`、`TestVerifierHTTPAndSchemaMigrationFromVersion21`、`TestVerifierConcurrentSameKeyExecutesAdapterOnce`、`TestVerifierFencesRunningAndUnconfirmedTaskExecutions`）。 |
 | 幂等（重复消息无重复副作用）★ | 完成 | `TestMessagesAreAppendOnlyAndDoNotMutateTasks`、`TestWebhookGitHubAndProtocolDeliveryIdempotencyAndSecurity`、`TestA2ACreateTaskIsIdempotentAcrossActors`、`TestExecutionReplayWhileRunningDoesNotStartTwice`、`TestCancelExecutionIdempotencyConflictAcrossTargets`、`TestCancelExecutionReceiptReplayAndAuthorization`、`TestCancelExecutionHTTPAndCLIIdempotency`、`TestCancelExecutionReplayBeforeRunnerExitStaysUnconfirmed`、`TestExecutionStartReplayAfterRestartAndCancellation`、`TestVerifierConcurrentSameKeyExecutesAdapterOnce` |

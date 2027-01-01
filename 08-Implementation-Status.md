@@ -1,6 +1,10 @@
 # 实现状态表
 
-> P0 和五项 P1 修复见 §3.96–§3.97 与[开发顺序记录](docs/p0-fix-development-order.md)。后续群聊、验收器和 Git 版本读取改动见 §3.98–§3.100，2026-12-28 本地复验见[测试指南](docs/testing.md) §3.91–§3.92。本地 schema 为 v44，归档预留修复与 ADR-0038 M1–M4 见 §3.108–§3.109，知识撤销回执修复见 §3.110，独立隐私脱敏见 §3.111。早期核验时间、提交与测试数量均属于各自的历史快照。
+> **2026-12-31 更新**。`4b73d41a` 的 SQLite 目标版本为 v44。提交 `96dc9902` 对应 v42，远端 Build 在格式检查步骤失败。[版本与验证范围](#3112-版本与验证范围)列出各版本的证据。
+>
+> §3.108–§3.109 记录任务预算、异议、任务注记及知识库。§3.110 记录撤销时的历史回执清理，§3.111 记录独立隐私脱敏。P0/P1 排查入口见[开发顺序记录](docs/p0-fix-development-order.md)。
+
+**早期核验快照**
 
 > 核验时间：2026-12-03（2026-12-04 Linux/SDK 门禁专项见 §3.40–§3.41）。核验方式：读取当前工作区代码、运行针对性测试与发布前回归（Go 1.27.4 / Windows amd64、Node v24.20.0、Python 3.12）。历史验证快照见 §3.11；当前 CLI v24 专项见 §3.12 与 `docs/testing.md` §3.6，最近全工作区收口复验见 `docs/testing.md` §3.30。
 > 基线：`the-open-agent/openagent` commit `f2338321`。截至 2026-12-04，本地 HEAD 为 `42db5702`（Command Center 主提交；此前上游改动独立提交 `e2e39224`），后续创新增量与发布门禁修复仍含未提交的工作区改动，不代表目标分支已经通过 CI。当前 schema 已演进至 v30（2026-12-02 完成 FR-010 与 FR-020；2026-12-03 完成 FR-052 在途终止、FR-012 动态角色模型、M1/M3/m1/m2/m4/m5/m6 审查项与 `ReassignTask` 角色校验；见 §3.13–§3.29）。本表引用已有测试函数与代码位置，后续提交应回填对应实现 SHA。
@@ -1103,16 +1107,16 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 - **设计门控已确认**：用户确认 `AGENTS.md` §8 原四项未设计部分的方案，记录于 [ADR-0038](docs/adr/0038-budget-objection-context-knowledge-governance.md)（文档状态：**已确认**）。不修改 `AGENTS.md` §2 任何不变量，不新增任务状态。
 - **与 §3.42 的关系**：§3.42 的“沿用 `deferred_until`/`failed_retryable`”继续适用于 Adapter/订阅配额耗尽；ADR-0038 补充**任务预算**耗尽口径——保持 13 个状态，派生 `budget_exhausted`（现由 `attention.go` 在 `Budget > 0 && Usage >= Budget` 时告警）+ 代码阻断新执行/预留/修订，断点只引用 `RecoveryEvidencePoint`，仅 owner 可新增的 `IncreaseTaskBudget` 或既有 `HandoffExecution` 续作。
-- **分步里程碑（均未开始）**：
+- **分步里程碑（设计确认时均未开始；2026-12-31 已完成，见下表证据）**：
 
 | 里程碑 | 内容 | 状态 | 证据 |
 |---|---|---|---|
-| M1 预算耗尽 | 代码阻断 + owner-only `IncreaseTaskBudget`（幂等键、乐观版本、受工作区预算约束、写预算事件） | 未开始 | — |
-| M2 异议 | `objection.raise` 结构化消息，绑定决定版本与证据，每任务上限，零状态副作用；人类显式采纳/驳回记录 | 未开始 | — |
-| M3 上下文隔离 | 群聊默认不进入执行器/提示词；operator/owner 脱敏晋升为不可变 `cc_task_context_note` | 未开始 | — |
-| M4 知识库 | 版本化 `KnowledgeEntry`（`task_summary`/`role_playbook`/`code_convention`），Agent 仅提交草稿，人类审批发布，支持废止与脱敏撤销 | 未开始 | — |
+| M1 预算耗尽 | 代码阻断 + owner-only `IncreaseTaskBudget`（幂等键、乐观版本、受工作区预算约束、写预算事件） | 完成 | `96dc9902`（v39），§3.108 |
+| M2 异议 | `objection.raise` 结构化消息，绑定决定版本与证据，每任务上限，零状态副作用；人类显式采纳/驳回记录 | 完成 | `96dc9902`（v40），§3.109 |
+| M3 上下文隔离 | 群聊默认不进入执行器/提示词；operator/owner 脱敏晋升为不可变 `cc_task_context_note` | 完成 | `96dc9902`（v41），§3.109 |
+| M4 知识库 | 版本化 `KnowledgeEntry`（`task_summary`/`role_playbook`/`code_convention`），Agent 仅提交草稿，人类审批发布，支持废止与脱敏撤销 | 完成 | `96dc9902`（v42），§3.109；后续 `9bab0051`（v43）、`4b73d41a`（v44）见 §3.110–§3.111 |
 
-- **未验证**：本节仅为设计与文档更新，无代码、schema、测试变化；字段命名、上限数值等 ADR 未覆盖细节须在对应里程碑前再确认。
+- **范围说明**：本节原为设计与文档更新（无代码、schema、测试变化）；实现与验证范围以 §3.108–§3.112 为准。
 
 ## 3.108 任务边界回归（2026-12-31）
 
@@ -1126,13 +1130,13 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 | 桌面项目与任务群消息独立取页，已读不跨未展示的消息。 | 完成 | `TestDesktopTaskGroupChatStructuredMessagesAndReadState/task_after_full_project_page`、`chat only acknowledges the displayed scope and its contiguous page` |
 | Web 和共享客户端追加预算入口，Python SDK 关闭 HTTP 错误响应流。 | 完成 | `increaseTaskBudget validates the increment and binds the response to the requested task version`、`desktop-shell.test.mjs`、`mobile-shell.test.mjs`、`test_http_error_stream_closed_on_success_and_oversize` |
 
-本节记录本地实现。宿主路由追加额度由 `TestCommandCenterHostSessionIntegration` 验证，角色对应的 Web 控件由 `TaskIntervention limits budget controls to owners and keeps cancellation available after rejection` 验证。Edge 导航超时，实机布局及键盘操作未获本轮通过证据，见 [测试说明](docs/testing.md) §3.99。旧候选的远端发布证据仅对应当时的提交。ADR-0038 M2–M4 仍为已确认设计。
+本节记录本地实现。宿主路由追加额度由 `TestCommandCenterHostSessionIntegration` 验证，角色对应的 Web 控件由 `TaskIntervention limits budget controls to owners and keeps cancellation available after rejection` 验证。Edge 导航超时，实机布局及键盘操作未获本轮通过证据，见 [测试说明](docs/testing.md) §3.99。旧候选的远端发布证据仅对应当时的提交。ADR-0038 M2–M4 的实现见 §3.109。
 
 ## 3.109 ADR-0038 M2–M4：异议机制、上下文隔离与知识库（2026-12-31，schema v40–v42）
 
 | 能力 | 状态 | 本地证据 |
 |---|---|---|
-| M2 `objection.raise` 结构化绑定决定类型（review_reject / request_revision / reassignment / cancel_request）、目标任务与决定产生的 task_version，并强制至少 1 条证据引用；每任务上限 5 条，绑定失败不写消息行。 | 完成 | `TestObjectionBindsDecisionWithoutSideEffectsAndCap` |
+| M2 `objection.raise` 结构化绑定决定类型（review_reject / request_revision / reassignment / cancel_request）、目标任务与决定产生的 task_version，并强制至少 1 条证据引用；每任务最多 5 条未脱敏异议，已处置但未脱敏的仍计入，绑定失败不写消息行。 | 完成 | `TestObjectionBindsDecisionWithoutSideEffectsAndCap` |
 | 异议只告警、零状态副作用，不回退人类决定；仅人类 owner/reviewer/operator 可一次性记录 `accepted` / `rejected` 处置（version 0→1，幂等重放一致），二次处置冲突，采纳本身不改变任务。 | 完成 | `TestObjectionDispositionRequiresHumanAndIsFinal` |
 | 待处置异议进入 Attention 告警（`objection_raised`，带 `message_id` 与 `objection_count`）；处置或来源消息脱敏后告警消失且不泄露 reason/refs。 | 完成 | `TestObjectionAttentionAlertAndRedaction` |
 | 消息表 CHECK 拓宽至八类消息，v39→v40 迁移保留历史消息并建处置表；REST/Host/MCP `objections.list`/`ccctl objections` 齐备。 | 完成 | `TestMigrationV40WidensMessageTypesAndPreservesMessages`、`TestObjectionHTTPHostAndMCPReadSurface` |
@@ -1152,8 +1156,22 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 ## 3.111 知识条目独立隐私脱敏（2026-12-31，schema v44）
 
 - 所有者明确选择独立脱敏标志，新增 `POST /v1/workspaces/{workspace}/knowledge/{entry}/redact`（版本、幂等键、`privacy|confidential` 原因码）。人类组织 owner 专属；暂停、归档、取消工作区仍可执行这个隐私例外，正常生命周期准入规则不放宽。
-- 事务清理标题、内容、证据引用及全部历史版本/幂等回执，记录 `redacted_at/by/reason`，保留知识状态、原审批原因与时间、版本快照编号。不修改任务、权限、预算或工作区状态。条目乐观版本加一；已脱敏条目不再进入发布、驳回、废止或业务撤销。
+- 事务清空条目、全部版本快照和匹配幂等回执中的标题、正文和证据引用，记录 `redacted_at`、`redacted_by`、`redaction_reason`，保留知识状态、原审批原因与时间、版本快照编号。不修改任务、权限、预算或工作区状态。条目乐观版本加一；已脱敏条目不再进入发布、驳回、废止或业务撤销。
 - REST/Host、Web owner 隐私脱敏按钮（显式确认）与只读投影共用同一后端规则。v44 仅增加隐私事实列，不改既有条目和版本快照。测试 `TestKnowledgePrivacyRedactionPreservesStatusAcrossLifecycle` 七种组合先失败后通过；Web 契约测试 72/72、TypeScript 检查通过；`TestKnowledgePrivacyRedactionScopeAndAtomicity`、`TestMigrationV44PreservesExistingKnowledgeAndSnapshots` 通过；核心与宿主路由整包 447 项顶层 PASS、零 SKIP，两个包均退出 0。本轮不处理证据引用验证、分页、异议过期策略。
+
+## 3.112 版本与验证范围
+
+截至 2026-12-31，SQLite 版本用于标识数据库结构和迁移进度，发布证据按提交核对。
+
+| 范围 | 变更与证据 | 验证结论 |
+|---|---|---|
+| `853e8517` · v38 | §3.106 和[测试指南](docs/testing.md) §3.98 | 历史记录包含同一 SHA 的五条工作流和三份原始 ZIP 核验。证据仅适用于该提交。 |
+| [`96dc9902`](https://github.com/XuShan-Lyann/Agent-Organization-OS/commit/96dc9902cba288a1b014c67e87c097b4c872a73046019d9a8a965740d5a89ee5) · v42 | §3.108–§3.109，ADR-0038 M1–M4 | [SDK](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400236)、[浏览器](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400234)、[Linux 隔离](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400251)、[依赖审计](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400209)通过。[Build](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400285) 失败。 |
+| `9bab0051` · v43、`4b73d41a` · v44 | §3.110–§3.111，[定向复验](docs/testing.md#3103-工作树定向复验) | 撤销回执清理、隐私脱敏和迁移使用合成数据验证。没有对应的远端发布证据或生产数据库迁移记录。 |
+
+`96dc9902` 的 [Go-Linter 日志](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400285/job/164067448864)列出两处 `gofumpt` 格式问题，分别位于 `internal/commandcenter/objections.go:151` 和 `internal/commandcenter/verification_boundary_test.go:37`。该次 Build 的 Go 测试和 Windows smoke 作业均通过。本次仅核对运行记录，未重跑远端工作流。
+
+2027-01-01 已在工作树修复这两处格式问题的根因：`objections.go` 将两个相邻 `const` 合并为分组声明（`const (...)`），`verification_boundary_test.go` 的八进制字面量 `0700` 改为 `0o700`；均为语义中性格式改动。本地验证：`gofumpt -l internal/commandcenter` 无输出，`go build ./internal/commandcenter` 通过，定向回归 PASS（`ok ... 7.691s`，`-run 'TestObjection|TestLatestVerificationControlsReviewAndDependencyRelease|TestVerifierExpectedNormalExitCode|TestVerifierRejectsNonProcessFailuresAndUnconfirmedExits'`）。该修复尚未提交；Build 是否转绿以推送后的远端工作流为准。
 
 ## 4. 本次发现的文档冲突与处理
 
@@ -1174,6 +1192,6 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 1. 任何 FR 状态变化，必须同时改本表和对应文档的状态头；不允许只改一边。
 2. 新增“完成”必须附测试函数名；只有代码没有测试的，写“进行中”。
-3. 提交实现后，在本表“证据”列回填 commit SHA；当前所有证据都是工作区文件，不是可追溯提交。
+3. 提交实现后，在本表“证据”列回填 commit SHA。标明工作树结果对应的代码范围，单独记录远端运行与归档核验。
 4. 每个 release 前重新核验一次；测试被删除或跳过时，对应条目降级。
 5. 设计文档新增“已实现”段落前，先在本表登记证据；否则按设计意图书写。
