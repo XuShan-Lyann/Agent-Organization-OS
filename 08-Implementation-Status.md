@@ -1171,7 +1171,7 @@ go test ./internal/commandcenter -tags skipCi -count=1 -vet=off `
 
 `96dc9902` 的 [Go-Linter 日志](https://github.com/XuShan-Lyann/Agent-Organization-OS/actions/runs/52986400285/job/164067448864)列出两处 `gofumpt` 格式问题，分别位于 `internal/commandcenter/objections.go:151` 和 `internal/commandcenter/verification_boundary_test.go:37`。该次 Build 的 Go 测试和 Windows smoke 作业均通过。本次仅核对运行记录，未重跑远端工作流。
 
-2027-01-01 已在工作树修复这两处格式问题的根因：`objections.go` 将两个相邻 `const` 合并为分组声明（`const (...)`），`verification_boundary_test.go` 的八进制字面量 `0700` 改为 `0o700`；均为语义中性格式改动。本地验证：`gofumpt -l internal/commandcenter` 无输出，`go build ./internal/commandcenter` 通过，定向回归 PASS（`ok ... 7.691s`，`-run 'TestObjection|TestLatestVerificationControlsReviewAndDependencyRelease|TestVerifierExpectedNormalExitCode|TestVerifierRejectsNonProcessFailuresAndUnconfirmedExits'`）。该修复尚未提交；Build 是否转绿以推送后的远端工作流为准。
+2027-01-01 已在工作树修复这两处格式问题的根因：`objections.go` 将两个相邻 `const` 合并为分组声明（`const (...)`），`verification_boundary_test.go` 的八进制字面量 `0700` 改为 `0o700`；均为语义中性格式改动。本地验证：`gofumpt -l internal/commandcenter` 无输出，`go build ./internal/commandcenter` 通过，定向回归 PASS（`ok ... 7.691s`，`-run 'TestObjection|TestLatestVerificationControlsReviewAndDependencyRelease|TestVerifierExpectedNormalExitCode|TestVerifierRejectsNonProcessFailuresAndUnconfirmedExits'`）。该修复已提交为 `d4d9b366`（2027-01-02 复核：`gofumpt -l internal/commandcenter` 无输出，`go vet ./internal/commandcenter` 通过，`-run "Objection|VerificationBoundary|Verifier"` 定向回归 `ok ... 24.676s`）；尚未推送，Build 是否转绿以推送后的远端工作流为准。
 
 ## 4. 本次发现的文档冲突与处理
 
